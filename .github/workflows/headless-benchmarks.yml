@@ -1,0 +1,69 @@
+name: Headless Servo benchmarks
+on:
+  pull_request:
+    paths:
+      - 'benchmarks/**'
+      - 'engine/servo-revision.txt'
+      - '.github/workflows/headless-benchmarks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: headless-benchmarks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fixture-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test fixture and reporting
+        run: |
+          rustc --edition=2021 --test benchmarks/fixture_server.rs -o /tmp/fixture-tests
+          /tmp/fixture-tests
+          python -m unittest discover -s benchmarks -p 'test_*.py'
+  stock-servo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    needs: fixture-tests
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: revision
+        run: echo "sha=$(cat engine/servo-revision.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: servo/servo
+          ref: ${{ steps.revision.outputs.sha }}
+          path: upstream-servo
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Bootstrap stock Servo
+        working-directory: upstream-servo
+        run: ./mach bootstrap --yes --skip-lints --skip-nextest
+      - name: Build stock Servo without Scorch overlay
+        working-directory: upstream-servo
+        run: ./mach build --locked --profile production
+      - name: Compile fixture
+        run: rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
+      - name: Run headless correctness and timing trials
+        env:
+          SERVO_REVISION: ${{ steps.revision.outputs.sha }}
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          mkdir -p benchmark-results
+          xvfb-run -a python benchmarks/run.py \
+            --binary upstream-servo/target/production/servoshell \
+            --cwd upstream-servo --fixture /tmp/scorch-fixture \
+            --revision "$SERVO_REVISION" --runs 7 --output benchmark-results
+      - name: Upload measurements and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stock-servo-headless-results
+          path: benchmark-results/
+          if-no-files-found: warn

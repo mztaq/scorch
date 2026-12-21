@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MPL-2.0
+// A deterministic loopback-only fixture server; no third-party dependencies.
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::Duration;
+
+const HTML: &str = include_str!("fixtures/index.html");
+const JS: &str = include_str!("fixtures/workload.js");
+const CSS: &str = include_str!("fixtures/style.css");
+
+fn route(path: &str) -> (u16, &'static str, Vec<u8>, &'static str) {
+    match path.split('?').next().unwrap_or("") {
+        "/" | "/index.html" => (200, "text/html; charset=utf-8", HTML.as_bytes().to_vec(), "no-store"),
+        "/workload.js" => (200, "text/javascript; charset=utf-8", JS.as_bytes().to_vec(), "public, max-age=3600"),
+        "/style.css" => (200, "text/css; charset=utf-8", CSS.as_bytes().to_vec(), "public, max-age=3600"),
+        "/health" => (200, "text/plain", b"ok".to_vec(), "no-store"),
+        "/favicon.ico" => (204, "image/x-icon", Vec::new(), "no-store"),
+        path if path.starts_with("/asset/") => {
+            match path.trim_start_matches("/asset/").parse::<u32>() {
+                Ok(n) if n < 16 => {
+                    let body = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\"><rect width=\"32\" height=\"32\" fill=\"#{:06x}\"/></svg>", (n * 7919 + 0x123456) & 0xffffff);
+                    (200, "image/svg+xml", body.into_bytes(), "public, max-age=3600")
+                }
+                _ => (404, "text/plain", b"not found".to_vec(), "no-store"),
+            }
+        }
+        _ => (404, "text/plain", b"not found".to_vec(), "no-store"),
+    }
+}
+
+fn serve(mut stream: TcpStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(&mut stream);
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 { return Ok(()); }
+    let mut words = line.split_whitespace();
+    let method = words.next().unwrap_or("");
+    let path = words.next().unwrap_or("/");
+    if method != "GET" && method != "HEAD" {
+        return Ok(());
+    }
+    let mut total = 0usize;
+    loop {
+        let mut header = String::new();
+        let n = reader.read_line(&mut header)?;
+        total += n;
+        if total > 32768 { return Ok(()); }
+        if n == 0 || header == "\r\n" || header == "\n" { break; }
+    }
+    let (status, mime, body, cache) = route(path);
+    let reason = match status { 200 => "OK", 204 => "No Content", _ => "Not Found" };
+    write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n", body.len())?;
+    if method == "GET" { stream.write_all(&body)?; }
+    Ok(())
+}
+
+fn main() -> std::io::Result<()> {
+    let port: u16 = std::env::args().nth(1).unwrap_or_else(|| "0".into()).parse()
+        .expect("expected a TCP port");
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    println!("{}", listener.local_addr()?.port());
+    std::io::stdout().flush()?;
+    // Bounded concurrency avoids creating a thread for every connection.
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<TcpStream>(64);
+    let receiver = std::sync::Arc::new(std::sync::Mutex::new(receiver));
+    for _ in 0..8 {
+        let receiver = receiver.clone();
+        std::thread::spawn(move || loop {
+            let item = receiver.lock().expect("receiver poisoned").recv();
+            match item { Ok(stream) => { let _ = serve(stream); }, Err(_) => break }
+        });
+    }
+    for stream in listener.incoming() { sender.send(stream?).map_err(std::io::Error::other)?; }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn routes_are_deterministic() {
+        assert_eq!(route("/health").2, b"ok");
+        assert_eq!(route("/asset/2"), route("/asset/2"));
+        assert_ne!(route("/asset/2").2, route("/asset/3").2);
+        assert_eq!(route("/asset/16").0, 404);
+        assert_eq!(route("/../secret").0, 404);
+    }
+    #[test]
+    fn cache_policy_is_explicit() {
+        assert_eq!(route("/").3, "no-store");
+        assert_eq!(route("/style.css").3, "public, max-age=3600");
+        assert_eq!(route("/favicon.ico").0, 204);
+    }
+}
