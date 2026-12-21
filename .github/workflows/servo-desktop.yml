@@ -1,0 +1,80 @@
+name: Experimental Servo desktop
+on:
+  pull_request:
+    paths:
+      - 'engine/**'
+      - 'scripts/prepare_servo.py'
+      - 'assets/icons/**'
+      - '.github/workflows/servo-desktop.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: servo-desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  desktop:
+    name: Servo desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: servo/servo
+          ref: d3c09dcb1e33f1106af961a2bb2e9db953b1edf8
+          path: upstream-servo
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Apply Scorch overlay
+        run: python scripts/prepare_servo.py upstream-servo
+      - name: Bootstrap (Linux and macOS)
+        if: runner.os != 'Windows'
+        working-directory: upstream-servo
+        run: ./mach bootstrap --yes --skip-lints --skip-nextest
+      - name: Bootstrap (Windows)
+        if: runner.os == 'Windows'
+        working-directory: upstream-servo
+        run: .\mach bootstrap --yes --skip-lints --skip-nextest
+      - name: Build and package (Linux and macOS)
+        if: runner.os != 'Windows'
+        working-directory: upstream-servo
+        run: |
+          ./mach build --locked --profile production
+          ./mach package --profile production
+      - name: Build and package (Windows)
+        if: runner.os == 'Windows'
+        working-directory: upstream-servo
+        run: |
+          .\mach build --locked --profile production
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\mach package --profile production
+      - name: Upload Linux package
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scorch-experimental-linux
+          path: upstream-servo/target/production/servo-tech-demo.tar.gz
+          if-no-files-found: error
+      - name: Upload Windows package
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scorch-experimental-windows
+          path: upstream-servo/target/production/msi/ServoShell.zip
+          if-no-files-found: error
+      - name: Upload macOS package
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scorch-experimental-macos
+          path: upstream-servo/target/production/servo-tech-demo.dmg
+          if-no-files-found: error
