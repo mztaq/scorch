@@ -40,10 +40,53 @@ jobs:
         if: runner.os != 'Windows'
         working-directory: upstream-servo
         run: ./mach bootstrap --yes --skip-lints --skip-nextest
+      # Follow Servo 0.9.0's hosted Windows CI rather than its interactive bootstrap.
+      - name: Install WinGet
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Force
+          Repair-WinGetPackageManager -Latest -Force -AllUsers
+      - name: Install WiX packaging tools
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          winget install --silent --exact WiXToolset.WiXCLI --version 7.0.0.0 --accept-source-agreements --accept-package-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wixBin = [System.Environment]::GetEnvironmentVariable("WIX7", "Machine")
+          if (-not $wixBin) { throw "WiX installation did not set WIX7" }
+          $wixBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Configure NuGet for WiX
+        if: runner.os == 'Windows'
+        working-directory: upstream-servo
+        shell: powershell
+        run: |
+          @(
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<configuration><packageSources><clear />'
+            '<add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />'
+            '</packageSources></configuration>'
+          ) | Set-Content -Path NuGet.config -Encoding ascii
+      - name: Install LLVM and Clang
+        if: runner.os == 'Windows'
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: "20.1"
+          directory: ${{ runner.temp }}/llvm
+      - name: Configure libclang
+        if: runner.os == 'Windows'
+        run: |
+          $llvmBin = Join-Path $env:LLVM_PATH "bin"
+          "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Bootstrap (Windows)
         if: runner.os == 'Windows'
         working-directory: upstream-servo
-        run: .\mach bootstrap --yes --skip-lints --skip-nextest
+        run: |
+          .\mach fetch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\mach bootstrap-gstreamer
       - name: Build and package (Linux and macOS)
         if: runner.os != 'Windows'
         working-directory: upstream-servo
