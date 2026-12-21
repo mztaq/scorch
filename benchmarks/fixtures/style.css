@@ -1,0 +1,4 @@
+body { margin: 0; font: 16px sans-serif; background: #f4f4f4; }
+#grid { display: grid; grid-template-columns: repeat(8, 64px); gap: 4px; }
+.cell { width: 64px; height: 40px; color: rgb(12, 34, 56); }
+.cell img { width: 32px; height: 32px; }
