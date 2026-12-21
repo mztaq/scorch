@@ -47,11 +47,7 @@ fn simulate(prioritized: bool) -> (u64, u64, u64) {
     }
     assert_eq!(completion_times.len(), 4);
     assert_eq!(scheduler.in_flight(), 0);
-    (
-        completion_times[0],
-        *completion_times.last().unwrap(),
-        now,
-    )
+    (completion_times[0], *completion_times.last().unwrap(), now)
 }
 
 fn main() {
