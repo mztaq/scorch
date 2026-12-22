@@ -16,17 +16,28 @@ on:
       - '.github/workflows/native-dispatch.yml'
       - 'Cargo.toml'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Native kernel test platforms'
+        type: choice
+        default: standard
+        options: [standard, apple-silicon, all]
 permissions:
   contents: read
 concurrency:
-  group: native-dispatch-${{ github.ref }}
+  group: native-dispatch-${{ github.event_name }}-${{ github.ref }}-${{ inputs.platform || 'auto' }}
   cancel-in-progress: true
 jobs:
   dispatch:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15-intel, macos-15]
+        os: >-
+          ${{ fromJSON(
+            github.event_name == 'workflow_dispatch' && inputs.platform == 'apple-silicon' && '["macos-15"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.platform == 'all' && '["ubuntu-24.04","windows-latest","macos-15-intel","macos-15"]' ||
+            '["ubuntu-24.04","windows-latest","macos-15-intel"]'
+          ) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

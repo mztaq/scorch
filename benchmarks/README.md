@@ -5,7 +5,7 @@ This suite establishes a correctness-checked stock Servo baseline and a controll
 - Rust: deterministic HTTP fixture on loopback, bounded server concurrency and unit tests. No additional Cargo dependencies.
 - HTML/CSS/JavaScript: a local page with 256 DOM nodes, 16 SVG resources, layout/style checks, a deterministic integer workload and ASCII/mixed Unicode DOM text length workloads.
 - Python: standard-library WebDriver orchestration and JSON reporting.
-- GitHub Actions: builds the pinned, unmodified Servo production configuration on Ubuntu, runs seven paired trials and uploads measurements and logs. The existing Linux desktop build also runs the same-binary A/B test.
+- GitHub Actions: PRs run fixture and report unit tests. Relevant merges or manual runs build the pinned, unmodified Servo production configuration on Ubuntu, run seven paired trials and upload measurements and logs. Full Linux desktop runs also execute the same-binary A/B test.
 
 Each pair launches a new browser process with a temporary configuration directory, then repeats navigation in the same session. These labels describe the setup, not proof of cold/warm HTTP cache hits. Navigation command wall time includes WebDriver overhead; page-side DOM/layout/compute and optional Navigation Timing are separate. A successful sample verifies DOM count, computed style, layout, decoded images, numerical output and independently calculated UTF-16 checksums. The p95 uses nearest rank and is coarse for seven samples. Missing Navigation Timing is omitted, not fabricated. Failed trials fail CI and preserve partial results.
 
