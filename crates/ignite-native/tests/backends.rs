@@ -76,7 +76,9 @@ fn length_policy_uses_supported_backends() {
 fn avx2_bulk_counts_and_prefix_masks() {
     use ignite_native::{avx2_available, prefix_avx2, prefix_cpp, prefix_rust};
     let a: Vec<u8> = (0..513).map(|i| (i % 251) as u8).collect();
-    for size in [0, 1, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 513] {
+    for size in [
+        0, 1, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 513,
+    ] {
         let data = &a[..size];
         let mut b = data.to_vec();
         assert_eq!(prefix_avx2(data, &b), avx2_available().then_some(size));
