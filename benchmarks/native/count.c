@@ -9,3 +9,10 @@ size_t scorch_count_c(const unsigned char *data, size_t size, unsigned char need
     }
     return count;
 }
+
+/* The caller supplies exactly 256 writable, initially zero bins. */
+void scorch_histogram(const unsigned char *data, size_t size, size_t *bins) {
+    for (size_t i = 0; i < size; ++i) {
+        ++bins[data[i]];
+    }
+}

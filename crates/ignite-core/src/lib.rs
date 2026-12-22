@@ -1,3 +1,32 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Ignite Core: CPU/GPU scheduling.
-//! Integration is planned; this crate is a scaffold.
+//! Ignite Core byte-processing primitives. CPU/GPU scheduling remains planned.
+
+pub use ignite_native::Backend;
+
+/// Default byte-count implementation: handwritten SSE2 on supported native
+/// builds, with portable Rust on unsupported platforms or feature opt-out.
+pub fn count_byte(data: &[u8], needle: u8) -> usize {
+    ignite_native::count_byte(data, needle)
+}
+
+pub const fn count_backend() -> Backend {
+    ignite_native::selected_backend()
+}
+
+/// C-backed histogram on supported native builds.
+pub fn histogram(data: &[u8]) -> [usize; 256] {
+    ignite_native::histogram(data)
+}
+
+pub const fn histogram_backend() -> Backend {
+    ignite_native::histogram_backend()
+}
+
+/// C++-backed common-prefix comparison on supported native builds.
+pub fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    ignite_native::common_prefix(a, b)
+}
+
+pub const fn prefix_is_native() -> bool {
+    ignite_native::prefix_is_native()
+}
