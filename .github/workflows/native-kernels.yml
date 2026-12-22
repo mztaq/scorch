@@ -1,0 +1,33 @@
+name: Native kernel experiments
+on:
+  pull_request:
+    paths:
+      - 'benchmarks/native/**'
+      - '.github/workflows/native-kernels.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  kernels:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Correctness and timings
+        run: python3 benchmarks/native/run.py --output native-results/timings.json
+      - name: Address and undefined behavior sanitizers (Linux)
+        if: runner.os == 'Linux'
+        run: python3 benchmarks/native/run.py --verify-only --sanitize --output native-results/sanitizers.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-kernels-${{ runner.os }}
+          path: native-results/
+          if-no-files-found: warn
