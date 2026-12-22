@@ -7,7 +7,10 @@ use ignite_core::{
 #[test]
 fn policy() {
     if std::env::var_os("IGNITE_CORE_EXPECT_NATIVE").is_some() {
-        assert!(matches!(count_backend(), Backend::Assembly | Backend::Avx2));
+        assert!(matches!(
+            count_backend(),
+            Backend::Assembly | Backend::Avx2 | Backend::Neon
+        ));
         assert_eq!(histogram_backend(), Backend::C);
         assert!(prefix_is_native());
     }

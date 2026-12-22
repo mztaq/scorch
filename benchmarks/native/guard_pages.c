@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #define _GNU_SOURCE
+#define _DARWIN_C_SOURCE
 #include "kernels.h"
 #include <assert.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 static size_t reference(const unsigned char *data, size_t size, unsigned char needle) {
     size_t count = 0;
@@ -12,12 +17,54 @@ static size_t reference(const unsigned char *data, size_t size, unsigned char ne
     return count;
 }
 
+#ifdef SCORCH_X86_64_ASM
+/* CPUID and OS vector state checks work with both GCC and LLVM, without
+ * depending on platform-specific compiler-runtime CPU detection symbols. */
+static void cpuid(unsigned leaf, unsigned out[4]) {
+    __asm__ volatile("cpuid"
+                     : "=a"(out[0]), "=b"(out[1]), "=c"(out[2]), "=d"(out[3])
+                     : "a"(leaf), "c"(0));
+}
+
+static unsigned xcr0_low(void) {
+    unsigned low, high;
+    __asm__ volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
+    (void)high;
+    return low;
+}
+#endif
+
 int main(void) {
-    const int avx2 = __builtin_cpu_supports("avx2") != 0;
-    const int avx512 = __builtin_cpu_supports("avx512f") &&
-                       __builtin_cpu_supports("avx512bw") &&
-                       __builtin_cpu_supports("popcnt");
-    const int avx2_popcnt = avx2 && __builtin_cpu_supports("popcnt");
+#ifdef SCORCH_X86_64_ASM
+    unsigned cpu[4];
+    cpuid(0, cpu);
+    const unsigned max_leaf = cpu[0];
+    cpuid(1, cpu);
+    const int popcnt = (cpu[2] & (1u << 23)) != 0;
+    const unsigned avx_os = (1u << 26) | (1u << 27) | (1u << 28);
+    const unsigned xcr0 = (cpu[2] & avx_os) == avx_os ? xcr0_low() : 0;
+    unsigned extended = 0;
+    if (max_leaf >= 7) {
+        cpuid(7, cpu);
+        extended = cpu[1];
+    }
+    const int avx2 = (xcr0 & 6) == 6 && (extended & (1u << 5)) != 0;
+    const unsigned avx512_bits = (1u << 16) | (1u << 30);
+    const int avx512 = (xcr0 & 0xe6) == 0xe6 &&
+                       (extended & avx512_bits) == avx512_bits && popcnt;
+    const int avx2_popcnt = avx2 && popcnt;
+#endif
+#ifdef _WIN32
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    const size_t page = info.dwPageSize;
+    assert(page >= 1024);
+    unsigned char *map = VirtualAlloc(NULL, page * 3, MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS);
+    assert(map != NULL);
+    unsigned char *middle = map + page;
+    DWORD previous;
+    assert(VirtualProtect(middle, page, PAGE_READWRITE, &previous));
+#else
     const long page_size = sysconf(_SC_PAGESIZE);
     assert(page_size >= 1024);
     const size_t page = (size_t)page_size;
@@ -26,8 +73,13 @@ int main(void) {
     assert(map != MAP_FAILED);
     unsigned char *middle = map + page;
     assert(mprotect(middle, page, PROT_READ | PROT_WRITE) == 0);
+#endif
     for (size_t i = 0; i < page; ++i) middle[i] = (unsigned char)(i % 251);
+#ifdef _WIN32
+    assert(VirtualProtect(middle, page, PAGE_READONLY, &previous));
+#else
     assert(mprotect(middle, page, PROT_READ) == 0);
+#endif
     for (size_t size = 0; size <= 257; ++size) {
         const unsigned char *edges[] = {middle, middle + page - size};
         for (size_t edge = 0; edge < 2; ++edge) {
@@ -37,15 +89,25 @@ int main(void) {
                 if (b >= 0x80 && b < 0xc0) --units;
                 if (b >= 0xf0) ++units;
             }
+#ifdef SCORCH_AARCH64_ASM
+            assert(scorch_utf16_neon(edges[edge], size) == units);
+#endif
+#ifdef SCORCH_X86_64_ASM
             if (avx2_popcnt) assert(scorch_utf16_avx2(edges[edge], size) == units);
             if (avx512) assert(scorch_utf16_avx512(edges[edge], size) == units);
+#endif
             for (unsigned needle = 0; needle < 256; ++needle) {
                 const unsigned char *data = edges[edge];
                 const size_t expected = reference(data, size, (unsigned char)needle);
                 assert(scorch_count_c(data, size, (unsigned char)needle) == expected);
+#ifdef SCORCH_AARCH64_ASM
+                assert(scorch_count_neon(data, size, (unsigned char)needle) == expected);
+#endif
+#ifdef SCORCH_X86_64_ASM
                 assert(scorch_count_sse2(data, size, (unsigned char)needle) == expected);
                 if (avx2) assert(scorch_count_avx2(data, size, (unsigned char)needle) == expected);
                 if (avx512) assert(scorch_count_avx512(data, size, (unsigned char)needle) == expected);
+#endif
             }
         }
     }
@@ -59,6 +121,11 @@ int main(void) {
             assert(bins[n] == reference(data, size, (unsigned char)n));
         assert(scorch_common_prefix(data, copy, size) == size);
         assert(scorch_common_prefix(copy, data, size) == size);
+#ifdef SCORCH_AARCH64_ASM
+        assert(scorch_prefix_neon(data, copy, size) == size);
+        assert(scorch_prefix_neon(copy, data, size) == size);
+#endif
+#ifdef SCORCH_X86_64_ASM
         if (avx2) {
             assert(scorch_prefix_avx2(data, copy, size) == size);
             assert(scorch_prefix_avx2(copy, data, size) == size);
@@ -67,17 +134,32 @@ int main(void) {
             assert(scorch_prefix_avx512(data, copy, size) == size);
             assert(scorch_prefix_avx512(copy, data, size) == size);
         }
+#endif
         if (size != 0) {
             copy[size - 1] ^= 1;
             assert(scorch_common_prefix(data, copy, size) == size - 1);
+#ifdef SCORCH_AARCH64_ASM
+            assert(scorch_prefix_neon(data, copy, size) == size - 1);
+#endif
+#ifdef SCORCH_X86_64_ASM
             if (avx2) assert(scorch_prefix_avx2(data, copy, size) == size - 1);
             if (avx512) assert(scorch_prefix_avx512(data, copy, size) == size - 1);
+#endif
         }
     }
     puts("258 additional histogram and prefix boundary lengths passed");
+#ifdef _WIN32
+    assert(VirtualFree(map, 0, MEM_RELEASE));
+#else
     assert(munmap(map, page * 3) == 0);
+#endif
+#ifdef SCORCH_AARCH64_ASM
+    puts("132096 guard-page cases passed for both C and NEON");
+#endif
+#ifdef SCORCH_X86_64_ASM
     puts("132096 guard-page cases passed for both C and SSE2");
     puts(avx2 ? "AVX2: 132096 count guard-page cases and prefix boundary checks passed" : "AVX2 unavailable: guard-page tests skipped for AVX2 only");
     puts(avx512 ? "AVX-512: 132096 count guard-page cases and prefix boundary checks passed" : "AVX-512 unavailable: AVX-512 guard-page checks skipped");
+#endif
     return 0;
 }

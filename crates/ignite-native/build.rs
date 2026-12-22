@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::env;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -10,70 +11,147 @@ fn run(command: &mut Command) {
     assert!(status.success(), "native tool failed: {command:?}");
 }
 
+fn tool(variable: &str, default: &str, windows: bool) -> OsString {
+    if let Some(value) = env::var_os(variable) {
+        return value;
+    }
+    if let Some(root) = env::var_os("LLVM_PATH").filter(|_| windows) {
+        return PathBuf::from(root)
+            .join("bin")
+            .join(format!("{default}.exe"))
+            .into_os_string();
+    }
+    default.into()
+}
+
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(ignite_native_c)");
-    println!("cargo:rustc-check-cfg=cfg(ignite_native_asm)");
-    println!("cargo:rustc-check-cfg=cfg(ignite_native_cpp)");
-    println!("cargo:rerun-if-env-changed=CC");
-    println!("cargo:rerun-if-env-changed=AR");
-    println!("cargo:rerun-if-env-changed=CXX");
+    for cfg in [
+        "ignite_native_c",
+        "ignite_native_x86",
+        "ignite_native_neon",
+        "ignite_native_cpp",
+    ] {
+        println!("cargo:rustc-check-cfg=cfg({cfg})");
+    }
+    for variable in [
+        "CC",
+        "AR",
+        "CXX",
+        "LLVM_PATH",
+        "IGNITE_CC",
+        "IGNITE_CXX",
+        "IGNITE_AR",
+    ] {
+        println!("cargo:rerun-if-env-changed={variable}");
+    }
     let source =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../benchmarks/native");
-    for file in ["count.c", "count_x86_64.S", "kernels.h", "prefix.cpp"] {
+    for file in [
+        "count.c",
+        "count_x86_64.S",
+        "count_aarch64.S",
+        "kernels.h",
+        "prefix.cpp",
+    ] {
         println!("cargo:rerun-if-changed={}", source.join(file).display());
     }
     let target = env::var("TARGET").unwrap();
     let host = env::var("HOST").unwrap();
-    // Only enable the reviewed ABI on native Linux x86-64 GNU builds.
-    if env::var_os("CARGO_FEATURE_NATIVE_C").is_none()
-        || target != "x86_64-unknown-linux-gnu"
-        || target != host
-    {
+    let windows = target == "x86_64-pc-windows-msvc";
+    let x86 = windows
+        || matches!(
+            target.as_str(),
+            "x86_64-unknown-linux-gnu" | "x86_64-apple-darwin"
+        );
+    let neon = target == "aarch64-apple-darwin";
+    // Only the reviewed native ABI/toolchain combinations are enabled.
+    // Cross-builds still use Rust.
+    if env::var_os("CARGO_FEATURE_NATIVE_C").is_none() || (!x86 && !neon) || target != host {
         return;
     }
 
-    let cc = env::var_os("CC").unwrap_or_else(|| "cc".into());
-    let ar = env::var_os("AR").unwrap_or_else(|| "ar".into());
+    let cc = if windows {
+        tool("IGNITE_CC", "clang", true)
+    } else {
+        tool("CC", "cc", false)
+    };
+    let cxx = if windows {
+        tool("IGNITE_CXX", "clang++", true)
+    } else {
+        tool("CXX", "c++", false)
+    };
+    let ar = if windows {
+        tool("IGNITE_AR", "llvm-lib", true)
+    } else {
+        tool("AR", "ar", false)
+    };
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let c = out.join("count.o");
     let asm = out.join("count_asm.o");
-    let archive = out.join("libignite_scan.a");
-    run(Command::new(&cc)
-        .args([
-            "-O3", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-c",
-        ])
-        .arg(source.join("count.c"))
-        .arg("-o")
-        .arg(&c));
+    let archive = out.join(if windows {
+        "ignite_scan.lib"
+    } else {
+        "libignite_scan.a"
+    });
+    let mut compile_c = Command::new(&cc);
+    compile_c.args(["-O3", "-std=c11", "-Wall", "-Wextra", "-Werror", "-c"]);
+    if windows {
+        compile_c.arg("--target=x86_64-pc-windows-msvc");
+    } else {
+        compile_c.arg("-fPIC");
+    }
+    run(compile_c.arg(source.join("count.c")).arg("-o").arg(&c));
+
     let mut archive_command = Command::new(ar);
-    archive_command.arg("crs").arg(&archive).arg(&c);
+    if windows {
+        let mut output = OsString::from("/OUT:");
+        output.push(&archive);
+        archive_command.arg(output);
+    } else {
+        archive_command.arg("crs").arg(&archive);
+    }
+    archive_command.arg(&c);
     if env::var_os("CARGO_FEATURE_NATIVE_ASM").is_some() {
-        run(Command::new(&cc)
-            .args(["-fPIC", "-c"])
-            .arg(source.join("count_x86_64.S"))
-            .arg("-o")
-            .arg(&asm));
+        let mut compile_asm = Command::new(&cc);
+        compile_asm.arg("-c");
+        if windows {
+            compile_asm.arg("--target=x86_64-pc-windows-msvc");
+        } else {
+            compile_asm.arg("-fPIC");
+        }
+        let file = if x86 {
+            "count_x86_64.S"
+        } else {
+            "count_aarch64.S"
+        };
+        run(compile_asm.arg(source.join(file)).arg("-o").arg(&asm));
         archive_command.arg(&asm);
-        println!("cargo:rustc-cfg=ignite_native_asm");
+        let cfg = if x86 {
+            "ignite_native_x86"
+        } else {
+            "ignite_native_neon"
+        };
+        println!("cargo:rustc-cfg={cfg}");
     }
     if env::var_os("CARGO_FEATURE_NATIVE_CPP").is_some() {
-        let cxx = env::var_os("CXX").unwrap_or_else(|| "c++".into());
         let cpp = out.join("prefix.o");
-        run(Command::new(cxx)
-            .args([
-                "-O3",
-                "-std=c++17",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-fPIC",
-                "-fno-exceptions",
-                "-fno-rtti",
-                "-c",
-            ])
-            .arg(source.join("prefix.cpp"))
-            .arg("-o")
-            .arg(&cpp));
+        let mut compile_cpp = Command::new(cxx);
+        compile_cpp.args([
+            "-O3",
+            "-std=c++17",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fno-exceptions",
+            "-fno-rtti",
+            "-c",
+        ]);
+        if windows {
+            compile_cpp.arg("--target=x86_64-pc-windows-msvc");
+        } else {
+            compile_cpp.arg("-fPIC");
+        }
+        run(compile_cpp.arg(source.join("prefix.cpp")).arg("-o").arg(&cpp));
         archive_command.arg(&cpp);
         println!("cargo:rustc-cfg=ignite_native_cpp");
     }

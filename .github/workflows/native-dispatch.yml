@@ -16,50 +16,48 @@ on:
       - '.github/workflows/native-dispatch.yml'
       - 'Cargo.toml'
   workflow_dispatch:
-    inputs:
-      apple_silicon:
-        description: 'Use Apple Silicon instead of Intel for the macOS job'
-        type: boolean
-        default: false
 permissions:
   contents: read
+concurrency:
+  group: native-dispatch-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   dispatch:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15-intel]
-    runs-on: ${{ matrix.os == 'macos-15-intel' && inputs.apple_silicon && 'macos-15' || matrix.os }}
+        os: [ubuntu-24.04, windows-latest, macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component clippy
+      - name: Configure hosted Windows LLVM
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles "LLVM"
+          if (!(Test-Path "$llvm/bin/clang.exe") -or !(Test-Path "$llvm/bin/llvm-lib.exe")) {
+            throw "Windows native kernels require clang and llvm-lib"
+          }
+          "LLVM_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Safe Rust fallback
         run: cargo +stable test -p ignite-native --release
         env:
           IGNITE_EXPECT_RUST: '1'
-      - name: Feature-enabled portable build
+      - name: Feature-enabled native build
         run: cargo +stable clippy -p ignite-native --all-features --all-targets -- -D warnings
-      - name: Unsupported platform fallback
-        if: runner.os != 'Linux'
-        run: cargo +stable test -p ignite-native --all-features --release
-        env:
-          IGNITE_EXPECT_RUST: '1'
       - name: C backend
-        if: runner.os == 'Linux'
         run: cargo +stable test -p ignite-native --features native-c --release
         env:
           IGNITE_EXPECT_C: '1'
-      - name: Assembly backend
-        if: runner.os == 'Linux'
+      - name: Assembly and C++ backends
         run: cargo +stable test -p ignite-native --all-features --release
         env:
           IGNITE_EXPECT_ASM: '1'
+          IGNITE_EXPECT_CPP: '1'
       - name: Ignite Core default native policy
-        run: cargo +stable test -p ignite-core --release
-      - name: Verify Linux native policy
-        if: runner.os == 'Linux'
         run: cargo +stable test -p ignite-core --release
         env:
           IGNITE_CORE_EXPECT_NATIVE: '1'
@@ -67,20 +65,40 @@ jobs:
         run: cargo +stable test -p ignite-core --no-default-features --release
         env:
           IGNITE_CORE_EXPECT_RUST: '1'
-      - name: Read-only buffer guard pages
-        if: runner.os == 'Linux'
+      - name: Read-only buffer guard pages (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
+          if [ "$(uname -m)" = arm64 ]; then
+            define=SCORCH_AARCH64_ASM
+            asm=benchmarks/native/count_aarch64.S
+          else
+            define=SCORCH_X86_64_ASM
+            asm=benchmarks/native/count_x86_64.S
+          fi
           c++ -O3 -Wall -Wextra -Werror -std=c++17 -c benchmarks/native/prefix.cpp -o /tmp/ignite-prefix.o
-          cc -O3 -Wall -Wextra -Werror -std=c11 -DSCORCH_X86_64_ASM benchmarks/native/guard_pages.c benchmarks/native/count.c benchmarks/native/count_x86_64.S /tmp/ignite-prefix.o -o /tmp/ignite-guard
+          cc -O3 -Wall -Wextra -Werror -std=c11 -D"$define" benchmarks/native/guard_pages.c benchmarks/native/count.c "$asm" /tmp/ignite-prefix.o -o /tmp/ignite-guard
           /tmp/ignite-guard
+      - name: Read-only buffer guard pages (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $clang = Join-Path $env:LLVM_PATH "bin/clang.exe"
+          $cpp = Join-Path $env:LLVM_PATH "bin/clang++.exe"
+          & $cpp --target=x86_64-pc-windows-msvc -O3 -Wall -Wextra -Werror -std=c++17 -c benchmarks/native/prefix.cpp -o ignite-prefix.o
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $clang --target=x86_64-pc-windows-msvc -O3 -Wall -Wextra -Werror -std=c11 -DSCORCH_X86_64_ASM benchmarks/native/guard_pages.c benchmarks/native/count.c benchmarks/native/count_x86_64.S ignite-prefix.o -o ignite-guard.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\ignite-guard.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Same-process backend comparison
-        if: runner.os == 'Linux'
+        shell: bash
         run: |
           set -o pipefail
           cargo +stable run -p ignite-native --release --all-features --example compare | tee native-dispatch.txt
       - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux' && always()
+        if: always()
         with:
-          name: native-dispatch-timings
+          name: native-dispatch-timings-${{ matrix.os }}
           path: native-dispatch.txt
           if-no-files-found: warn

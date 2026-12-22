@@ -1,13 +1,33 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* Linux x86-64 System V ABI: rdi = data, rsi = length, dl = needle.
- * SSE2 is baseline on x86-64. No AVX, POPCNT or alignment requirement.
- * Every 16-byte load is guarded by the remaining length; scalar tail.
+/* x86-64 ELF, Mach-O and Windows COFF. Win64 uses only volatile
+ * registers (including XMM0-5), so every entry is a stackless leaf.
+ * SSE2 is baseline on x86-64. All vector loads are bounded.
  */
+#ifdef __APPLE__
+#define SYMBOL(name) _##name
+#else
+#define SYMBOL(name) name
+#endif
+
+#ifdef _WIN32
+#define ARG0 %r10
+#define ARG1 %r11
+#define ARGS2 mov %rcx, %r10; mov %rdx, %r11
+#define ARGS3 ARGS2; mov %r8, %rdx
+#else
+#define ARG0 %rdi
+#define ARG1 %rsi
+#define ARGS2
+#define ARGS3
+#endif
 .text
 .p2align 4
-.globl scorch_count_sse2
-.type scorch_count_sse2,@function
-scorch_count_sse2:
+.globl SYMBOL(scorch_count_sse2)
+#ifdef __ELF__
+.type SYMBOL(scorch_count_sse2),@function
+#endif
+SYMBOL(scorch_count_sse2):
+    ARGS3
     movzbl %dl, %eax
     movd %eax, %xmm0
     punpcklbw %xmm0, %xmm0
@@ -19,15 +39,15 @@ scorch_count_sse2:
     pxor %xmm2, %xmm2
     pxor %xmm3, %xmm3
 .Lvector:
-    cmp $16, %rsi
+    cmp $16, ARG1
     jb .Lreduce
-    movdqu (%rdi), %xmm4
+    movdqu (ARG0), %xmm4
     pcmpeqb %xmm0, %xmm4
     pand %xmm1, %xmm4
     psadbw %xmm2, %xmm4
     paddq %xmm4, %xmm3
-    add $16, %rdi
-    sub $16, %rsi
+    add $16, ARG0
+    sub $16, ARG1
     jmp .Lvector
 .Lreduce:
     movdqa %xmm3, %xmm4
@@ -35,78 +55,76 @@ scorch_count_sse2:
     paddq %xmm4, %xmm3
     movq %xmm3, %rax
 .Ltail:
-    test %rsi, %rsi
+    test ARG1, ARG1
     jz .Ldone
-    cmpb %dl, (%rdi)
+    cmpb %dl, (ARG0)
     sete %cl
     movzbl %cl, %ecx
     add %rcx, %rax
-    inc %rdi
-    dec %rsi
+    inc ARG0
+    dec ARG1
     jmp .Ltail
 .Ldone:
     ret
-.size scorch_count_sse2, .-scorch_count_sse2
+#ifdef __ELF__
+.size SYMBOL(scorch_count_sse2), .-SYMBOL(scorch_count_sse2)
+#endif
 /* AVX2 is called only after runtime CPU and OS feature detection.
- * System V x86-64: data in rdi, length in rsi, byte in dl.
+ * Three arguments are normalized at entry.
  * Four-vector 128-byte bulk loop, followed by bounded 64/32-byte blocks.
  */
 .p2align 4
-.globl scorch_count_avx2
-.type scorch_count_avx2,@function
-scorch_count_avx2:
+.globl SYMBOL(scorch_count_avx2)
+#ifdef __ELF__
+.type SYMBOL(scorch_count_avx2),@function
+#endif
+SYMBOL(scorch_count_avx2):
+    ARGS3
     vmovd %edx, %xmm0
     vpbroadcastb %xmm0, %ymm0
-    mov $0x01010101, %eax
-    vmovd %eax, %xmm1
-    vpbroadcastd %xmm1, %ymm1
     vpxor %ymm2, %ymm2, %ymm2
     vpxor %ymm3, %ymm3, %ymm3
-    vpxor %ymm5, %ymm5, %ymm5
-    cmp $128, %rsi
+    cmp $128, ARG1
     jb .Lavx_count64
 .Lavx_count128:
-    vpcmpeqb (%rdi), %ymm0, %ymm4
-    vpcmpeqb 32(%rdi), %ymm0, %ymm6
-    vpcmpeqb 64(%rdi), %ymm0, %ymm7
-    vpcmpeqb 96(%rdi), %ymm0, %ymm8
+    vpcmpeqb (ARG0), %ymm0, %ymm4
+    vpcmpeqb 32(ARG0), %ymm0, %ymm5
+    vpcmpeqb 64(ARG0), %ymm0, %ymm1
     /* Match bytes are -1. Combine four masks in byte lanes, negate,
      * then sum groups of eight. Each lane is bounded to 0..4. */
-    vpaddb %ymm4, %ymm6, %ymm4
-    vpaddb %ymm7, %ymm8, %ymm7
-    vpaddb %ymm4, %ymm7, %ymm4
+    vpaddb %ymm4, %ymm5, %ymm4
+    vpcmpeqb 96(ARG0), %ymm0, %ymm5
+    vpaddb %ymm1, %ymm5, %ymm1
+    vpaddb %ymm4, %ymm1, %ymm4
     vpsubb %ymm4, %ymm2, %ymm4
     vpsadbw %ymm2, %ymm4, %ymm4
     vpaddq %ymm4, %ymm3, %ymm3
-    add $128, %rdi
-    sub $128, %rsi
-    cmp $128, %rsi
+    add $128, ARG0
+    sub $128, ARG1
+    cmp $128, ARG1
     jae .Lavx_count128
 .Lavx_count64:
-    cmp $64, %rsi
+    cmp $64, ARG1
     jb .Lavx_count32
-    vpcmpeqb (%rdi), %ymm0, %ymm4
-    vpcmpeqb 32(%rdi), %ymm0, %ymm6
-    vpand %ymm1, %ymm4, %ymm4
-    vpand %ymm1, %ymm6, %ymm6
+    vpcmpeqb (ARG0), %ymm0, %ymm4
+    vpcmpeqb 32(ARG0), %ymm0, %ymm5
+    vpaddb %ymm4, %ymm5, %ymm4
+    vpsubb %ymm4, %ymm2, %ymm4
     vpsadbw %ymm2, %ymm4, %ymm4
-    vpsadbw %ymm2, %ymm6, %ymm6
     vpaddq %ymm4, %ymm3, %ymm3
-    vpaddq %ymm6, %ymm5, %ymm5
-    add $64, %rdi
-    sub $64, %rsi
+    add $64, ARG0
+    sub $64, ARG1
     /* At most one 64-byte block remains after the 128-byte loop. */
 .Lavx_count32:
-    cmp $32, %rsi
+    cmp $32, ARG1
     jb .Lavx_reduce
-    vpcmpeqb (%rdi), %ymm0, %ymm4
-    vpand %ymm1, %ymm4, %ymm4
+    vpcmpeqb (ARG0), %ymm0, %ymm4
+    vpsubb %ymm4, %ymm2, %ymm4
     vpsadbw %ymm2, %ymm4, %ymm4
     vpaddq %ymm4, %ymm3, %ymm3
-    add $32, %rdi
-    sub $32, %rsi
+    add $32, ARG0
+    sub $32, ARG1
 .Lavx_reduce:
-    vpaddq %ymm5, %ymm3, %ymm3
     vextracti128 $1, %ymm3, %xmm4
     vpaddq %xmm4, %xmm3, %xmm3
     vpsrldq $8, %xmm3, %xmm4
@@ -114,56 +132,61 @@ scorch_count_avx2:
     vmovq %xmm3, %rax
     vzeroupper
 .Lavx_tail:
-    test %rsi, %rsi
+    test ARG1, ARG1
     jz .Lavx_done
-    cmpb %dl, (%rdi)
+    cmpb %dl, (ARG0)
     sete %cl
     movzbl %cl, %ecx
     add %rcx, %rax
-    inc %rdi
-    dec %rsi
+    inc ARG0
+    dec ARG1
     jmp .Lavx_tail
 .Lavx_done:
     ret
-.size scorch_count_avx2, .-scorch_count_avx2
+#ifdef __ELF__
+.size SYMBOL(scorch_count_avx2), .-SYMBOL(scorch_count_avx2)
+#endif
 
-/* Common prefix: rdi = a, rsi = b, rdx = shared readable length.
+/* Common prefix: a, b, shared readable length.
  * Every vector load is bounded. Compare two vectors per matching iteration.
  * Not a constant-time comparison; never use for secrets.
  */
 .p2align 4
-.globl scorch_prefix_avx2
-.type scorch_prefix_avx2,@function
-scorch_prefix_avx2:
+.globl SYMBOL(scorch_prefix_avx2)
+#ifdef __ELF__
+.type SYMBOL(scorch_prefix_avx2),@function
+#endif
+SYMBOL(scorch_prefix_avx2):
+    ARGS3
     xor %eax, %eax
     cmp $64, %rdx
     jb .Lprefix_vector32
 .Lprefix_vector64:
-    vmovdqu (%rdi), %ymm0
-    vmovdqu 32(%rdi), %ymm1
-    vpcmpeqb (%rsi), %ymm0, %ymm0
-    vpcmpeqb 32(%rsi), %ymm1, %ymm1
+    vmovdqu (ARG0), %ymm0
+    vmovdqu 32(ARG0), %ymm1
+    vpcmpeqb (ARG1), %ymm0, %ymm0
+    vpcmpeqb 32(ARG1), %ymm1, %ymm1
     vpand %ymm0, %ymm1, %ymm2
     vpmovmskb %ymm2, %ecx
     cmp $-1, %ecx
     jne .Lprefix_pair_mismatch
     add $64, %rax
-    add $64, %rdi
-    add $64, %rsi
+    add $64, ARG0
+    add $64, ARG1
     sub $64, %rdx
     cmp $64, %rdx
     jae .Lprefix_vector64
 .Lprefix_vector32:
     cmp $32, %rdx
     jb .Lprefix_scalar
-    vmovdqu (%rdi), %ymm0
-    vpcmpeqb (%rsi), %ymm0, %ymm0
+    vmovdqu (ARG0), %ymm0
+    vpcmpeqb (ARG1), %ymm0, %ymm0
     vpmovmskb %ymm0, %ecx
     xor $-1, %ecx
     jnz .Lprefix_mismatch
     add $32, %rax
-    add $32, %rdi
-    add $32, %rsi
+    add $32, ARG0
+    add $32, ARG1
     sub $32, %rdx
     jmp .Lprefix_scalar
 .Lprefix_pair_mismatch:
@@ -182,88 +205,98 @@ scorch_prefix_avx2:
     test %rdx, %rdx
     jz .Lprefix_done
 .Lprefix_scalar_loop:
-    movzbl (%rdi), %ecx
-    cmpb %cl, (%rsi)
+    movzbl (ARG0), %ecx
+    cmpb %cl, (ARG1)
     jne .Lprefix_done
     inc %rax
-    inc %rdi
-    inc %rsi
+    inc ARG0
+    inc ARG1
     dec %rdx
     jnz .Lprefix_scalar_loop
 .Lprefix_done:
     vzeroupper
     ret
-.size scorch_prefix_avx2, .-scorch_prefix_avx2
+#ifdef __ELF__
+.size SYMBOL(scorch_prefix_avx2), .-SYMBOL(scorch_prefix_avx2)
+#endif
 
 /* Experimental AVX-512BW + AVX-512F + POPCNT kernels.
  * Called only after runtime CPU/OS detection. No unconditional AVX-512.
  * Full vectors are bounded by the readable slice lengths.
  */
 .p2align 4
-.globl scorch_count_avx512
-.type scorch_count_avx512,@function
-scorch_count_avx512:
+.globl SYMBOL(scorch_count_avx512)
+#ifdef __ELF__
+.type SYMBOL(scorch_count_avx512),@function
+#endif
+SYMBOL(scorch_count_avx512):
+    ARGS3
     vpbroadcastb %edx, %zmm0
     xor %eax, %eax
     xor %r8d, %r8d
-    cmp $128, %rsi
+    cmp $128, ARG1
     jb .L512_count64
 .L512_count128:
-    vpcmpeqb (%rdi), %zmm0, %k1
-    vpcmpeqb 64(%rdi), %zmm0, %k2
+    vpcmpeqb (ARG0), %zmm0, %k1
+    vpcmpeqb 64(ARG0), %zmm0, %k2
     kmovq %k1, %rcx
     kmovq %k2, %r9
     popcnt %rcx, %rcx
     popcnt %r9, %r9
     add %rcx, %rax
     add %r9, %r8
-    add $128, %rdi
-    sub $128, %rsi
-    cmp $128, %rsi
+    add $128, ARG0
+    sub $128, ARG1
+    cmp $128, ARG1
     jae .L512_count128
 .L512_count64:
     add %r8, %rax
-    cmp $64, %rsi
+    cmp $64, ARG1
     jb .L512_count_tail
-    vpcmpeqb (%rdi), %zmm0, %k1
+    vpcmpeqb (ARG0), %zmm0, %k1
     kmovq %k1, %rcx
     popcnt %rcx, %rcx
     add %rcx, %rax
-    add $64, %rdi
-    sub $64, %rsi
+    add $64, ARG0
+    sub $64, ARG1
 .L512_count_tail:
     vzeroupper
-    test %rsi, %rsi
+    test ARG1, ARG1
     jz .L512_count_done
 .L512_count_scalar:
-    cmpb %dl, (%rdi)
+    cmpb %dl, (ARG0)
     sete %cl
     movzbl %cl, %ecx
     add %rcx, %rax
-    inc %rdi
-    dec %rsi
+    inc ARG0
+    dec ARG1
     jnz .L512_count_scalar
 .L512_count_done:
     ret
-.size scorch_count_avx512, .-scorch_count_avx512
+#ifdef __ELF__
+.size SYMBOL(scorch_count_avx512), .-SYMBOL(scorch_count_avx512)
+#endif
 
 /* First differing byte of two bounded slices. Not constant-time. */
 .p2align 4
-.globl scorch_prefix_avx512
-.type scorch_prefix_avx512,@function
-scorch_prefix_avx512:
+.globl SYMBOL(scorch_prefix_avx512)
+#ifdef __ELF__
+.type SYMBOL(scorch_prefix_avx512),@function
+#endif
+SYMBOL(scorch_prefix_avx512):
+    ARGS3
     xor %eax, %eax
     cmp $64, %rdx
     jb .L512_prefix_tail
 .L512_prefix_loop:
-    vmovdqu64 (%rdi), %zmm0
-    vpcmpub $4, (%rsi), %zmm0, %k1
+    vmovdqu64 (ARG0), %zmm0
+    vpcmpub $4, (ARG1), %zmm0, %k1
     kmovq %k1, %rcx
     test %rcx, %rcx
     jnz .L512_prefix_mismatch
     add $64, %rax
-    add $64, %rdi
-    add $64, %rsi
+    add $64, ARG0
+    add $64, ARG1
     sub $64, %rdx
     cmp $64, %rdx
     jae .L512_prefix_loop
@@ -271,12 +304,12 @@ scorch_prefix_avx512:
     test %rdx, %rdx
     jz .L512_prefix_done
 .L512_prefix_scalar:
-    movzbl (%rdi), %ecx
-    cmpb %cl, (%rsi)
+    movzbl (ARG0), %ecx
+    cmpb %cl, (ARG1)
     jne .L512_prefix_done
     inc %rax
-    inc %rdi
-    inc %rsi
+    inc ARG0
+    inc ARG1
     dec %rdx
     jnz .L512_prefix_scalar
     jmp .L512_prefix_done
@@ -286,27 +319,32 @@ scorch_prefix_avx512:
 .L512_prefix_done:
     vzeroupper
     ret
-.size scorch_prefix_avx512, .-scorch_prefix_avx512
+#ifdef __ELF__
+.size SYMBOL(scorch_prefix_avx512), .-SYMBOL(scorch_prefix_avx512)
+#endif
 
 /* Valid UTF-8 only: UTF-16 length = byte length - continuation bytes
  * + four-byte leading bytes. Signed byte < -64 identifies continuation.
  * Every load is bounded; AVX2 and POPCNT checked by caller.
  */
 .p2align 4
-.globl scorch_utf16_avx2
-.type scorch_utf16_avx2,@function
-scorch_utf16_avx2:
-    mov %rsi, %rax
+.globl SYMBOL(scorch_utf16_avx2)
+#ifdef __ELF__
+.type SYMBOL(scorch_utf16_avx2),@function
+#endif
+SYMBOL(scorch_utf16_avx2):
+    ARGS2
+    mov ARG1, %rax
     mov $0xc0, %ecx
     vmovd %ecx, %xmm1
     vpbroadcastb %xmm1, %ymm1
     mov $0xf0, %ecx
     vmovd %ecx, %xmm2
     vpbroadcastb %xmm2, %ymm2
-    cmp $32, %rsi
+    cmp $32, ARG1
     jb .Lu16avx2_tail
 .Lu16avx2_loop:
-    vmovdqu (%rdi), %ymm0
+    vmovdqu (ARG0), %ymm0
     vpcmpgtb %ymm0, %ymm1, %ymm3
     vpmovmskb %ymm3, %ecx
     popcnt %ecx, %ecx
@@ -316,16 +354,16 @@ scorch_utf16_avx2:
     vpmovmskb %ymm3, %ecx
     popcnt %ecx, %ecx
     add %rcx, %rax
-    add $32, %rdi
-    sub $32, %rsi
-    cmp $32, %rsi
+    add $32, ARG0
+    sub $32, ARG1
+    cmp $32, ARG1
     jae .Lu16avx2_loop
 .Lu16avx2_tail:
     vzeroupper
-    test %rsi, %rsi
+    test ARG1, ARG1
     jz .Lu16avx2_done
 .Lu16avx2_scalar:
-    movzbl (%rdi), %ecx
+    movzbl (ARG0), %ecx
     cmp $0x80, %ecx
     jb .Lu16avx2_next
     cmp $0xc0, %ecx
@@ -337,30 +375,35 @@ scorch_utf16_avx2:
 .Lu16avx2_continuation:
     dec %rax
 .Lu16avx2_next:
-    inc %rdi
-    dec %rsi
+    inc ARG0
+    dec ARG1
     jnz .Lu16avx2_scalar
 .Lu16avx2_done:
     ret
-.size scorch_utf16_avx2, .-scorch_utf16_avx2
+#ifdef __ELF__
+.size SYMBOL(scorch_utf16_avx2), .-SYMBOL(scorch_utf16_avx2)
+#endif
 
 /* Valid UTF-8 only: UTF-16 length = byte length - continuation bytes
  * + four-byte leading bytes. Signed byte < -64 identifies continuation.
  * Every load is bounded; AVX-512 and POPCNT checked by caller.
  */
 .p2align 4
-.globl scorch_utf16_avx512
-.type scorch_utf16_avx512,@function
-scorch_utf16_avx512:
-    mov %rsi, %rax
+.globl SYMBOL(scorch_utf16_avx512)
+#ifdef __ELF__
+.type SYMBOL(scorch_utf16_avx512),@function
+#endif
+SYMBOL(scorch_utf16_avx512):
+    ARGS2
+    mov ARG1, %rax
     mov $0xc0, %ecx
     vpbroadcastb %ecx, %zmm1
     mov $0xf0, %ecx
     vpbroadcastb %ecx, %zmm2
-    cmp $64, %rsi
+    cmp $64, ARG1
     jb .Lu16avx512_tail
 .Lu16avx512_loop:
-    vmovdqu64 (%rdi), %zmm0
+    vmovdqu64 (ARG0), %zmm0
     vpcmpb $1, %zmm1, %zmm0, %k1
     kmovq %k1, %rcx
     popcnt %rcx, %rcx
@@ -370,16 +413,16 @@ scorch_utf16_avx512:
     kmovq %k1, %rcx
     popcnt %rcx, %rcx
     add %rcx, %rax
-    add $64, %rdi
-    sub $64, %rsi
-    cmp $64, %rsi
+    add $64, ARG0
+    sub $64, ARG1
+    cmp $64, ARG1
     jae .Lu16avx512_loop
 .Lu16avx512_tail:
     vzeroupper
-    test %rsi, %rsi
+    test ARG1, ARG1
     jz .Lu16avx512_done
 .Lu16avx512_scalar:
-    movzbl (%rdi), %ecx
+    movzbl (ARG0), %ecx
     cmp $0x80, %ecx
     jb .Lu16avx512_next
     cmp $0xc0, %ecx
@@ -391,11 +434,15 @@ scorch_utf16_avx512:
 .Lu16avx512_continuation:
     dec %rax
 .Lu16avx512_next:
-    inc %rdi
-    dec %rsi
+    inc ARG0
+    dec ARG1
     jnz .Lu16avx512_scalar
 .Lu16avx512_done:
     ret
-.size scorch_utf16_avx512, .-scorch_utf16_avx512
+#ifdef __ELF__
+.size SYMBOL(scorch_utf16_avx512), .-SYMBOL(scorch_utf16_avx512)
+#endif
 
+#ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
+#endif
