@@ -45,6 +45,7 @@ fn main() {
         }
     }
     compare_prefix();
+    compare_utf16();
 }
 
 type PrefixFn = fn(&[u8], &[u8]) -> Option<usize>;
@@ -95,23 +96,42 @@ fn compare_prefix() {
     }
 }
 
-#[test]
-fn utf16_lengths_match_standard_library() {
-    use ignite_native::{utf16_len_accelerated, utf16_len_with};
-    for seed in ["a", "é", "漢", "𐐷", "aé漢😀\0\n", "বাংলা", "العربية"] {
-        for n in 0..=257 {
-            let text = seed.repeat(n);
+fn compare_utf16() {
+    use ignite_native::utf16_len_with;
+    for (name, seed) in [("ascii", "abcdef"), ("mixed", "aé漢😀")] {
+        for repeats in [64, 4096, 65_536] {
+            let text = seed.repeat(repeats);
             let expected = text.encode_utf16().count();
-            assert_eq!(utf16_len_with(Backend::Rust, &text), Some(expected));
-            for backend in [Backend::Avx2, Backend::Avx512] {
-                if let Some(actual) = utf16_len_with(backend, &text) {
-                    assert_eq!(actual, expected);
+            let backends = [Backend::Rust, Backend::Avx2, Backend::Avx512];
+            let mut samples = [Vec::new(), Vec::new(), Vec::new()];
+            let iterations = (8_388_608 / text.len()).max(32);
+            for trial in 0..7 {
+                for offset in 0..backends.len() {
+                    let i = (trial + offset) % backends.len();
+                    let backend = backends[i];
+                    let Some(result) = utf16_len_with(backend, &text) else {
+                        continue;
+                    };
+                    assert_eq!(result, expected);
+                    let start = Instant::now();
+                    for _ in 0..iterations {
+                        let result = black_box(utf16_len_with(backend, black_box(&text)));
+                        assert_eq!(result, Some(expected));
+                    }
+                    samples[i].push(start.elapsed().as_nanos() as f64 / iterations as f64);
                 }
             }
-            if let Some(actual) = utf16_len_accelerated(&text) {
-                assert_eq!(actual, expected);
+            for (backend, sample) in backends.into_iter().zip(&mut samples) {
+                if sample.is_empty() {
+                    continue;
+                }
+                sample.sort_by(f64::total_cmp);
+                println!(
+                    "utf16 {backend:?} {name} bytes={} median_ns={:.2}",
+                    text.len(),
+                    sample[sample.len() / 2]
+                );
             }
         }
     }
-    assert_eq!(utf16_len_accelerated("short"), None);
 }

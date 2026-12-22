@@ -106,53 +106,42 @@ fn avx2_bulk_counts_and_prefix_masks() {
 }
 
 #[test]
-fn avx512_remains_experimental() {
+fn avx512_large_count_policy() {
     use ignite_native::{avx512_available, count_backend_for_len, prefix_avx512};
     assert_eq!(Backend::Avx512.available(), avx512_available());
     assert_ne!(selected_backend(), Backend::Avx512);
-    assert_ne!(count_backend_for_len(1_048_576), Backend::Avx512);
+    assert_ne!(count_backend_for_len(4095), Backend::Avx512);
+    for size in [4096, 4097, 1_048_576] {
+        let expected = if avx512_available() {
+            Backend::Avx512
+        } else {
+            selected_backend()
+        };
+        assert_eq!(count_backend_for_len(size), expected);
+    }
     assert_eq!(
         prefix_avx512(&[0; 129], &[0; 65]),
         avx512_available().then_some(65)
     );
 }
 
-fn compare_utf16() {
-    use ignite_native::utf16_len_with;
-    for (name, seed) in [("ascii", "abcdef"), ("mixed", "aé漢😀")] {
-        for repeats in [64, 4096, 65_536] {
-            let text = seed.repeat(repeats);
+#[test]
+fn utf16_lengths_match_standard_library() {
+    use ignite_native::{utf16_len_accelerated, utf16_len_with};
+    for seed in ["a", "é", "漢", "𐐷", "aé漢😀\0\n", "বাংলা", "العربية"] {
+        for n in 0..=257 {
+            let text = seed.repeat(n);
             let expected = text.encode_utf16().count();
-            let backends = [Backend::Rust, Backend::Avx2, Backend::Avx512];
-            let mut samples = [Vec::new(), Vec::new(), Vec::new()];
-            let iterations = (8_388_608 / text.len()).max(32);
-            for trial in 0..7 {
-                for offset in 0..backends.len() {
-                    let i = (trial + offset) % backends.len();
-                    let backend = backends[i];
-                    let Some(result) = utf16_len_with(backend, &text) else {
-                        continue;
-                    };
-                    assert_eq!(result, expected);
-                    let start = Instant::now();
-                    for _ in 0..iterations {
-                        let result = black_box(utf16_len_with(backend, black_box(&text)));
-                        assert_eq!(result, Some(expected));
-                    }
-                    samples[i].push(start.elapsed().as_nanos() as f64 / iterations as f64);
+            assert_eq!(utf16_len_with(Backend::Rust, &text), Some(expected));
+            for backend in [Backend::Avx2, Backend::Avx512] {
+                if let Some(actual) = utf16_len_with(backend, &text) {
+                    assert_eq!(actual, expected);
                 }
             }
-            for (backend, sample) in backends.into_iter().zip(&mut samples) {
-                if sample.is_empty() {
-                    continue;
-                }
-                sample.sort_by(f64::total_cmp);
-                println!(
-                    "utf16 {backend:?} {name} bytes={} median_ns={:.2}",
-                    text.len(),
-                    sample[sample.len() / 2]
-                );
+            if let Some(actual) = utf16_len_accelerated(&text) {
+                assert_eq!(actual, expected);
             }
         }
     }
+    assert_eq!(utf16_len_accelerated("short"), None);
 }
