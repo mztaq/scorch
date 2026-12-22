@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'crates/ignite-native/**'
+      - 'crates/ignite-core/**'
       - 'benchmarks/native/**'
       - '.github/workflows/native-dispatch.yml'
       - 'Cargo.toml'
@@ -10,6 +11,7 @@ on:
     branches: [main]
     paths:
       - 'crates/ignite-native/**'
+      - 'crates/ignite-core/**'
       - 'benchmarks/native/**'
       - '.github/workflows/native-dispatch.yml'
       - 'Cargo.toml'
@@ -49,10 +51,22 @@ jobs:
         run: cargo +stable test -p ignite-native --all-features --release
         env:
           IGNITE_EXPECT_ASM: '1'
+      - name: Ignite Core default native policy
+        run: cargo +stable test -p ignite-core --release
+      - name: Verify Linux native policy
+        if: runner.os == 'Linux'
+        run: cargo +stable test -p ignite-core --release
+        env:
+          IGNITE_CORE_EXPECT_NATIVE: '1'
+      - name: Core explicit portable fallback
+        run: cargo +stable test -p ignite-core --no-default-features --release
+        env:
+          IGNITE_CORE_EXPECT_RUST: '1'
       - name: Read-only buffer guard pages
         if: runner.os == 'Linux'
         run: |
-          cc -O3 -Wall -Wextra -Werror -std=c11 -DSCORCH_X86_64_ASM benchmarks/native/guard_pages.c benchmarks/native/count.c benchmarks/native/count_x86_64.S -o /tmp/ignite-guard
+          c++ -O3 -Wall -Wextra -Werror -std=c++17 -c benchmarks/native/prefix.cpp -o /tmp/ignite-prefix.o
+          cc -O3 -Wall -Wextra -Werror -std=c11 -DSCORCH_X86_64_ASM benchmarks/native/guard_pages.c benchmarks/native/count.c benchmarks/native/count_x86_64.S /tmp/ignite-prefix.o -o /tmp/ignite-guard
           /tmp/ignite-guard
       - name: Same-process backend comparison
         if: runner.os == 'Linux'

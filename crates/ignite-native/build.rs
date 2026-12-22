@@ -13,11 +13,13 @@ fn run(command: &mut Command) {
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(ignite_native_c)");
     println!("cargo:rustc-check-cfg=cfg(ignite_native_asm)");
+    println!("cargo:rustc-check-cfg=cfg(ignite_native_cpp)");
     println!("cargo:rerun-if-env-changed=CC");
     println!("cargo:rerun-if-env-changed=AR");
+    println!("cargo:rerun-if-env-changed=CXX");
     let source =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../benchmarks/native");
-    for file in ["count.c", "count_x86_64.S", "kernels.h"] {
+    for file in ["count.c", "count_x86_64.S", "kernels.h", "prefix.cpp"] {
         println!("cargo:rerun-if-changed={}", source.join(file).display());
     }
     let target = env::var("TARGET").unwrap();
@@ -53,6 +55,27 @@ fn main() {
             .arg(&asm));
         archive_command.arg(&asm);
         println!("cargo:rustc-cfg=ignite_native_asm");
+    }
+    if env::var_os("CARGO_FEATURE_NATIVE_CPP").is_some() {
+        let cxx = env::var_os("CXX").unwrap_or_else(|| "c++".into());
+        let cpp = out.join("prefix.o");
+        run(Command::new(cxx)
+            .args([
+                "-O3",
+                "-std=c++17",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-fPIC",
+                "-fno-exceptions",
+                "-fno-rtti",
+                "-c",
+            ])
+            .arg(source.join("prefix.cpp"))
+            .arg("-o")
+            .arg(&cpp));
+        archive_command.arg(&cpp);
+        println!("cargo:rustc-cfg=ignite_native_cpp");
     }
     run(&mut archive_command);
     println!("cargo:rustc-link-search=native={}", out.display());

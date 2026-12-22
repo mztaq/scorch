@@ -7,6 +7,8 @@ extern "C" {
 #endif
 size_t scorch_count_c(const unsigned char *data, size_t size, unsigned char needle);
 size_t scorch_count_cpp(const unsigned char *data, size_t size, unsigned char needle);
+void scorch_histogram(const unsigned char *data, size_t size, size_t *bins);
+size_t scorch_common_prefix(const unsigned char *a, const unsigned char *b, size_t size);
 #ifdef SCORCH_X86_64_ASM
 size_t scorch_count_sse2(const unsigned char *data, size_t size, unsigned char needle);
 #endif
