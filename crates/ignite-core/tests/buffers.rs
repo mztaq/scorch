@@ -7,7 +7,10 @@ use ignite_core::{
 #[test]
 fn policy() {
     if std::env::var_os("IGNITE_CORE_EXPECT_NATIVE").is_some() {
-        assert_eq!(count_backend(), Backend::Assembly);
+        assert!(matches!(
+            count_backend(),
+            Backend::Assembly | Backend::Avx2 | Backend::Neon
+        ));
         assert_eq!(histogram_backend(), Backend::C);
         assert!(prefix_is_native());
     }
@@ -49,6 +52,19 @@ fn prefix_handles_empty_unequal_and_misaligned_slices() {
                 assert_eq!(common_prefix(&b, data), index);
                 b[index] ^= 1;
             }
+        }
+    }
+}
+
+#[test]
+fn prefix_mismatches_at_every_vector_lane() {
+    let a: Vec<u8> = (0..160).map(|i| (i % 251) as u8).collect();
+    let mut b = a.clone();
+    for offset in 0..32 {
+        for index in offset..a.len() {
+            b[index] ^= 1;
+            assert_eq!(common_prefix(&a[offset..], &b[offset..]), index - offset);
+            b[index] ^= 1;
         }
     }
 }

@@ -1,43 +1,122 @@
 name: Experimental Servo desktop
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
-      - 'engine/**'
+      - 'engine/servo-revision.txt'
       - 'scripts/prepare_servo.py'
+      - 'crates/ignite-native/Cargo.toml'
+      - 'crates/ignite-native/build.rs'
+      - 'crates/ignite-native/src/**'
+      - 'benchmarks/native/*.S'
+      - 'benchmarks/native/count.c'
+      - 'benchmarks/native/prefix.cpp'
+      - 'benchmarks/native/kernels.h'
+      - 'benchmarks/fixtures/**'
+      - 'benchmarks/fixture_server.rs'
+      - 'benchmarks/run.py'
+      - 'benchmarks/test_report.py'
+      - 'assets/icons/**'
+      - '.github/workflows/servo-desktop.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'engine/servo-revision.txt'
+      - 'scripts/prepare_servo.py'
+      - 'crates/ignite-native/Cargo.toml'
+      - 'crates/ignite-native/build.rs'
+      - 'crates/ignite-native/src/**'
+      - 'benchmarks/native/*.S'
+      - 'benchmarks/native/count.c'
+      - 'benchmarks/native/prefix.cpp'
+      - 'benchmarks/native/kernels.h'
+      - 'benchmarks/fixtures/**'
+      - 'benchmarks/fixture_server.rs'
+      - 'benchmarks/run.py'
+      - 'benchmarks/test_report.py'
       - 'assets/icons/**'
       - '.github/workflows/servo-desktop.yml'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Full desktop build platforms'
+        type: choice
+        default: standard
+        options: [standard, linux, windows, intel-mac, apple-silicon, all]
 permissions:
   contents: read
 concurrency:
-  group: servo-desktop-${{ github.ref }}
+  group: servo-desktop-v2-${{ github.event_name }}-${{ github.ref }}-${{ inputs.platform || 'auto' }}
   cancel-in-progress: true
 jobs:
   desktop:
-    name: Servo desktop (${{ matrix.os }})
+    name: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-browser-ci') && 'Servo integration' || 'Servo desktop' }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2022, macos-15]
+        os: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-browser-ci') && '["ubuntu-24.04"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.platform == 'linux' && '["ubuntu-24.04"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.platform == 'windows' && '["windows-2022"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.platform == 'intel-mac' && '["macos-15-intel"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.platform == 'apple-silicon' && '["macos-15"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.platform == 'all' && '["ubuntu-24.04","windows-2022","macos-15-intel","macos-15"]' ||
+            '["ubuntu-24.04","windows-2022","macos-15-intel"]'
+          ) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-browser-ci') && 30 || 180 }}
+    env:
+      SCORCH_FULL_DESKTOP: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-browser-ci') }}
+      CARGO_HOME: ${{ github.workspace }}/.servo-cargo-cache
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Read pinned Servo revision
+        id: revision
+        shell: bash
+        run: echo "sha=$(cat engine/servo-revision.txt)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: servo/servo
-          ref: d3c09dcb1e33f1106af961a2bb2e9db953b1edf8
+          ref: ${{ steps.revision.outputs.sha }}
           path: upstream-servo
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
+        if: env.SCORCH_FULL_DESKTOP == 'true'
         with:
           enable-cache: false
       - name: Apply Scorch overlay
         run: python scripts/prepare_servo.py upstream-servo
+      - name: Restore Servo Cargo downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        continue-on-error: true
+        with:
+          path: |
+            .servo-cargo-cache/registry/index
+            .servo-cargo-cache/registry/cache
+            .servo-cargo-cache/git/db
+          key: servo-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream-servo/rust-toolchain.toml', 'upstream-servo/Cargo.lock') }}
+          restore-keys: |
+            servo-deps-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Set up sccache
+        id: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        continue-on-error: true
+        with:
+          version: "v0.22.0"
+      - name: Enable compiler cache
+        if: steps.sccache.outcome == 'success'
+        shell: bash
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_VERSION=scorch-servo-v1" >> "$GITHUB_ENV"
+          echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - name: Bootstrap (Linux and macOS)
-        if: runner.os != 'Windows'
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
         working-directory: upstream-servo
         run: ./mach bootstrap --yes --skip-lints --skip-nextest
       # Follow Servo 0.9.0's hosted Windows CI rather than its interactive bootstrap.
@@ -87,37 +166,88 @@ jobs:
           .\mach fetch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\mach bootstrap-gstreamer
+      # servo-base needs Rust, a C toolchain and the font/zlib dependencies,
+      # not the full desktop SDK or cargo-binstall.
+      - name: Install minimal quick integration dependencies
+        if: env.SCORCH_FULL_DESKTOP != 'true'
+        shell: bash
+        working-directory: upstream-servo
+        run: |
+          missing=()
+          for package in build-essential pkg-config libfreetype-dev libfontconfig1-dev zlib1g-dev; do
+            if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed'; then
+              missing+=("$package")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$toolchain" --profile minimal
+          echo "SCORCH_SERVO_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+      - name: Verify integrated Unicode text path (quick PR)
+        if: env.SCORCH_FULL_DESKTOP != 'true'
+        shell: bash
+        working-directory: upstream-servo
+        run: cargo "+$SCORCH_SERVO_TOOLCHAIN" test --locked -p servo-base --lib --release test_utf16_length
       - name: Build and package (Linux and macOS)
-        if: runner.os != 'Windows'
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
         working-directory: upstream-servo
         run: |
           ./mach build --locked --profile production
           ./mach package --profile production
       - name: Build and package (Windows)
-        if: runner.os == 'Windows'
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Windows'
         working-directory: upstream-servo
         run: |
           .\mach build --locked --profile production
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\mach package --profile production
+      - name: Verify integrated Unicode text path (production)
+        if: env.SCORCH_FULL_DESKTOP == 'true'
+        working-directory: upstream-servo
+        run: cargo test --locked -p servo-base --lib --profile production test_utf16_length
+      - name: Compile headless A/B fixture (Linux)
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
+        run: |
+          rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
+          python -m unittest discover -s benchmarks -p 'test_*.py'
+      - name: Compare integrated text backends (Linux)
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          xvfb-run -a python benchmarks/run.py \
+            --binary upstream-servo/target/production/servoshell \
+            --cwd upstream-servo --fixture /tmp/scorch-fixture \
+            --revision "$(cat engine/servo-revision.txt)" --runs 7 \
+            --compare-text-backends --output scorch-text-ab-results
+      - name: Upload text A/B measurements
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scorch-integrated-text-ab
+          path: scorch-text-ab-results/
+          if-no-files-found: warn
       - name: Upload Linux package
-        if: runner.os == 'Linux'
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: scorch-experimental-linux
           path: upstream-servo/target/production/servo-tech-demo.tar.gz
           if-no-files-found: error
       - name: Upload Windows package
-        if: runner.os == 'Windows'
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: scorch-experimental-windows
           path: upstream-servo/target/production/msi/ServoShell.zip
           if-no-files-found: error
       - name: Upload macOS package
-        if: runner.os == 'macOS'
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
-          name: scorch-experimental-macos
+          name: scorch-experimental-${{ matrix.os }}
           path: upstream-servo/target/production/servo-tech-demo.dmg
           if-no-files-found: error

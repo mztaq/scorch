@@ -2,14 +2,26 @@ name: Headless Servo benchmarks
 on:
   pull_request:
     paths:
-      - 'benchmarks/**'
+      - 'benchmarks/fixtures/**'
+      - 'benchmarks/fixture_server.rs'
+      - 'benchmarks/run.py'
+      - 'benchmarks/test_report.py'
+      - 'engine/servo-revision.txt'
+      - '.github/workflows/headless-benchmarks.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'benchmarks/fixtures/**'
+      - 'benchmarks/fixture_server.rs'
+      - 'benchmarks/run.py'
+      - 'benchmarks/test_report.py'
       - 'engine/servo-revision.txt'
       - '.github/workflows/headless-benchmarks.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: headless-benchmarks-${{ github.ref }}
+  group: headless-benchmarks-v2-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   fixture-tests:
@@ -24,7 +36,10 @@ jobs:
           /tmp/fixture-tests
           python -m unittest discover -s benchmarks -p 'test_*.py'
   stock-servo:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.servo-cargo-cache
     timeout-minutes: 180
     needs: fixture-tests
     steps:
@@ -42,6 +57,32 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: false
+      - name: Restore Servo Cargo downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        continue-on-error: true
+        with:
+          path: |
+            .servo-cargo-cache/registry/index
+            .servo-cargo-cache/registry/cache
+            .servo-cargo-cache/git/db
+          key: servo-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream-servo/rust-toolchain.toml', 'upstream-servo/Cargo.lock') }}
+          restore-keys: |
+            servo-deps-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Set up sccache
+        id: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        continue-on-error: true
+        with:
+          version: "v0.22.0"
+      - name: Enable compiler cache
+        if: steps.sccache.outcome == 'success'
+        shell: bash
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_VERSION=scorch-servo-v1" >> "$GITHUB_ENV"
+          echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - name: Bootstrap stock Servo
         working-directory: upstream-servo
         run: ./mach bootstrap --yes --skip-lints --skip-nextest

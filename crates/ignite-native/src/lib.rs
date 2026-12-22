@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Optional isolated byte scanning backends. No browser integration yet.
+//! Optional isolated native byte and UTF-8 text scanning backends.
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -8,15 +8,60 @@ pub enum Backend {
     Rust,
     C,
     Assembly,
+    Avx2,
+    Avx512,
+    Neon,
 }
 
 impl Backend {
-    pub const fn available(self) -> bool {
+    pub fn available(self) -> bool {
         match self {
             Self::Rust => true,
             Self::C => cfg!(ignite_native_c),
-            Self::Assembly => cfg!(ignite_native_asm),
+            Self::Assembly => cfg!(ignite_native_x86),
+            Self::Avx2 => avx2_available(),
+            Self::Avx512 => avx512_available(),
+            Self::Neon => neon_available(),
         }
+    }
+}
+
+/// Rust's standard feature detection checks CPU and OS AVX support.
+pub fn avx2_available() -> bool {
+    #[cfg(ignite_native_x86)]
+    {
+        std::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(ignite_native_x86))]
+    {
+        false
+    }
+}
+
+/// AVX-512 backend requires both AVX-512 feature subsets and POPCNT.
+/// Rust feature detection also checks whether the OS enables vector state.
+pub fn avx512_available() -> bool {
+    #[cfg(ignite_native_x86)]
+    {
+        std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512bw")
+            && std::is_x86_feature_detected!("popcnt")
+    }
+    #[cfg(not(ignite_native_x86))]
+    {
+        false
+    }
+}
+
+/// Advanced SIMD is baseline on Apple Silicon, but keep feature detection explicit.
+pub fn neon_available() -> bool {
+    #[cfg(ignite_native_neon)]
+    {
+        std::arch::is_aarch64_feature_detected!("neon")
+    }
+    #[cfg(not(ignite_native_neon))]
+    {
+        false
     }
 }
 
@@ -44,8 +89,26 @@ mod ffi {
         fn scorch_histogram(data: *const u8, size: usize, bins: *mut usize);
         #[cfg(ignite_native_cpp)]
         fn scorch_common_prefix(a: *const u8, b: *const u8, size: usize) -> usize;
-        #[cfg(ignite_native_asm)]
+        #[cfg(ignite_native_x86)]
         fn scorch_count_sse2(data: *const u8, size: usize, needle: u8) -> usize;
+        #[cfg(ignite_native_x86)]
+        fn scorch_count_avx2(data: *const u8, size: usize, needle: u8) -> usize;
+        #[cfg(ignite_native_x86)]
+        fn scorch_prefix_avx2(a: *const u8, b: *const u8, size: usize) -> usize;
+        #[cfg(ignite_native_x86)]
+        fn scorch_count_avx512(data: *const u8, size: usize, needle: u8) -> usize;
+        #[cfg(ignite_native_x86)]
+        fn scorch_prefix_avx512(a: *const u8, b: *const u8, size: usize) -> usize;
+        #[cfg(ignite_native_x86)]
+        fn scorch_utf16_avx2(data: *const u8, size: usize) -> usize;
+        #[cfg(ignite_native_x86)]
+        fn scorch_utf16_avx512(data: *const u8, size: usize) -> usize;
+        #[cfg(ignite_native_neon)]
+        fn scorch_count_neon(data: *const u8, size: usize, needle: u8) -> usize;
+        #[cfg(ignite_native_neon)]
+        fn scorch_prefix_neon(a: *const u8, b: *const u8, size: usize) -> usize;
+        #[cfg(ignite_native_neon)]
+        fn scorch_utf16_neon(data: *const u8, size: usize) -> usize;
     }
 
     pub(super) fn c(data: &[u8], needle: u8) -> usize {
@@ -78,13 +141,116 @@ mod ffi {
         unsafe { scorch_common_prefix(a.as_ptr(), b.as_ptr(), size) }
     }
 
-    #[cfg(ignite_native_asm)]
+    #[cfg(ignite_native_x86)]
+    pub(super) fn avx2(data: &[u8], needle: u8) -> Option<usize> {
+        if !super::avx2_available() {
+            return None;
+        }
+        if data.is_empty() {
+            return Some(0);
+        }
+        // SAFETY: AVX2 is detected, the slice is readable for its exact length,
+        // and the kernel bounds every load and retains no pointer.
+        Some(unsafe { scorch_count_avx2(data.as_ptr(), data.len(), needle) })
+    }
+
+    #[cfg(ignite_native_x86)]
+    pub(super) fn prefix_avx2(a: &[u8], b: &[u8]) -> Option<usize> {
+        if !super::avx2_available() {
+            return None;
+        }
+        let size = a.len().min(b.len());
+        if size == 0 {
+            return Some(0);
+        }
+        // SAFETY: AVX2 is detected and both slices are readable for size bytes.
+        Some(unsafe { scorch_prefix_avx2(a.as_ptr(), b.as_ptr(), size) })
+    }
+
+    #[cfg(ignite_native_x86)]
+    pub(super) fn avx512(data: &[u8], needle: u8) -> Option<usize> {
+        if !super::avx512_available() {
+            return None;
+        }
+        if data.is_empty() {
+            return Some(0);
+        }
+        // SAFETY: all required CPU/OS features are detected; the kernel
+        // bounds its reads to the live immutable slice.
+        Some(unsafe { scorch_count_avx512(data.as_ptr(), data.len(), needle) })
+    }
+
+    #[cfg(ignite_native_x86)]
+    pub(super) fn prefix_avx512(a: &[u8], b: &[u8]) -> Option<usize> {
+        if !super::avx512_available() {
+            return None;
+        }
+        let size = a.len().min(b.len());
+        if size == 0 {
+            return Some(0);
+        }
+        // SAFETY: features are detected; both slices are readable for size.
+        Some(unsafe { scorch_prefix_avx512(a.as_ptr(), b.as_ptr(), size) })
+    }
+
+    #[cfg(ignite_native_x86)]
+    pub(super) fn utf16_avx2(text: &str) -> Option<usize> {
+        if !super::avx2_available() || !std::is_x86_feature_detected!("popcnt") {
+            return None;
+        }
+        // SAFETY: str is valid UTF-8, reads are bounded, CPU/OS features checked.
+        Some(unsafe { scorch_utf16_avx2(text.as_ptr(), text.len()) })
+    }
+
+    #[cfg(ignite_native_x86)]
+    pub(super) fn utf16_avx512(text: &str) -> Option<usize> {
+        if !super::avx512_available() {
+            return None;
+        }
+        // SAFETY: str is valid UTF-8, reads are bounded, CPU/OS features checked.
+        Some(unsafe { scorch_utf16_avx512(text.as_ptr(), text.len()) })
+    }
+
+    #[cfg(ignite_native_neon)]
+    pub(super) fn neon(data: &[u8], needle: u8) -> Option<usize> {
+        if !super::neon_available() {
+            return None;
+        }
+        if data.is_empty() {
+            return Some(0);
+        }
+        // SAFETY: NEON is detected; the slice is readable for its exact length.
+        Some(unsafe { scorch_count_neon(data.as_ptr(), data.len(), needle) })
+    }
+
+    #[cfg(ignite_native_neon)]
+    pub(super) fn prefix_neon(a: &[u8], b: &[u8]) -> Option<usize> {
+        if !super::neon_available() {
+            return None;
+        }
+        let size = a.len().min(b.len());
+        if size == 0 {
+            return Some(0);
+        }
+        // SAFETY: both slices are readable for size bytes; NEON is detected.
+        Some(unsafe { scorch_prefix_neon(a.as_ptr(), b.as_ptr(), size) })
+    }
+
+    #[cfg(ignite_native_neon)]
+    pub(super) fn utf16_neon(text: &str) -> Option<usize> {
+        if !super::neon_available() {
+            return None;
+        }
+        // SAFETY: str is valid UTF-8, and bounded loads require detected NEON.
+        Some(unsafe { scorch_utf16_neon(text.as_ptr(), text.len()) })
+    }
+
+    #[cfg(ignite_native_x86)]
     pub(super) fn assembly(data: &[u8], needle: u8) -> usize {
         if data.is_empty() {
             return 0;
         }
-        // SAFETY: same slice contract; native Linux x86-64 System V ABI
-        // guarantees SSE2. The routine bounds every vector load.
+        // SAFETY: same slice contract; the x86-64 target ABI guarantees SSE2. The routine bounds every vector load.
         unsafe { scorch_count_sse2(data.as_ptr(), data.len(), needle) }
     }
 }
@@ -95,17 +261,27 @@ pub fn count_with(backend: Backend, data: &[u8], needle: u8) -> Option<usize> {
         Backend::Rust => Some(count_rust(data, needle)),
         #[cfg(ignite_native_c)]
         Backend::C => Some(ffi::c(data, needle)),
-        #[cfg(ignite_native_asm)]
+        #[cfg(ignite_native_x86)]
         Backend::Assembly => Some(ffi::assembly(data, needle)),
+        #[cfg(ignite_native_x86)]
+        Backend::Avx2 => ffi::avx2(data, needle),
+        #[cfg(ignite_native_x86)]
+        Backend::Avx512 => ffi::avx512(data, needle),
+        #[cfg(ignite_native_neon)]
+        Backend::Neon => ffi::neon(data, needle),
         #[allow(unreachable_patterns)]
         _ => None,
     }
 }
 
 /// Opt-in preferred backend, not a claim of superiority for every length.
-pub const fn selected_backend() -> Backend {
-    if cfg!(ignite_native_asm) {
+pub fn selected_backend() -> Backend {
+    if avx2_available() {
+        Backend::Avx2
+    } else if cfg!(ignite_native_x86) {
         Backend::Assembly
+    } else if neon_available() {
+        Backend::Neon
     } else if cfg!(ignite_native_c) {
         Backend::C
     } else {
@@ -113,8 +289,21 @@ pub const fn selected_backend() -> Backend {
     }
 }
 
+/// Conservative size policy from initial CI measurements, not universal tuning.
+/// Use AVX-512 for large counts, AVX2 for medium counts, SSE2 for short counts.
+pub fn count_backend_for_len(size: usize) -> Backend {
+    if size >= 4096 && avx512_available() {
+        Backend::Avx512
+    } else if cfg!(ignite_native_x86) && size < 64 {
+        Backend::Assembly
+    } else {
+        selected_backend()
+    }
+}
+
 pub fn count_byte(data: &[u8], needle: u8) -> usize {
-    count_with(selected_backend(), data, needle).expect("selected backend is available")
+    count_with(count_backend_for_len(data.len()), data, needle)
+        .expect("selected backend is available")
 }
 
 pub const fn histogram_backend() -> Backend {
@@ -146,13 +335,122 @@ pub fn histogram(data: &[u8]) -> [usize; 256] {
 }
 
 /// Length of the shared byte prefix, bounded by the shorter slice.
+/// Not constant-time; do not use for comparing secrets.
 pub fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    if a.len().min(b.len()) >= 64 {
+        if let Some(size) = prefix_avx2(a, b).or_else(|| prefix_neon(a, b)) {
+            return size;
+        }
+    }
+    prefix_cpp(a, b).unwrap_or_else(|| prefix_rust(a, b))
+}
+
+/// Explicit portable prefix comparison for differential tests and benchmarks.
+pub fn prefix_rust(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+/// Explicit C++ backend; None if not built.
+pub fn prefix_cpp(a: &[u8], b: &[u8]) -> Option<usize> {
     #[cfg(ignite_native_cpp)]
     {
-        ffi::prefix(a, b)
+        Some(ffi::prefix(a, b))
     }
     #[cfg(not(ignite_native_cpp))]
     {
-        a.iter().zip(b).take_while(|(a, b)| a == b).count()
+        let _ = (a, b);
+        None
     }
+}
+
+/// Explicit AVX2 backend; None if not built or unsupported by CPU/OS.
+pub fn prefix_avx2(a: &[u8], b: &[u8]) -> Option<usize> {
+    #[cfg(ignite_native_x86)]
+    {
+        ffi::prefix_avx2(a, b)
+    }
+    #[cfg(not(ignite_native_x86))]
+    {
+        let _ = (a, b);
+        None
+    }
+}
+
+/// Explicit Advanced SIMD prefix backend.
+pub fn prefix_neon(a: &[u8], b: &[u8]) -> Option<usize> {
+    #[cfg(ignite_native_neon)]
+    {
+        ffi::prefix_neon(a, b)
+    }
+    #[cfg(not(ignite_native_neon))]
+    {
+        let _ = (a, b);
+        None
+    }
+}
+
+/// Explicit experimental AVX-512 backend. Never automatically selected.
+pub fn prefix_avx512(a: &[u8], b: &[u8]) -> Option<usize> {
+    #[cfg(ignite_native_x86)]
+    {
+        ffi::prefix_avx512(a, b)
+    }
+    #[cfg(not(ignite_native_x86))]
+    {
+        let _ = (a, b);
+        None
+    }
+}
+
+/// Explicit UTF-16 length backend, with valid UTF-8 enforced by the type.
+pub fn utf16_len_with(backend: Backend, text: &str) -> Option<usize> {
+    match backend {
+        Backend::Rust => Some(text.encode_utf16().count()),
+        #[cfg(ignite_native_x86)]
+        Backend::Avx2 => ffi::utf16_avx2(text),
+        #[cfg(ignite_native_x86)]
+        Backend::Avx512 => ffi::utf16_avx512(text),
+        #[cfg(ignite_native_neon)]
+        Backend::Neon => ffi::utf16_neon(text),
+        _ => None,
+    }
+}
+
+fn detect_utf16_backend() -> Option<Backend> {
+    #[cfg(ignite_native_x86)]
+    if avx2_available() && std::is_x86_feature_detected!("popcnt") {
+        return Some(Backend::Avx2);
+    }
+    if neon_available() {
+        Some(Backend::Neon)
+    } else {
+        None
+    }
+}
+
+/// Optional text acceleration; None preserves the caller's original implementation.
+/// AVX2 on x86 or NEON on ARM64; AVX-512 remains explicit until measured.
+/// The process-local benchmark switch forces the original upstream scalar path.
+/// Read it only once, and only when a long enough text buffer is encountered.
+pub fn utf16_len_accelerated(text: &str) -> Option<usize> {
+    if text.len() < 64 {
+        return None;
+    }
+    static TEXT_BACKEND: std::sync::OnceLock<Option<Backend>> = std::sync::OnceLock::new();
+    let backend = TEXT_BACKEND.get_or_init(|| {
+        let mode = std::env::var_os("SCORCH_BENCH_TEXT_BACKEND");
+        let backend = if mode.as_deref() == Some(std::ffi::OsStr::new("scalar")) {
+            None
+        } else {
+            detect_utf16_backend()
+        };
+        if mode.is_some() {
+            eprintln!(
+                "Scorch text benchmark backend: {:?}",
+                backend.unwrap_or(Backend::Rust)
+            );
+        }
+        backend
+    });
+    utf16_len_with((*backend)?, text)
 }
