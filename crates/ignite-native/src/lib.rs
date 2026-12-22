@@ -8,15 +8,29 @@ pub enum Backend {
     Rust,
     C,
     Assembly,
+    Avx2,
 }
 
 impl Backend {
-    pub const fn available(self) -> bool {
+    pub fn available(self) -> bool {
         match self {
             Self::Rust => true,
             Self::C => cfg!(ignite_native_c),
             Self::Assembly => cfg!(ignite_native_asm),
+            Self::Avx2 => avx2_available(),
         }
+    }
+}
+
+/// Rust's standard feature detection checks CPU and OS AVX support.
+pub fn avx2_available() -> bool {
+    #[cfg(ignite_native_asm)]
+    {
+        std::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(ignite_native_asm))]
+    {
+        false
     }
 }
 
@@ -46,6 +60,10 @@ mod ffi {
         fn scorch_common_prefix(a: *const u8, b: *const u8, size: usize) -> usize;
         #[cfg(ignite_native_asm)]
         fn scorch_count_sse2(data: *const u8, size: usize, needle: u8) -> usize;
+        #[cfg(ignite_native_asm)]
+        fn scorch_count_avx2(data: *const u8, size: usize, needle: u8) -> usize;
+        #[cfg(ignite_native_asm)]
+        fn scorch_prefix_avx2(a: *const u8, b: *const u8, size: usize) -> usize;
     }
 
     pub(super) fn c(data: &[u8], needle: u8) -> usize {
@@ -79,6 +97,32 @@ mod ffi {
     }
 
     #[cfg(ignite_native_asm)]
+    pub(super) fn avx2(data: &[u8], needle: u8) -> Option<usize> {
+        if !super::avx2_available() {
+            return None;
+        }
+        if data.is_empty() {
+            return Some(0);
+        }
+        // SAFETY: AVX2 is detected, the slice is readable for its exact length,
+        // and the kernel bounds every load and retains no pointer.
+        Some(unsafe { scorch_count_avx2(data.as_ptr(), data.len(), needle) })
+    }
+
+    #[cfg(ignite_native_asm)]
+    pub(super) fn prefix_avx2(a: &[u8], b: &[u8]) -> Option<usize> {
+        if !super::avx2_available() {
+            return None;
+        }
+        let size = a.len().min(b.len());
+        if size == 0 {
+            return Some(0);
+        }
+        // SAFETY: AVX2 is detected and both slices are readable for size bytes.
+        Some(unsafe { scorch_prefix_avx2(a.as_ptr(), b.as_ptr(), size) })
+    }
+
+    #[cfg(ignite_native_asm)]
     pub(super) fn assembly(data: &[u8], needle: u8) -> usize {
         if data.is_empty() {
             return 0;
@@ -97,14 +141,18 @@ pub fn count_with(backend: Backend, data: &[u8], needle: u8) -> Option<usize> {
         Backend::C => Some(ffi::c(data, needle)),
         #[cfg(ignite_native_asm)]
         Backend::Assembly => Some(ffi::assembly(data, needle)),
+        #[cfg(ignite_native_asm)]
+        Backend::Avx2 => ffi::avx2(data, needle),
         #[allow(unreachable_patterns)]
         _ => None,
     }
 }
 
 /// Opt-in preferred backend, not a claim of superiority for every length.
-pub const fn selected_backend() -> Backend {
-    if cfg!(ignite_native_asm) {
+pub fn selected_backend() -> Backend {
+    if avx2_available() {
+        Backend::Avx2
+    } else if cfg!(ignite_native_asm) {
         Backend::Assembly
     } else if cfg!(ignite_native_c) {
         Backend::C
@@ -113,8 +161,19 @@ pub const fn selected_backend() -> Backend {
     }
 }
 
+/// Use the existing SSE2 kernel for short inputs. The 64-byte threshold
+/// is a provisional policy, not a measured crossover guarantee.
+pub fn count_backend_for_len(size: usize) -> Backend {
+    if cfg!(ignite_native_asm) && size < 64 {
+        Backend::Assembly
+    } else {
+        selected_backend()
+    }
+}
+
 pub fn count_byte(data: &[u8], needle: u8) -> usize {
-    count_with(selected_backend(), data, needle).expect("selected backend is available")
+    count_with(count_backend_for_len(data.len()), data, needle)
+        .expect("selected backend is available")
 }
 
 pub const fn histogram_backend() -> Backend {
@@ -146,7 +205,14 @@ pub fn histogram(data: &[u8]) -> [usize; 256] {
 }
 
 /// Length of the shared byte prefix, bounded by the shorter slice.
+/// Not constant-time; do not use for comparing secrets.
 pub fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    #[cfg(ignite_native_asm)]
+    if a.len().min(b.len()) >= 64 {
+        if let Some(size) = ffi::prefix_avx2(a, b) {
+            return size;
+        }
+    }
     #[cfg(ignite_native_cpp)]
     {
         ffi::prefix(a, b)

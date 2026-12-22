@@ -3,13 +3,13 @@
 
 pub use ignite_native::Backend;
 
-/// Default byte-count implementation: handwritten SSE2 on supported native
+/// Default byte-count implementation: handwritten AVX2 or SSE2 on supported native
 /// builds, with portable Rust on unsupported platforms or feature opt-out.
 pub fn count_byte(data: &[u8], needle: u8) -> usize {
     ignite_native::count_byte(data, needle)
 }
 
-pub const fn count_backend() -> Backend {
+pub fn count_backend() -> Backend {
     ignite_native::selected_backend()
 }
 
@@ -22,7 +22,7 @@ pub const fn histogram_backend() -> Backend {
     ignite_native::histogram_backend()
 }
 
-/// C++-backed common-prefix comparison on supported native builds.
+/// AVX2 common-prefix comparison for larger buffers, with C++ or Rust fallback.
 pub fn common_prefix(a: &[u8], b: &[u8]) -> usize {
     ignite_native::common_prefix(a, b)
 }

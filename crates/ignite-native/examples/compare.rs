@@ -8,8 +8,8 @@ fn main() {
         let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         let expected = data.iter().filter(|&&byte| byte == 10).count();
         let iterations = (16_777_216 / size).max(128);
-        let mut samples = [Vec::new(), Vec::new(), Vec::new()];
-        let backends = [Backend::Rust, Backend::C, Backend::Assembly];
+        let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        let backends = [Backend::Rust, Backend::C, Backend::Assembly, Backend::Avx2];
         for trial in 0..7 {
             for offset in 0..backends.len() {
                 let i = (trial + offset) % backends.len();

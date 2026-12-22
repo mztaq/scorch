@@ -7,7 +7,7 @@ Scorch is an experimental independent browser targeting Servo, with a custom Ign
 - `scorch-engine`: Servo integration boundary.
 - `ignite-network`: Ignite Flow: standalone bounded request-admission policy (see [Ignite Flow](ignite-flow.md)); Servo wiring pending.
 - `ignite-graph`: Ignite Graph: resource dependencies.
-- `ignite-core`: Ignite Core: assembly-first byte counting, C histograms and C++ prefix comparison on supported targets; CPU/GPU scheduling planned.
+- `ignite-core`: Ignite Core: AVX2/SSE2 assembly-first byte counting, C histograms and AVX2/C++ prefix comparison on supported targets; CPU/GPU scheduling planned.
 - `ignite-native`: Optional C and handwritten assembly byte-counting backends with a safe Rust API; see [Ignite Native](../crates/ignite-native/README.md).
 - `ignite-predict`: Ignite Recall: local predictions.
 - `ignite-memory`: Tab and memory budgets.

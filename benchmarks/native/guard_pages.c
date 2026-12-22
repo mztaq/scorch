@@ -13,6 +13,7 @@ static size_t reference(const unsigned char *data, size_t size, unsigned char ne
 }
 
 int main(void) {
+    const int avx2 = __builtin_cpu_supports("avx2") != 0;
     const long page_size = sysconf(_SC_PAGESIZE);
     assert(page_size >= 1024);
     const size_t page = (size_t)page_size;
@@ -31,6 +32,7 @@ int main(void) {
                 const size_t expected = reference(data, size, (unsigned char)needle);
                 assert(scorch_count_c(data, size, (unsigned char)needle) == expected);
                 assert(scorch_count_sse2(data, size, (unsigned char)needle) == expected);
+                if (avx2) assert(scorch_count_avx2(data, size, (unsigned char)needle) == expected);
             }
         }
     }
@@ -44,13 +46,19 @@ int main(void) {
             assert(bins[n] == reference(data, size, (unsigned char)n));
         assert(scorch_common_prefix(data, copy, size) == size);
         assert(scorch_common_prefix(copy, data, size) == size);
+        if (avx2) {
+            assert(scorch_prefix_avx2(data, copy, size) == size);
+            assert(scorch_prefix_avx2(copy, data, size) == size);
+        }
         if (size != 0) {
             copy[size - 1] ^= 1;
             assert(scorch_common_prefix(data, copy, size) == size - 1);
+            if (avx2) assert(scorch_prefix_avx2(data, copy, size) == size - 1);
         }
     }
     puts("258 additional histogram and prefix boundary lengths passed");
     assert(munmap(map, page * 3) == 0);
     puts("132096 guard-page cases passed for both C and SSE2");
+    puts(avx2 ? "AVX2: 132096 count guard-page cases and prefix boundary checks passed" : "AVX2 unavailable: guard-page tests skipped for AVX2 only");
     return 0;
 }
