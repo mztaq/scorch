@@ -416,11 +416,41 @@ pub fn utf16_len_with(backend: Backend, text: &str) -> Option<usize> {
     }
 }
 
+fn detect_utf16_backend() -> Option<Backend> {
+    #[cfg(ignite_native_x86)]
+    if avx2_available() && std::is_x86_feature_detected!("popcnt") {
+        return Some(Backend::Avx2);
+    }
+    if neon_available() {
+        Some(Backend::Neon)
+    } else {
+        None
+    }
+}
+
 /// Optional text acceleration; None preserves the caller's original implementation.
 /// AVX2 on x86 or NEON on ARM64; AVX-512 remains explicit until measured.
+/// The process-local benchmark switch forces the original upstream scalar path.
+/// Read it only once, and only when a long enough text buffer is encountered.
 pub fn utf16_len_accelerated(text: &str) -> Option<usize> {
     if text.len() < 64 {
         return None;
     }
-    utf16_len_with(Backend::Avx2, text).or_else(|| utf16_len_with(Backend::Neon, text))
+    static TEXT_BACKEND: std::sync::OnceLock<Option<Backend>> = std::sync::OnceLock::new();
+    let backend = TEXT_BACKEND.get_or_init(|| {
+        let mode = std::env::var_os("SCORCH_BENCH_TEXT_BACKEND");
+        let backend = if mode.as_deref() == Some(std::ffi::OsStr::new("scalar")) {
+            None
+        } else {
+            detect_utf16_backend()
+        };
+        if mode.is_some() {
+            eprintln!(
+                "Scorch text benchmark backend: {:?}",
+                backend.unwrap_or(Backend::Rust)
+            );
+        }
+        backend
+    });
+    utf16_len_with((*backend)?, text)
 }
