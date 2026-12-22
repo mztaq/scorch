@@ -11,5 +11,6 @@ native-c = []
 native-asm = ["native-c"]
 
 # FFI is isolated by crate-local lints rather than inheriting unsafe_code = forbid.
-[lints]
-workspace = false
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
