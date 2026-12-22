@@ -1,0 +1,67 @@
+name: Ignite native dispatch
+on:
+  pull_request:
+    paths:
+      - 'crates/ignite-native/**'
+      - 'benchmarks/native/**'
+      - '.github/workflows/native-dispatch.yml'
+      - 'Cargo.toml'
+  push:
+    branches: [main]
+    paths:
+      - 'crates/ignite-native/**'
+      - 'benchmarks/native/**'
+      - '.github/workflows/native-dispatch.yml'
+      - 'Cargo.toml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dispatch:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - name: Safe Rust fallback
+        run: cargo +stable test -p ignite-native --release
+        env:
+          IGNITE_EXPECT_RUST: '1'
+      - name: Feature-enabled portable build
+        run: cargo +stable clippy -p ignite-native --all-features --all-targets -- -D warnings
+      - name: Unsupported platform fallback
+        if: runner.os != 'Linux'
+        run: cargo +stable test -p ignite-native --all-features --release
+        env:
+          IGNITE_EXPECT_RUST: '1'
+      - name: C backend
+        if: runner.os == 'Linux'
+        run: cargo +stable test -p ignite-native --features native-c --release
+        env:
+          IGNITE_EXPECT_C: '1'
+      - name: Assembly backend
+        if: runner.os == 'Linux'
+        run: cargo +stable test -p ignite-native --all-features --release
+        env:
+          IGNITE_EXPECT_ASM: '1'
+      - name: Read-only buffer guard pages
+        if: runner.os == 'Linux'
+        run: |
+          cc -O3 -Wall -Wextra -Werror -std=c11 -DSCORCH_X86_64_ASM benchmarks/native/guard_pages.c benchmarks/native/count.c benchmarks/native/count_x86_64.S -o /tmp/ignite-guard
+          /tmp/ignite-guard
+      - name: Same-process backend comparison
+        if: runner.os == 'Linux'
+        run: |
+          set -o pipefail
+          cargo +stable run -p ignite-native --release --all-features --example compare | tee native-dispatch.txt
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && always()
+        with:
+          name: native-dispatch-timings
+          path: native-dispatch.txt
+          if-no-files-found: warn

@@ -8,6 +8,7 @@ Scorch is an experimental independent browser targeting Servo, with a custom Ign
 - `ignite-network`: Ignite Flow: standalone bounded request-admission policy (see [Ignite Flow](ignite-flow.md)); Servo wiring pending.
 - `ignite-graph`: Ignite Graph: resource dependencies.
 - `ignite-core`: Ignite Core: CPU/GPU scheduling.
+- `ignite-native`: Optional C and handwritten assembly byte-counting backends with a safe Rust API; see [Ignite Native](../crates/ignite-native/README.md).
 - `ignite-predict`: Ignite Recall: local predictions.
 - `ignite-memory`: Tab and memory budgets.
 - `ignite-cache`: Ignite Cache: partitioned caching.
@@ -20,4 +21,4 @@ Scorch is an experimental independent browser targeting Servo, with a custom Ign
 ## Integration
 Pin an audited Servo revision and preserve upstream license notices. Integrate scheduling through engine hooks; do not bypass browser security or HTTP cache rules. Prefer HTTP/2 and HTTP/3 multiplexing where supported, bounded HTTP/1.1 pooling, cancellation and backpressure. Never duplicate requests solely to increase concurrency. Predictions are local, optional and partitioned by site; never speculatively send unsafe requests. Preserve origin isolation, TLS verification, sandboxing and extension permissions. VPN requires a trusted endpoint and explicit consent.
 
-Rust is primary. C, C++, assembly and WGSL/GLSL are candidates only after profiling and review; JavaScript/TypeScript are planned for extension tooling. No unsafe native code is enabled in the Scorch workspace.
+Rust is primary. C, C++, assembly and WGSL/GLSL are candidates only after profiling and review; JavaScript/TypeScript are planned for extension tooling. Native code is off by default. Ignite Native isolates optional FFI in one module; other workspace crates retain the unsafe-code prohibition. Native backends are not wired into Servo.
