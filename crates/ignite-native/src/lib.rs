@@ -26,19 +26,14 @@ pub fn count_rust(data: &[u8], needle: u8) -> usize {
     const LOW: u64 = 0x7f7f_7f7f_7f7f_7f7f;
     const HIGH: u64 = 0x8080_8080_8080_8080;
     let repeated = u64::from_ne_bytes([needle; 8]);
-    let mut words = data.chunks_exact(8);
+    let (words, remainder) = data.as_chunks::<8>();
     let mut total = 0;
-    for word in &mut words {
-        let x = u64::from_ne_bytes(word.try_into().expect("eight-byte chunk")) ^ repeated;
+    for word in words {
+        let x = u64::from_ne_bytes(*word) ^ repeated;
         let zero_high_bits = !((x & LOW).wrapping_add(LOW) | x | LOW) & HIGH;
         total += zero_high_bits.count_ones() as usize;
     }
-    total
-        + words
-            .remainder()
-            .iter()
-            .filter(|&&byte| byte == needle)
-            .count()
+    total + remainder.iter().filter(|&&byte| byte == needle).count()
 }
 
 #[cfg(ignite_native_c)]

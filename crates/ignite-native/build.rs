@@ -37,7 +37,9 @@ fn main() {
     let asm = out.join("count_asm.o");
     let archive = out.join("libignite_scan.a");
     run(Command::new(&cc)
-        .args(["-O3", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-c"])
+        .args([
+            "-O3", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC", "-c",
+        ])
         .arg(source.join("count.c"))
         .arg("-o")
         .arg(&c));
