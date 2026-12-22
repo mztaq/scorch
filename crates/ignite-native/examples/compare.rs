@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
-use ignite_native::{count_with, prefix_avx2, prefix_cpp, prefix_rust, Backend};
+use ignite_native::{count_with, prefix_avx2, prefix_avx512, prefix_cpp, prefix_rust, Backend};
 use std::hint::black_box;
 use std::time::Instant;
 
 fn main() {
+    println!("AVX-512 available: {}", ignite_native::avx512_available());
     for size in [16, 64, 4096, 1_048_576] {
         let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         let expected = data.iter().filter(|&&byte| byte == 10).count();
         let iterations = (16_777_216 / size).max(128);
-        let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-        let backends = [Backend::Rust, Backend::C, Backend::Assembly, Backend::Avx2];
+        let mut samples: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::new());
+        let backends = [
+            Backend::Rust,
+            Backend::C,
+            Backend::Assembly,
+            Backend::Avx2,
+            Backend::Avx512,
+        ];
         for trial in 0..7 {
             for offset in 0..backends.len() {
                 let i = (trial + offset) % backends.len();
@@ -43,10 +50,11 @@ fn main() {
 type PrefixFn = fn(&[u8], &[u8]) -> Option<usize>;
 
 fn compare_prefix() {
-    let implementations: [(&str, PrefixFn); 3] = [
+    let implementations: [(&str, PrefixFn); 4] = [
         ("Rust", |a, b| Some(prefix_rust(a, b))),
         ("Cpp", prefix_cpp),
         ("Avx2", prefix_avx2),
+        ("Avx512", prefix_avx512),
     ];
     for size in [64, 4096, 1_048_576] {
         let a: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
@@ -56,7 +64,7 @@ fn compare_prefix() {
                 b[mismatch] ^= 1;
             }
             let iterations = (8_388_608 / size).max(32);
-            let mut samples = [Vec::new(), Vec::new(), Vec::new()];
+            let mut samples = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
             for trial in 0..7 {
                 for offset in 0..implementations.len() {
                     let i = (trial + offset) % implementations.len();

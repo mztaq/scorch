@@ -9,6 +9,7 @@ pub enum Backend {
     C,
     Assembly,
     Avx2,
+    Avx512,
 }
 
 impl Backend {
@@ -18,6 +19,7 @@ impl Backend {
             Self::C => cfg!(ignite_native_c),
             Self::Assembly => cfg!(ignite_native_asm),
             Self::Avx2 => avx2_available(),
+            Self::Avx512 => avx512_available(),
         }
     }
 }
@@ -27,6 +29,21 @@ pub fn avx2_available() -> bool {
     #[cfg(ignite_native_asm)]
     {
         std::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(ignite_native_asm))]
+    {
+        false
+    }
+}
+
+/// Experimental backend requires both AVX-512 feature subsets and POPCNT.
+/// Rust feature detection also checks whether the OS enables vector state.
+pub fn avx512_available() -> bool {
+    #[cfg(ignite_native_asm)]
+    {
+        std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx512bw")
+            && std::is_x86_feature_detected!("popcnt")
     }
     #[cfg(not(ignite_native_asm))]
     {
@@ -64,6 +81,10 @@ mod ffi {
         fn scorch_count_avx2(data: *const u8, size: usize, needle: u8) -> usize;
         #[cfg(ignite_native_asm)]
         fn scorch_prefix_avx2(a: *const u8, b: *const u8, size: usize) -> usize;
+        #[cfg(ignite_native_asm)]
+        fn scorch_count_avx512(data: *const u8, size: usize, needle: u8) -> usize;
+        #[cfg(ignite_native_asm)]
+        fn scorch_prefix_avx512(a: *const u8, b: *const u8, size: usize) -> usize;
     }
 
     pub(super) fn c(data: &[u8], needle: u8) -> usize {
@@ -123,6 +144,32 @@ mod ffi {
     }
 
     #[cfg(ignite_native_asm)]
+    pub(super) fn avx512(data: &[u8], needle: u8) -> Option<usize> {
+        if !super::avx512_available() {
+            return None;
+        }
+        if data.is_empty() {
+            return Some(0);
+        }
+        // SAFETY: all required CPU/OS features are detected; the kernel
+        // bounds its reads to the live immutable slice.
+        Some(unsafe { scorch_count_avx512(data.as_ptr(), data.len(), needle) })
+    }
+
+    #[cfg(ignite_native_asm)]
+    pub(super) fn prefix_avx512(a: &[u8], b: &[u8]) -> Option<usize> {
+        if !super::avx512_available() {
+            return None;
+        }
+        let size = a.len().min(b.len());
+        if size == 0 {
+            return Some(0);
+        }
+        // SAFETY: features are detected; both slices are readable for size.
+        Some(unsafe { scorch_prefix_avx512(a.as_ptr(), b.as_ptr(), size) })
+    }
+
+    #[cfg(ignite_native_asm)]
     pub(super) fn assembly(data: &[u8], needle: u8) -> usize {
         if data.is_empty() {
             return 0;
@@ -143,6 +190,8 @@ pub fn count_with(backend: Backend, data: &[u8], needle: u8) -> Option<usize> {
         Backend::Assembly => Some(ffi::assembly(data, needle)),
         #[cfg(ignite_native_asm)]
         Backend::Avx2 => ffi::avx2(data, needle),
+        #[cfg(ignite_native_asm)]
+        Backend::Avx512 => ffi::avx512(data, needle),
         #[allow(unreachable_patterns)]
         _ => None,
     }
@@ -238,6 +287,19 @@ pub fn prefix_avx2(a: &[u8], b: &[u8]) -> Option<usize> {
     #[cfg(ignite_native_asm)]
     {
         ffi::prefix_avx2(a, b)
+    }
+    #[cfg(not(ignite_native_asm))]
+    {
+        let _ = (a, b);
+        None
+    }
+}
+
+/// Explicit experimental AVX-512 backend. Never automatically selected.
+pub fn prefix_avx512(a: &[u8], b: &[u8]) -> Option<usize> {
+    #[cfg(ignite_native_asm)]
+    {
+        ffi::prefix_avx512(a, b)
     }
     #[cfg(not(ignite_native_asm))]
     {

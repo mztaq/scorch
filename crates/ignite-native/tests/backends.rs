@@ -4,7 +4,13 @@ use ignite_native::{count_byte, count_with, selected_backend, Backend};
 fn compare(data: &[u8], needle: u8) {
     let expected = data.iter().filter(|&&byte| byte == needle).count();
     assert_eq!(count_byte(data, needle), expected);
-    for backend in [Backend::Rust, Backend::C, Backend::Assembly, Backend::Avx2] {
+    for backend in [
+        Backend::Rust,
+        Backend::C,
+        Backend::Assembly,
+        Backend::Avx2,
+        Backend::Avx512,
+    ] {
         assert_eq!(
             count_with(backend, data, needle),
             backend.available().then_some(expected)
@@ -75,6 +81,7 @@ fn length_policy_uses_supported_backends() {
 #[test]
 fn avx2_bulk_counts_and_prefix_masks() {
     use ignite_native::{avx2_available, prefix_avx2, prefix_cpp, prefix_rust};
+    use ignite_native::{avx512_available, prefix_avx512};
     let a: Vec<u8> = (0..513).map(|i| (i % 251) as u8).collect();
     for size in [
         0, 1, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 513,
@@ -82,10 +89,12 @@ fn avx2_bulk_counts_and_prefix_masks() {
         let data = &a[..size];
         let mut b = data.to_vec();
         assert_eq!(prefix_avx2(data, &b), avx2_available().then_some(size));
+        assert_eq!(prefix_avx512(data, &b), avx512_available().then_some(size));
         for i in 0..size {
             b[i] ^= 1;
             assert_eq!(prefix_rust(data, &b), i);
             assert_eq!(prefix_avx2(data, &b), avx2_available().then_some(i));
+            assert_eq!(prefix_avx512(data, &b), avx512_available().then_some(i));
             if let Some(n) = prefix_cpp(data, &b) {
                 assert_eq!(n, i);
             }
@@ -94,4 +103,16 @@ fn avx2_bulk_counts_and_prefix_masks() {
         compare(&vec![255; size], 255);
         compare(&vec![0; size], 255);
     }
+}
+
+#[test]
+fn avx512_remains_experimental() {
+    use ignite_native::{avx512_available, count_backend_for_len, prefix_avx512};
+    assert_eq!(Backend::Avx512.available(), avx512_available());
+    assert_ne!(selected_backend(), Backend::Avx512);
+    assert_ne!(count_backend_for_len(1_048_576), Backend::Avx512);
+    assert_eq!(
+        prefix_avx512(&[0; 129], &[0; 65]),
+        avx512_available().then_some(65)
+    );
 }

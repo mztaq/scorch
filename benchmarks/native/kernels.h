@@ -13,6 +13,8 @@ size_t scorch_common_prefix(const unsigned char *a, const unsigned char *b, size
 size_t scorch_count_sse2(const unsigned char *data, size_t size, unsigned char needle);
 size_t scorch_count_avx2(const unsigned char *data, size_t size, unsigned char needle);
 size_t scorch_prefix_avx2(const unsigned char *a, const unsigned char *b, size_t size);
+size_t scorch_count_avx512(const unsigned char *data, size_t size, unsigned char needle);
+size_t scorch_prefix_avx512(const unsigned char *a, const unsigned char *b, size_t size);
 #endif
 #ifdef __cplusplus
 }

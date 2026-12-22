@@ -195,4 +195,97 @@ scorch_prefix_avx2:
     ret
 .size scorch_prefix_avx2, .-scorch_prefix_avx2
 
+/* Experimental AVX-512BW + AVX-512F + POPCNT kernels.
+ * Called only after runtime CPU/OS detection. No unconditional AVX-512.
+ * Full vectors are bounded by the readable slice lengths.
+ */
+.p2align 4
+.globl scorch_count_avx512
+.type scorch_count_avx512,@function
+scorch_count_avx512:
+    vpbroadcastb %edx, %zmm0
+    xor %eax, %eax
+    xor %r8d, %r8d
+    cmp $128, %rsi
+    jb .L512_count64
+.L512_count128:
+    vpcmpeqb (%rdi), %zmm0, %k1
+    vpcmpeqb 64(%rdi), %zmm0, %k2
+    kmovq %k1, %rcx
+    kmovq %k2, %r9
+    popcnt %rcx, %rcx
+    popcnt %r9, %r9
+    add %rcx, %rax
+    add %r9, %r8
+    add $128, %rdi
+    sub $128, %rsi
+    cmp $128, %rsi
+    jae .L512_count128
+.L512_count64:
+    add %r8, %rax
+    cmp $64, %rsi
+    jb .L512_count_tail
+    vpcmpeqb (%rdi), %zmm0, %k1
+    kmovq %k1, %rcx
+    popcnt %rcx, %rcx
+    add %rcx, %rax
+    add $64, %rdi
+    sub $64, %rsi
+.L512_count_tail:
+    vzeroupper
+    test %rsi, %rsi
+    jz .L512_count_done
+.L512_count_scalar:
+    cmpb %dl, (%rdi)
+    sete %cl
+    movzbl %cl, %ecx
+    add %rcx, %rax
+    inc %rdi
+    dec %rsi
+    jnz .L512_count_scalar
+.L512_count_done:
+    ret
+.size scorch_count_avx512, .-scorch_count_avx512
+
+/* First differing byte of two bounded slices. Not constant-time. */
+.p2align 4
+.globl scorch_prefix_avx512
+.type scorch_prefix_avx512,@function
+scorch_prefix_avx512:
+    xor %eax, %eax
+    cmp $64, %rdx
+    jb .L512_prefix_tail
+.L512_prefix_loop:
+    vmovdqu64 (%rdi), %zmm0
+    vpcmpub $4, (%rsi), %zmm0, %k1
+    kmovq %k1, %rcx
+    test %rcx, %rcx
+    jnz .L512_prefix_mismatch
+    add $64, %rax
+    add $64, %rdi
+    add $64, %rsi
+    sub $64, %rdx
+    cmp $64, %rdx
+    jae .L512_prefix_loop
+.L512_prefix_tail:
+    test %rdx, %rdx
+    jz .L512_prefix_done
+.L512_prefix_scalar:
+    movzbl (%rdi), %ecx
+    cmpb %cl, (%rsi)
+    jne .L512_prefix_done
+    inc %rax
+    inc %rdi
+    inc %rsi
+    dec %rdx
+    jnz .L512_prefix_scalar
+    jmp .L512_prefix_done
+.L512_prefix_mismatch:
+    bsf %rcx, %rcx
+    add %rcx, %rax
+.L512_prefix_done:
+    vzeroupper
+    ret
+.size scorch_prefix_avx512, .-scorch_prefix_avx512
+
 .section .note.GNU-stack,"",@progbits
