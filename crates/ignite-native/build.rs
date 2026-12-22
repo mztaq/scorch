@@ -151,7 +151,10 @@ fn main() {
         } else {
             compile_cpp.arg("-fPIC");
         }
-        run(compile_cpp.arg(source.join("prefix.cpp")).arg("-o").arg(&cpp));
+        run(compile_cpp
+            .arg(source.join("prefix.cpp"))
+            .arg("-o")
+            .arg(&cpp));
         archive_command.arg(&cpp);
         println!("cargo:rustc-cfg=ignite_native_cpp");
     }
