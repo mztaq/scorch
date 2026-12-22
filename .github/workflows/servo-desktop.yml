@@ -84,6 +84,7 @@ jobs:
           path: upstream-servo
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
+        if: env.SCORCH_FULL_DESKTOP == 'true'
         with:
           enable-cache: false
       - name: Apply Scorch overlay
@@ -115,7 +116,7 @@ jobs:
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - name: Bootstrap (Linux and macOS)
-        if: runner.os != 'Windows'
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
         working-directory: upstream-servo
         run: ./mach bootstrap --yes --skip-lints --skip-nextest
       # Follow Servo 0.9.0's hosted Windows CI rather than its interactive bootstrap.
@@ -165,10 +166,31 @@ jobs:
           .\mach fetch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\mach bootstrap-gstreamer
+      # servo-base needs Rust, a C toolchain and the font/zlib dependencies,
+      # not the full desktop SDK or cargo-binstall.
+      - name: Install minimal quick integration dependencies
+        if: env.SCORCH_FULL_DESKTOP != 'true'
+        shell: bash
+        working-directory: upstream-servo
+        run: |
+          missing=()
+          for package in build-essential pkg-config libfreetype-dev libfontconfig1-dev zlib1g-dev; do
+            if ! dpkg-query -W -f='${Status}' "$package" 2>/dev/null | grep -q 'install ok installed'; then
+              missing+=("$package")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$toolchain" --profile minimal
+          echo "SCORCH_SERVO_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
       - name: Verify integrated Unicode text path (quick PR)
         if: env.SCORCH_FULL_DESKTOP != 'true'
+        shell: bash
         working-directory: upstream-servo
-        run: cargo test --locked -p servo-base --lib --release test_utf16_length
+        run: cargo "+$SCORCH_SERVO_TOOLCHAIN" test --locked -p servo-base --lib --release test_utf16_length
       - name: Build and package (Linux and macOS)
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
         working-directory: upstream-servo
