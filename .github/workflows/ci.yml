@@ -31,3 +31,6 @@ jobs:
         run: cargo +stable test --workspace
       - name: Build
         run: cargo +stable build --workspace
+      - name: Ignite Flow deterministic policy model
+        if: runner.os == 'Linux'
+        run: cargo +stable run --release -p ignite-network --example flow_model

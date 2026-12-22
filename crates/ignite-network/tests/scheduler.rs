@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MPL-2.0
+use ignite_network::{Config, EnqueueError, Outcome, Priority, Scheduler, Scope};
+
+fn scope(partition: &str, origin: &str) -> Scope {
+    Scope {
+        partition: partition.into(),
+        origin: origin.into(),
+    }
+}
+
+fn scheduler() -> Scheduler {
+    Scheduler::new(Config {
+        max_in_flight: 4,
+        max_queued: 16,
+        min_per_scope: 1,
+        initial_per_scope: 2,
+        max_per_scope: 4,
+        aging_ms: 100,
+    })
+    .unwrap()
+}
+
+#[test]
+fn rejects_invalid_configuration() {
+    assert!(Scheduler::new(Config {
+        aging_ms: 0,
+        ..Config::default()
+    })
+    .is_err());
+    assert!(Scheduler::new(Config {
+        initial_per_scope: 0,
+        ..Config::default()
+    })
+    .is_err());
+}
+
+#[test]
+fn critical_priority_and_fifo_ties() {
+    let mut s = scheduler();
+    let a = scope("site", "a");
+    let low = s.enqueue(a.clone(), Priority::Background, 0).unwrap();
+    let high = s.enqueue(a.clone(), Priority::Critical, 1).unwrap();
+    let next = s.enqueue(a, Priority::Critical, 2).unwrap();
+    assert_eq!(s.dispatch(2).unwrap().id, high);
+    assert_eq!(s.dispatch(2).unwrap().id, next);
+    assert!(s.dispatch(2).is_none());
+    assert!(s.complete(high, Outcome::Success));
+    assert_eq!(s.dispatch(2).unwrap().id, low);
+}
+
+#[test]
+fn aging_prevents_starvation() {
+    let mut s = scheduler();
+    let a = scope("site", "a");
+    let low = s.enqueue(a.clone(), Priority::Background, 0).unwrap();
+    s.enqueue(a, Priority::Critical, 301).unwrap();
+    assert_eq!(s.dispatch(301).unwrap().id, low);
+}
+
+#[test]
+fn blocked_scopes_do_not_block_others_and_partitions_are_independent() {
+    let mut s = scheduler();
+    let a = scope("site-a", "cdn");
+    let b = scope("site-b", "cdn");
+    for _ in 0..3 {
+        s.enqueue(a.clone(), Priority::Critical, 0).unwrap();
+    }
+    for _ in 0..3 {
+        s.enqueue(b.clone(), Priority::Normal, 0).unwrap();
+    }
+    assert_eq!(s.dispatch(0).unwrap().scope, a);
+    assert_eq!(s.dispatch(0).unwrap().scope, a);
+    assert_eq!(s.dispatch(0).unwrap().scope, b);
+    assert_eq!(s.dispatch(0).unwrap().scope, b);
+    assert_eq!(s.in_flight(), 4);
+    assert_eq!(s.queued(), 2);
+    assert!(s.dispatch(0).is_none());
+}
+
+#[test]
+fn congestion_reduces_limit_without_revoking_other_active_work() {
+    let mut s = scheduler();
+    let a = scope("site", "a");
+    let ids: Vec<_> = (0..5)
+        .map(|_| s.enqueue(a.clone(), Priority::Normal, 0).unwrap())
+        .collect();
+    s.dispatch(0).unwrap();
+    s.dispatch(0).unwrap();
+    assert!(s.complete(ids[0], Outcome::Congested));
+    assert_eq!(s.scope_limit(&a), Some(1));
+    assert_eq!(s.in_flight(), 1);
+    assert!(s.dispatch(0).is_none());
+    assert!(s.complete(ids[1], Outcome::Success));
+    assert_eq!(s.scope_limit(&a), Some(2));
+    assert!(s.dispatch(0).is_some());
+    assert!(s.dispatch(0).is_some());
+}
+
+#[test]
+fn successful_completions_increase_limit_with_ceiling() {
+    let mut s = scheduler();
+    let a = scope("site", "a");
+    for _ in 0..12 {
+        s.enqueue(a.clone(), Priority::Normal, 0).unwrap();
+    }
+    for _ in 0..10 {
+        let d = s.dispatch(0).unwrap();
+        assert!(s.complete(d.id, Outcome::Success));
+    }
+    assert_eq!(s.scope_limit(&a), Some(4));
+}
+
+#[test]
+fn queue_backpressure_and_cancellation() {
+    let mut s = scheduler();
+    let a = scope("site", "a");
+    let ids: Vec<_> = (0..16)
+        .map(|_| s.enqueue(a.clone(), Priority::Normal, 0).unwrap())
+        .collect();
+    assert_eq!(
+        s.enqueue(a.clone(), Priority::Normal, 0),
+        Err(EnqueueError::QueueFull)
+    );
+    assert!(s.cancel_queued(ids[15]));
+    assert!(!s.cancel_queued(ids[15]));
+    let active = s.dispatch(0).unwrap().id;
+    assert!(!s.cancel_queued(active));
+    assert_eq!(s.in_flight(), 1);
+    assert!(s.complete(active, Outcome::Cancelled));
+    assert!(!s.complete(active, Outcome::Success));
+    assert_eq!(s.in_flight(), 0);
+}
+
+#[test]
+fn idle_scopes_are_reclaimed_and_ids_not_reused() {
+    let mut s = scheduler();
+    let a = scope("site", "a");
+    let first = s.enqueue(a.clone(), Priority::Normal, 0).unwrap();
+    assert!(s.cancel_queued(first));
+    assert_eq!(s.scope_limit(&a), None);
+    let second = s.enqueue(a.clone(), Priority::Normal, 1).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(s.dispatch(1).unwrap().id, second);
+    assert!(s.complete(second, Outcome::Success));
+    assert_eq!(s.scope_limit(&a), None);
+}
