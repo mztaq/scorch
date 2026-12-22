@@ -207,18 +207,41 @@ pub fn histogram(data: &[u8]) -> [usize; 256] {
 /// Length of the shared byte prefix, bounded by the shorter slice.
 /// Not constant-time; do not use for comparing secrets.
 pub fn common_prefix(a: &[u8], b: &[u8]) -> usize {
-    #[cfg(ignite_native_asm)]
     if a.len().min(b.len()) >= 64 {
-        if let Some(size) = ffi::prefix_avx2(a, b) {
+        if let Some(size) = prefix_avx2(a, b) {
             return size;
         }
     }
+    prefix_cpp(a, b).unwrap_or_else(|| prefix_rust(a, b))
+}
+
+/// Explicit portable prefix comparison for differential tests and benchmarks.
+pub fn prefix_rust(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+/// Explicit C++ backend; None if not built.
+pub fn prefix_cpp(a: &[u8], b: &[u8]) -> Option<usize> {
     #[cfg(ignite_native_cpp)]
     {
-        ffi::prefix(a, b)
+        Some(ffi::prefix(a, b))
     }
     #[cfg(not(ignite_native_cpp))]
     {
-        a.iter().zip(b).take_while(|(a, b)| a == b).count()
+        let _ = (a, b);
+        None
+    }
+}
+
+/// Explicit AVX2 backend; None if not built or unsupported by CPU/OS.
+pub fn prefix_avx2(a: &[u8], b: &[u8]) -> Option<usize> {
+    #[cfg(ignite_native_asm)]
+    {
+        ffi::prefix_avx2(a, b)
+    }
+    #[cfg(not(ignite_native_asm))]
+    {
+        let _ = (a, b);
+        None
     }
 }

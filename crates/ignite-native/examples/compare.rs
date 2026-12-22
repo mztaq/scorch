@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use ignite_native::{count_with, Backend};
+use ignite_native::{count_with, prefix_avx2, prefix_cpp, prefix_rust, Backend};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -35,6 +35,54 @@ fn main() {
                 "{backend:?} bytes={size} median_ns={:.2} samples={sample:?}",
                 sample[sample.len() / 2]
             );
+        }
+    }
+    compare_prefix();
+}
+
+type PrefixFn = fn(&[u8], &[u8]) -> Option<usize>;
+
+fn compare_prefix() {
+    let implementations: [(&str, PrefixFn); 3] = [
+        ("Rust", |a, b| Some(prefix_rust(a, b))),
+        ("Cpp", prefix_cpp),
+        ("Avx2", prefix_avx2),
+    ];
+    for size in [64, 4096, 1_048_576] {
+        let a: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        for mismatch in [0, size / 2, size] {
+            let mut b = a.clone();
+            if mismatch < size {
+                b[mismatch] ^= 1;
+            }
+            let iterations = (8_388_608 / size).max(32);
+            let mut samples = [Vec::new(), Vec::new(), Vec::new()];
+            for trial in 0..7 {
+                for offset in 0..implementations.len() {
+                    let i = (trial + offset) % implementations.len();
+                    let (_, call) = implementations[i];
+                    let Some(value) = call(&a, &b) else {
+                        continue;
+                    };
+                    assert_eq!(value, mismatch);
+                    let start = Instant::now();
+                    for _ in 0..iterations {
+                        let value = black_box(call(black_box(&a), black_box(&b)));
+                        assert_eq!(value, Some(mismatch));
+                    }
+                    samples[i].push(start.elapsed().as_nanos() as f64 / iterations as f64);
+                }
+            }
+            for ((name, _), sample) in implementations.iter().zip(&mut samples) {
+                if sample.is_empty() {
+                    continue;
+                }
+                sample.sort_by(f64::total_cmp);
+                println!(
+                    "prefix {name} bytes={size} mismatch={mismatch} median_ns={:.2} samples={sample:?}",
+                    sample[sample.len() / 2]
+                );
+            }
         }
     }
 }

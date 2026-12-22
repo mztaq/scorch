@@ -49,7 +49,7 @@ scorch_count_sse2:
 .size scorch_count_sse2, .-scorch_count_sse2
 /* AVX2 is called only after runtime CPU and OS feature detection.
  * System V x86-64: data in rdi, length in rsi, byte in dl.
- * Two independent accumulators for 64-byte blocks; bounded 32-byte loop.
+ * Four-vector 128-byte bulk loop, followed by bounded 64/32-byte blocks.
  */
 .p2align 4
 .globl scorch_count_avx2
@@ -63,6 +63,25 @@ scorch_count_avx2:
     vpxor %ymm2, %ymm2, %ymm2
     vpxor %ymm3, %ymm3, %ymm3
     vpxor %ymm5, %ymm5, %ymm5
+    cmp $128, %rsi
+    jb .Lavx_count64
+.Lavx_count128:
+    vpcmpeqb (%rdi), %ymm0, %ymm4
+    vpcmpeqb 32(%rdi), %ymm0, %ymm6
+    vpcmpeqb 64(%rdi), %ymm0, %ymm7
+    vpcmpeqb 96(%rdi), %ymm0, %ymm8
+    /* Match bytes are -1. Combine four masks in byte lanes, negate,
+     * then sum groups of eight. Each lane is bounded to 0..4. */
+    vpaddb %ymm4, %ymm6, %ymm4
+    vpaddb %ymm7, %ymm8, %ymm7
+    vpaddb %ymm4, %ymm7, %ymm4
+    vpsubb %ymm4, %ymm2, %ymm4
+    vpsadbw %ymm2, %ymm4, %ymm4
+    vpaddq %ymm4, %ymm3, %ymm3
+    add $128, %rdi
+    sub $128, %rsi
+    cmp $128, %rsi
+    jae .Lavx_count128
 .Lavx_count64:
     cmp $64, %rsi
     jb .Lavx_count32
@@ -76,7 +95,7 @@ scorch_count_avx2:
     vpaddq %ymm6, %ymm5, %ymm5
     add $64, %rdi
     sub $64, %rsi
-    jmp .Lavx_count64
+    /* At most one 64-byte block remains after the 128-byte loop. */
 .Lavx_count32:
     cmp $32, %rsi
     jb .Lavx_reduce
@@ -109,7 +128,7 @@ scorch_count_avx2:
 .size scorch_count_avx2, .-scorch_count_avx2
 
 /* Common prefix: rdi = a, rsi = b, rdx = shared readable length.
- * No vector load unless at least 32 bytes remain in both slices.
+ * Every vector load is bounded. Compare two vectors per matching iteration.
  * Not a constant-time comparison; never use for secrets.
  */
 .p2align 4
@@ -117,28 +136,52 @@ scorch_count_avx2:
 .type scorch_prefix_avx2,@function
 scorch_prefix_avx2:
     xor %eax, %eax
-.Lprefix_vector:
+    cmp $64, %rdx
+    jb .Lprefix_vector32
+.Lprefix_vector64:
+    vmovdqu (%rdi), %ymm0
+    vmovdqu 32(%rdi), %ymm1
+    vpcmpeqb (%rsi), %ymm0, %ymm0
+    vpcmpeqb 32(%rsi), %ymm1, %ymm1
+    vpand %ymm0, %ymm1, %ymm2
+    vpmovmskb %ymm2, %ecx
+    cmp $-1, %ecx
+    jne .Lprefix_pair_mismatch
+    add $64, %rax
+    add $64, %rdi
+    add $64, %rsi
+    sub $64, %rdx
+    cmp $64, %rdx
+    jae .Lprefix_vector64
+.Lprefix_vector32:
     cmp $32, %rdx
     jb .Lprefix_scalar
     vmovdqu (%rdi), %ymm0
     vpcmpeqb (%rsi), %ymm0, %ymm0
     vpmovmskb %ymm0, %ecx
-    not %ecx
+    xor $-1, %ecx
     jnz .Lprefix_mismatch
     add $32, %rax
     add $32, %rdi
     add $32, %rsi
     sub $32, %rdx
-    jmp .Lprefix_vector
+    jmp .Lprefix_scalar
+.Lprefix_pair_mismatch:
+    vpmovmskb %ymm0, %ecx
+    xor $-1, %ecx
+    jnz .Lprefix_mismatch
+    add $32, %rax
+    vpmovmskb %ymm1, %ecx
+    xor $-1, %ecx
+    /* The combined mask proved there is a mismatch in this vector. */
 .Lprefix_mismatch:
     bsf %ecx, %ecx
     add %rcx, %rax
-    vzeroupper
-    ret
+    jmp .Lprefix_done
 .Lprefix_scalar:
-    vzeroupper
     test %rdx, %rdx
     jz .Lprefix_done
+.Lprefix_scalar_loop:
     movzbl (%rdi), %ecx
     cmpb %cl, (%rsi)
     jne .Lprefix_done
@@ -146,8 +189,9 @@ scorch_prefix_avx2:
     inc %rdi
     inc %rsi
     dec %rdx
-    jmp .Lprefix_scalar
+    jnz .Lprefix_scalar_loop
 .Lprefix_done:
+    vzeroupper
     ret
 .size scorch_prefix_avx2, .-scorch_prefix_avx2
 

@@ -45,7 +45,10 @@ fn repeated_values_and_lane_boundaries() {
 fn selected_backend_is_available() {
     assert!(selected_backend().available());
     if std::env::var_os("IGNITE_EXPECT_ASM").is_some() {
-        assert!(matches!(selected_backend(), Backend::Assembly | Backend::Avx2));
+        assert!(matches!(
+            selected_backend(),
+            Backend::Assembly | Backend::Avx2
+        ));
     }
     if std::env::var_os("IGNITE_EXPECT_C").is_some() {
         assert_eq!(selected_backend(), Backend::C);
@@ -66,5 +69,27 @@ fn length_policy_uses_supported_backends() {
         assert_eq!(count_backend_for_len(64), Backend::Avx2);
     } else {
         assert_ne!(selected_backend(), Backend::Avx2);
+    }
+}
+
+#[test]
+fn avx2_bulk_counts_and_prefix_masks() {
+    use ignite_native::{avx2_available, prefix_avx2, prefix_cpp, prefix_rust};
+    let a: Vec<u8> = (0..513).map(|i| (i % 251) as u8).collect();
+    for size in [0, 1, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 513] {
+        let data = &a[..size];
+        let mut b = data.to_vec();
+        assert_eq!(prefix_avx2(data, &b), avx2_available().then_some(size));
+        for i in 0..size {
+            b[i] ^= 1;
+            assert_eq!(prefix_rust(data, &b), i);
+            assert_eq!(prefix_avx2(data, &b), avx2_available().then_some(i));
+            if let Some(n) = prefix_cpp(data, &b) {
+                assert_eq!(n, i);
+            }
+            b[i] ^= 1;
+        }
+        compare(&vec![255; size], 255);
+        compare(&vec![0; size], 255);
     }
 }
