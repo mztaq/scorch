@@ -4,6 +4,8 @@ on:
     paths:
       - 'engine/**'
       - 'scripts/prepare_servo.py'
+      - 'crates/ignite-native/**'
+      - 'benchmarks/native/**'
       - 'assets/icons/**'
       - '.github/workflows/servo-desktop.yml'
   workflow_dispatch:
@@ -100,6 +102,10 @@ jobs:
           .\mach build --locked --profile production
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\mach package --profile production
+      - name: Verify integrated Unicode text path (Linux)
+        if: runner.os == 'Linux'
+        working-directory: upstream-servo
+        run: cargo test --locked -p servo-base --lib --profile production test_utf16_length
       - name: Upload Linux package
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4

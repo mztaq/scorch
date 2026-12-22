@@ -94,3 +94,24 @@ fn compare_prefix() {
         }
     }
 }
+
+#[test]
+fn utf16_lengths_match_standard_library() {
+    use ignite_native::{utf16_len_accelerated, utf16_len_with};
+    for seed in ["a", "é", "漢", "𐐷", "aé漢😀\0\n", "বাংলা", "العربية"] {
+        for n in 0..=257 {
+            let text = seed.repeat(n);
+            let expected = text.encode_utf16().count();
+            assert_eq!(utf16_len_with(Backend::Rust, &text), Some(expected));
+            for backend in [Backend::Avx2, Backend::Avx512] {
+                if let Some(actual) = utf16_len_with(backend, &text) {
+                    assert_eq!(actual, expected);
+                }
+            }
+            if let Some(actual) = utf16_len_accelerated(&text) {
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+    assert_eq!(utf16_len_accelerated("short"), None);
+}

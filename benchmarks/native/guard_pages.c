@@ -17,6 +17,7 @@ int main(void) {
     const int avx512 = __builtin_cpu_supports("avx512f") &&
                        __builtin_cpu_supports("avx512bw") &&
                        __builtin_cpu_supports("popcnt");
+    const int avx2_popcnt = avx2 && __builtin_cpu_supports("popcnt");
     const long page_size = sysconf(_SC_PAGESIZE);
     assert(page_size >= 1024);
     const size_t page = (size_t)page_size;
@@ -30,6 +31,14 @@ int main(void) {
     for (size_t size = 0; size <= 257; ++size) {
         const unsigned char *edges[] = {middle, middle + page - size};
         for (size_t edge = 0; edge < 2; ++edge) {
+            size_t units = size;
+            for (size_t i = 0; i < size; ++i) {
+                unsigned char b = edges[edge][i];
+                if (b >= 0x80 && b < 0xc0) --units;
+                if (b >= 0xf0) ++units;
+            }
+            if (avx2_popcnt) assert(scorch_utf16_avx2(edges[edge], size) == units);
+            if (avx512) assert(scorch_utf16_avx512(edges[edge], size) == units);
             for (unsigned needle = 0; needle < 256; ++needle) {
                 const unsigned char *data = edges[edge];
                 const size_t expected = reference(data, size, (unsigned char)needle);

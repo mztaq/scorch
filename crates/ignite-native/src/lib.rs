@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Optional isolated byte scanning backends. No browser integration yet.
+//! Optional isolated native byte and UTF-8 text scanning backends.
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -36,7 +36,7 @@ pub fn avx2_available() -> bool {
     }
 }
 
-/// Experimental backend requires both AVX-512 feature subsets and POPCNT.
+/// AVX-512 backend requires both AVX-512 feature subsets and POPCNT.
 /// Rust feature detection also checks whether the OS enables vector state.
 pub fn avx512_available() -> bool {
     #[cfg(ignite_native_asm)]
@@ -85,6 +85,10 @@ mod ffi {
         fn scorch_count_avx512(data: *const u8, size: usize, needle: u8) -> usize;
         #[cfg(ignite_native_asm)]
         fn scorch_prefix_avx512(a: *const u8, b: *const u8, size: usize) -> usize;
+        #[cfg(ignite_native_asm)]
+        fn scorch_utf16_avx2(data: *const u8, size: usize) -> usize;
+        #[cfg(ignite_native_asm)]
+        fn scorch_utf16_avx512(data: *const u8, size: usize) -> usize;
     }
 
     pub(super) fn c(data: &[u8], needle: u8) -> usize {
@@ -170,6 +174,24 @@ mod ffi {
     }
 
     #[cfg(ignite_native_asm)]
+    pub(super) fn utf16_avx2(text: &str) -> Option<usize> {
+        if !super::avx2_available() || !std::is_x86_feature_detected!("popcnt") {
+            return None;
+        }
+        // SAFETY: str is valid UTF-8, reads are bounded, CPU/OS features checked.
+        Some(unsafe { scorch_utf16_avx2(text.as_ptr(), text.len()) })
+    }
+
+    #[cfg(ignite_native_asm)]
+    pub(super) fn utf16_avx512(text: &str) -> Option<usize> {
+        if !super::avx512_available() {
+            return None;
+        }
+        // SAFETY: str is valid UTF-8, reads are bounded, CPU/OS features checked.
+        Some(unsafe { scorch_utf16_avx512(text.as_ptr(), text.len()) })
+    }
+
+    #[cfg(ignite_native_asm)]
     pub(super) fn assembly(data: &[u8], needle: u8) -> usize {
         if data.is_empty() {
             return 0;
@@ -210,10 +232,12 @@ pub fn selected_backend() -> Backend {
     }
 }
 
-/// Use the existing SSE2 kernel for short inputs. The 64-byte threshold
-/// is a provisional policy, not a measured crossover guarantee.
+/// Conservative size policy from initial CI measurements, not universal tuning.
+/// Use AVX-512 for large counts, AVX2 for medium counts, SSE2 for short counts.
 pub fn count_backend_for_len(size: usize) -> Backend {
-    if cfg!(ignite_native_asm) && size < 64 {
+    if size >= 4096 && avx512_available() {
+        Backend::Avx512
+    } else if cfg!(ignite_native_asm) && size < 64 {
         Backend::Assembly
     } else {
         selected_backend()
@@ -306,4 +330,25 @@ pub fn prefix_avx512(a: &[u8], b: &[u8]) -> Option<usize> {
         let _ = (a, b);
         None
     }
+}
+
+/// Explicit UTF-16 length backend, with valid UTF-8 enforced by the type.
+pub fn utf16_len_with(backend: Backend, text: &str) -> Option<usize> {
+    match backend {
+        Backend::Rust => Some(text.encode_utf16().count()),
+        #[cfg(ignite_native_asm)]
+        Backend::Avx2 => ffi::utf16_avx2(text),
+        #[cfg(ignite_native_asm)]
+        Backend::Avx512 => ffi::utf16_avx512(text),
+        _ => None,
+    }
+}
+
+/// Optional text acceleration; None preserves the caller's original implementation.
+/// Use AVX2 by default for this new operation until its own benchmarks justify AVX-512.
+pub fn utf16_len_accelerated(text: &str) -> Option<usize> {
+    if text.len() < 64 {
+        return None;
+    }
+    utf16_len_with(Backend::Avx2, text)
 }

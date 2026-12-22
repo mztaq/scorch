@@ -116,3 +116,43 @@ fn avx512_remains_experimental() {
         avx512_available().then_some(65)
     );
 }
+
+fn compare_utf16() {
+    use ignite_native::utf16_len_with;
+    for (name, seed) in [("ascii", "abcdef"), ("mixed", "aé漢😀")] {
+        for repeats in [64, 4096, 65_536] {
+            let text = seed.repeat(repeats);
+            let expected = text.encode_utf16().count();
+            let backends = [Backend::Rust, Backend::Avx2, Backend::Avx512];
+            let mut samples = [Vec::new(), Vec::new(), Vec::new()];
+            let iterations = (8_388_608 / text.len()).max(32);
+            for trial in 0..7 {
+                for offset in 0..backends.len() {
+                    let i = (trial + offset) % backends.len();
+                    let backend = backends[i];
+                    let Some(result) = utf16_len_with(backend, &text) else {
+                        continue;
+                    };
+                    assert_eq!(result, expected);
+                    let start = Instant::now();
+                    for _ in 0..iterations {
+                        let result = black_box(utf16_len_with(backend, black_box(&text)));
+                        assert_eq!(result, Some(expected));
+                    }
+                    samples[i].push(start.elapsed().as_nanos() as f64 / iterations as f64);
+                }
+            }
+            for (backend, sample) in backends.into_iter().zip(&mut samples) {
+                if sample.is_empty() {
+                    continue;
+                }
+                sample.sort_by(f64::total_cmp);
+                println!(
+                    "utf16 {backend:?} {name} bytes={} median_ns={:.2}",
+                    text.len(),
+                    sample[sample.len() / 2]
+                );
+            }
+        }
+    }
+}

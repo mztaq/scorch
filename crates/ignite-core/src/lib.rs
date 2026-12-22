@@ -3,14 +3,19 @@
 
 pub use ignite_native::Backend;
 
-/// Default byte-count implementation: handwritten AVX2 or SSE2 on supported native
+/// Default byte-count implementation: handwritten AVX-512, AVX2 or SSE2 on supported native
 /// builds, with portable Rust on unsupported platforms or feature opt-out.
 pub fn count_byte(data: &[u8], needle: u8) -> usize {
     ignite_native::count_byte(data, needle)
 }
 
+/// Preferred non-size-specific backend; use count_backend_for_len for exact dispatch.
 pub fn count_backend() -> Backend {
     ignite_native::selected_backend()
+}
+
+pub fn count_backend_for_len(size: usize) -> Backend {
+    ignite_native::count_backend_for_len(size)
 }
 
 /// C-backed histogram on supported native builds.

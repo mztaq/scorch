@@ -288,4 +288,114 @@ scorch_prefix_avx512:
     ret
 .size scorch_prefix_avx512, .-scorch_prefix_avx512
 
+/* Valid UTF-8 only: UTF-16 length = byte length - continuation bytes
+ * + four-byte leading bytes. Signed byte < -64 identifies continuation.
+ * Every load is bounded; AVX2 and POPCNT checked by caller.
+ */
+.p2align 4
+.globl scorch_utf16_avx2
+.type scorch_utf16_avx2,@function
+scorch_utf16_avx2:
+    mov %rsi, %rax
+    mov $0xc0, %ecx
+    vmovd %ecx, %xmm1
+    vpbroadcastb %xmm1, %ymm1
+    mov $0xf0, %ecx
+    vmovd %ecx, %xmm2
+    vpbroadcastb %xmm2, %ymm2
+    cmp $32, %rsi
+    jb .Lu16avx2_tail
+.Lu16avx2_loop:
+    vmovdqu (%rdi), %ymm0
+    vpcmpgtb %ymm0, %ymm1, %ymm3
+    vpmovmskb %ymm3, %ecx
+    popcnt %ecx, %ecx
+    sub %rcx, %rax
+    vpand %ymm2, %ymm0, %ymm3
+    vpcmpeqb %ymm2, %ymm3, %ymm3
+    vpmovmskb %ymm3, %ecx
+    popcnt %ecx, %ecx
+    add %rcx, %rax
+    add $32, %rdi
+    sub $32, %rsi
+    cmp $32, %rsi
+    jae .Lu16avx2_loop
+.Lu16avx2_tail:
+    vzeroupper
+    test %rsi, %rsi
+    jz .Lu16avx2_done
+.Lu16avx2_scalar:
+    movzbl (%rdi), %ecx
+    cmp $0x80, %ecx
+    jb .Lu16avx2_next
+    cmp $0xc0, %ecx
+    jb .Lu16avx2_continuation
+    cmp $0xf0, %ecx
+    jb .Lu16avx2_next
+    inc %rax
+    jmp .Lu16avx2_next
+.Lu16avx2_continuation:
+    dec %rax
+.Lu16avx2_next:
+    inc %rdi
+    dec %rsi
+    jnz .Lu16avx2_scalar
+.Lu16avx2_done:
+    ret
+.size scorch_utf16_avx2, .-scorch_utf16_avx2
+
+/* Valid UTF-8 only: UTF-16 length = byte length - continuation bytes
+ * + four-byte leading bytes. Signed byte < -64 identifies continuation.
+ * Every load is bounded; AVX-512 and POPCNT checked by caller.
+ */
+.p2align 4
+.globl scorch_utf16_avx512
+.type scorch_utf16_avx512,@function
+scorch_utf16_avx512:
+    mov %rsi, %rax
+    mov $0xc0, %ecx
+    vpbroadcastb %ecx, %zmm1
+    mov $0xf0, %ecx
+    vpbroadcastb %ecx, %zmm2
+    cmp $64, %rsi
+    jb .Lu16avx512_tail
+.Lu16avx512_loop:
+    vmovdqu64 (%rdi), %zmm0
+    vpcmpb $1, %zmm1, %zmm0, %k1
+    kmovq %k1, %rcx
+    popcnt %rcx, %rcx
+    sub %rcx, %rax
+    vpandd %zmm2, %zmm0, %zmm3
+    vpcmpeqb %zmm2, %zmm3, %k1
+    kmovq %k1, %rcx
+    popcnt %rcx, %rcx
+    add %rcx, %rax
+    add $64, %rdi
+    sub $64, %rsi
+    cmp $64, %rsi
+    jae .Lu16avx512_loop
+.Lu16avx512_tail:
+    vzeroupper
+    test %rsi, %rsi
+    jz .Lu16avx512_done
+.Lu16avx512_scalar:
+    movzbl (%rdi), %ecx
+    cmp $0x80, %ecx
+    jb .Lu16avx512_next
+    cmp $0xc0, %ecx
+    jb .Lu16avx512_continuation
+    cmp $0xf0, %ecx
+    jb .Lu16avx512_next
+    inc %rax
+    jmp .Lu16avx512_next
+.Lu16avx512_continuation:
+    dec %rax
+.Lu16avx512_next:
+    inc %rdi
+    dec %rsi
+    jnz .Lu16avx512_scalar
+.Lu16avx512_done:
+    ret
+.size scorch_utf16_avx512, .-scorch_utf16_avx512
+
 .section .note.GNU-stack,"",@progbits
