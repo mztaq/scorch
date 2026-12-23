@@ -4,6 +4,7 @@
 #include "kernels.h"
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -148,6 +149,43 @@ int main(void) {
         }
     }
     puts("258 additional histogram and prefix boundary lengths passed");
+#ifdef SCORCH_X86_64_ASM
+    if (avx2_popcnt) {
+        /* Guard both the ASCII prefix and the transition to a non-ASCII
+         * vector near the end of the mapping. No writable input at call time. */
+#ifdef _WIN32
+        assert(VirtualProtect(middle, page, PAGE_READWRITE, &previous));
+#else
+        assert(mprotect(middle, page, PROT_READ | PROT_WRITE) == 0);
+#endif
+        memset(middle, 'a', page);
+#ifdef _WIN32
+        assert(VirtualProtect(middle, page, PAGE_READONLY, &previous));
+#else
+        assert(mprotect(middle, page, PROT_READ) == 0);
+#endif
+        for (size_t size = 0; size <= 257; ++size) {
+            assert(scorch_utf16_avx2(middle, size) == size);
+            assert(scorch_utf16_avx2(middle + page - size, size) == size);
+        }
+#ifdef _WIN32
+        assert(VirtualProtect(middle, page, PAGE_READWRITE, &previous));
+#else
+        assert(mprotect(middle, page, PROT_READ | PROT_WRITE) == 0);
+#endif
+        const unsigned char emoji[] = {0xf0, 0x9f, 0x98, 0x80};
+        memcpy(middle + page - sizeof emoji, emoji, sizeof emoji);
+#ifdef _WIN32
+        assert(VirtualProtect(middle, page, PAGE_READONLY, &previous));
+#else
+        assert(mprotect(middle, page, PROT_READ) == 0);
+#endif
+        for (size_t size = sizeof emoji; size <= 257; ++size) {
+            assert(scorch_utf16_avx2(middle + page - size, size) == size - 2);
+        }
+        puts("AVX2 ASCII-prefix and Unicode transition guard pages passed");
+    }
+#endif
 #ifdef _WIN32
     assert(VirtualFree(map, 0, MEM_RELEASE));
 #else

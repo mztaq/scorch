@@ -1,6 +1,6 @@
-# Ignite Flow: request admission v0
+# Ignite Flow: request admission v1 (experimental)
 
-Implemented in `crates/ignite-network` as a standalone, dependency-free Rust policy. This is not yet in Servo's fetch path.
+The dependency-free policy in `crates/ignite-network` is now connected to the pinned Servo HTTP fetch path by the overlay in `engine/ignite_flow.rs`. It is opt-in: set `SCORCH_EXPERIMENTAL_FLOW=1` before launching the experimental browser. Unset it to use Servo’s existing admission behavior.
 
 ## Behavior
 
@@ -26,6 +26,17 @@ cargo run -p ignite-network --release --example flow_model
 
 The model submits 24 background and four critical requests at time zero, four concurrent slots, and fixed 10 ms service. FIFO uses identical limits with uniform priority. The assertions compare critical completion and total makespan. These synthetic times show scheduling behavior only; they are not measured latency or speed gains on real websites.
 
-## Next
+## Adapter scope and lifecycle
 
-Inspect Servo's actual fetch lifecycle, add a feature-gated adapter with a stock-policy fallback and cancellation/redirect tests, then compare on the same runner with request-level telemetry and realistic fixtures. Profile before adding C/C++, SIMD, assembly or GPU code. No unsafe code or external dependencies were needed here.
+- Only HTTP(S) GET style, script, font and image requests without request bodies, synchronous mode, keepalive or navigation/WebSocket mode are eligible. Missing or opaque engine partition keys use the original Servo path.
+- Each public/private HttpState owns its own gate. The scheduler uses the engine-provided top-level site and canonical target origin, not a guessed partition key. No new connection pool is created.
+- Cache selection stays with Servo. Admission occurs at the actual HTTP network fetch, before the transport obtains headers. Each redirect re-enters the hook with the redirected origin.
+- Async waiters are notified on capacity changes. A full queue waits for space rather than dropping requests or bypassing the gate. A cancelled queued or reserved-but-unclaimed request is removed automatically; a live request retains its permit until the response body task completes or is dropped. Existing Servo cancellation and transport semantics remain authoritative.
+- Successful response-body consumption increases the overlapping scope limit; HTTP 429/503 with Retry-After is classified as congestion. Flow never adds retries or changes the header, TLS, CORS, authentication or cache behavior.
+- Diagnostic admission wait times log only when SCORCH_BENCH_FLOW=1; no URLs, request IDs or partition values appear in those logs.
+
+## Validation and remaining work
+
+The Servo Flow integration workflow compiles the actual pinned net crate and runs adapter tests for queue saturation, dropped waiting futures, unclaimed grants, redirect scope changes, priority and independent public/private states. Full Linux desktop CI runs a default-off/on A/B against delayed, redirected loopback image responses and verifies that the experiment admitted real requests.
+
+This is not production-ready. Long-lived response bodies, aborts during stalled transport reads, HTTP/2 multiplexing, missing partition keys, cross-partition timing effects, real-site compatibility and throughput need broader testing. Existing transport caps remain authoritative. Do not enable Flow by default or claim an overall improvement without those results.

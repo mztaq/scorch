@@ -343,8 +343,22 @@ SYMBOL(scorch_utf16_avx2):
     vpbroadcastb %xmm2, %ymm2
     cmp $32, ARG1
     jb .Lu16avx2_tail
+    /* ASCII prefix: the initial byte count already includes these units.
+     * Enter the original branchless Unicode loop on the first high bit,
+     * without reloading the vector or adding a branch per mixed vector. */
+.Lu16avx2_ascii:
+    vmovdqu (ARG0), %ymm0
+    vpmovmskb %ymm0, %ecx
+    test %ecx, %ecx
+    jnz .Lu16avx2_nonascii
+    add $32, ARG0
+    sub $32, ARG1
+    cmp $32, ARG1
+    jae .Lu16avx2_ascii
+    jmp .Lu16avx2_tail
 .Lu16avx2_loop:
     vmovdqu (ARG0), %ymm0
+.Lu16avx2_nonascii:
     vpcmpgtb %ymm0, %ymm1, %ymm3
     vpmovmskb %ymm3, %ecx
     popcnt %ecx, %ecx

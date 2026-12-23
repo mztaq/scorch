@@ -37,7 +37,11 @@ TEXT_CASES = {
     "ascii64k": (256, 16384 * 4),
     "mixed64k": (256, 6553 * 5),
 }
-TEXT_METRICS = tuple(f"text_{name}_ms" for name in TEXT_CASES)
+# Results below this aggregate duration are preserved, but excluded from ratios.
+MIN_TEXT_MS = 25
+MAX_TEXT_READS = 1048576
+MIN_PAIRED_TRIALS = 5
+TEXT_METRICS = tuple(f"text_{name}_ns_per_read" for name in TEXT_CASES)
 
 
 def request(base, path, data=None, method=None, timeout=45):
@@ -82,7 +86,7 @@ def stop(process):
             process.wait(timeout=10)
 
 
-def validate(result):
+def validate(result, expected_flow=False):
     assert result["cells"] == 256, result
     assert result["imageCount"] == 16 and result["imagesOk"], result
     assert result["width"] == 64, result
@@ -90,12 +94,22 @@ def validate(result):
     assert result["sum"] == sum(i % 97 for i in range(200000)), result
     for metric in ("domMs", "layoutMs", "computeMs"):
         assert math.isfinite(result[metric]) and result[metric] >= 0, result
+    assert result.get("flowFixture", False) == expected_flow, result
+    if expected_flow:
+        assert result["textCases"] == {}, result
+        assert math.isfinite(result["flowImageMs"]) and result["flowImageMs"] >= 0, result
+        return
     assert set(result["textCases"]) == set(TEXT_CASES), result
-    for name, (reads, units) in TEXT_CASES.items():
+    for name, (initial_reads, units) in TEXT_CASES.items():
         case = result["textCases"][name]
-        assert case["reads"] == reads and case["checksum"] == reads * units, result
+        reads = case["reads"]
+        assert type(reads) is int and initial_reads <= reads <= MAX_TEXT_READS, result
+        assert case["checksum"] == reads * units, result
         assert math.isfinite(case["ms"]) and case["ms"] >= 0, result
-        result[f"text_{name}_ms"] = case["ms"]
+        assert case["ms"] >= MIN_TEXT_MS or reads == MAX_TEXT_READS, result
+        result[f"text_{name}_ns_per_read"] = (
+            case["ms"] * 1_000_000 / reads if case["ms"] >= MIN_TEXT_MS else None
+        )
 
 
 def sample(base, session, url):
@@ -104,7 +118,7 @@ def sample(base, session, url):
     navigation_ms = (time.perf_counter() - start) * 1000
     result = wait_until(lambda: request(base, f"/session/{session}/execute/sync",
                                         {"script": SCRIPT, "args": []}))
-    validate(result)
+    validate(result, expected_flow=url.endswith("?flow=1"))
     result["webdriverNavigationMs"] = navigation_ms
     return result
 
@@ -114,8 +128,14 @@ def pair(binary, cwd, url, log, index, mode=None):
     base = f"http://127.0.0.1:{port}"
     env = os.environ.copy()
     env.pop("SCORCH_BENCH_TEXT_BACKEND", None)
-    if mode is not None:
+    env.pop("SCORCH_EXPERIMENTAL_FLOW", None)
+    env.pop("SCORCH_BENCH_FLOW", None)
+    if mode in ("scalar", "native"):
         env["SCORCH_BENCH_TEXT_BACKEND"] = mode
+    elif mode in ("stock-flow", "ignite-flow"):
+        env["SCORCH_BENCH_FLOW"] = "1"
+        if mode == "ignite-flow":
+            env["SCORCH_EXPERIMENTAL_FLOW"] = "1"
     log_start = log.stat().st_size if log.exists() else 0
     with tempfile.TemporaryDirectory(prefix="scorch-profile-") as profile:
         with log.open("ab") as output:
@@ -143,7 +163,7 @@ def pair(binary, cwd, url, log, index, mode=None):
                     with contextlib.suppress(Exception):
                         request(base, f"/session/{session}", method="DELETE", timeout=5)
                 stop(process)
-    if mode is not None:
+    if mode in ("scalar", "native"):
         # Read only this process's log segment. Do not silently compare two
         # scalar runs when the requested native instruction set is unavailable.
         with log.open("rb") as output:
@@ -151,7 +171,22 @@ def pair(binary, cwd, url, log, index, mode=None):
             backend = verify_backend(mode, output.read())
         for row in rows:
             row.update({"mode": mode, "backend": backend})
+    elif mode in ("stock-flow", "ignite-flow"):
+        with log.open("rb") as output:
+            output.seek(log_start)
+            counts = verify_flow(mode, output.read())
+        for row in rows:
+            row.update({"mode": mode, **counts})
     return rows
+
+
+def verify_flow(mode, output):
+    prefix = b"Scorch Flow benchmark: admitted wait_us="
+    waits = [int(line.split(prefix, 1)[1].strip())
+             for line in output.splitlines() if prefix in line]
+    if (mode == "ignite-flow") != bool(waits):
+        raise RuntimeError(f"Requested {mode} but observed {len(waits)} admissions")
+    return {"flowProcessAdmissions": len(waits), "flowProcessWaitUs": sum(waits)}
 
 
 def verify_backend(mode, output):
@@ -169,7 +204,7 @@ def summarize(samples):
     for state in ("fresh-process", "repeat-navigation"):
         rows = [s for s in samples if s["state"] == state]
         output[state] = {}
-        for metric in ("webdriverNavigationMs", "domMs", "layoutMs", "computeMs", "loadMs", *TEXT_METRICS):
+        for metric in ("webdriverNavigationMs", "domMs", "layoutMs", "computeMs", "loadMs", "flowImageMs", *TEXT_METRICS):
             values = sorted(r[metric] for r in rows if r.get(metric) is not None)
             if values:
                 output[state][metric] = {"n": len(values), "median": statistics.median(values),
@@ -190,10 +225,15 @@ def comparison(samples):
                 if mode != "scalar":
                     continue
                 native = pairs.get((trial, "native"))
-                if native is not None and scalar[metric] > 0 and native[metric] > 0:
-                    ratios.append(scalar[metric] / native[metric])
-            if ratios:
-                output[state][metric] = {"n": len(ratios), "medianSpeedup": statistics.median(ratios)}
+                a = scalar.get(metric)
+                b = native.get(metric) if native is not None else None
+                if a is not None and b is not None and a > 0 and b > 0:
+                    ratios.append(a / b)
+            output[state][metric] = {"n": len(ratios)}
+            if len(ratios) >= MIN_PAIRED_TRIALS:
+                output[state][metric]["medianSpeedup"] = statistics.median(ratios)
+            else:
+                output[state][metric]["reason"] = "insufficient resolved pairs"
     return output
 
 
@@ -205,12 +245,15 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--runs", type=int, default=7)
-    parser.add_argument("--compare-text-backends", action="store_true")
+    choices = parser.add_mutually_exclusive_group()
+    choices.add_argument("--compare-text-backends", action="store_true")
+    choices.add_argument("--compare-flow", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.runs <= 100:
         parser.error("--runs must be between 1 and 100")
     args.output.mkdir(parents=True, exist_ok=True)
-    modes = ("scalar", "native") if args.compare_text_backends else (None,)
+    modes = (("scalar", "native") if args.compare_text_backends else
+             ("stock-flow", "ignite-flow") if args.compare_flow else (None,))
     logs = {mode: args.output / (f"servo-{mode}.log" if mode else "servo.log")
             for mode in modes}
     for log in logs.values():
@@ -227,19 +270,26 @@ def main():
             order = modes if i % 2 == 0 else modes[::-1]
             for mode in order:
                 samples.extend(pair(args.binary.resolve(), args.cwd.resolve(),
-                                    url, logs[mode], i, mode))
+                                    url + ("?flow=1" if args.compare_flow else ""),
+                                    logs[mode], i, mode))
                 print(f"Validated trial {i + 1}/{args.runs} ({mode or 'stock'})", flush=True)
     finally:
         stop(server)
-        report = {"schema": 2, "engine": "scorch-overlay" if args.compare_text_backends else "stock-servo",
+        report = {"schema": 3, "engine": "scorch-overlay" if args.compare_text_backends or args.compare_flow else "stock-servo",
                   "revision": args.revision, "platform": platform.platform(),
                   "machine": platform.machine(), "cpuCount": os.cpu_count(),
                   "requestedPairs": args.runs, "complete": len(samples) == 2 * args.runs * len(modes),
                   "samples": samples}
-        if args.compare_text_backends:
+        if args.compare_text_backends or args.compare_flow:
             report["summary"] = {mode: summarize([s for s in samples if s["mode"] == mode])
                                  for mode in modes}
-            report["pairedTextSpeedups"] = comparison(samples)
+            if args.compare_text_backends:
+                report["pairedTextSpeedups"] = comparison(samples)
+            else:
+                report["flowProcesses"] = [
+                    {key: s[key] for key in ("trial", "mode", "flowProcessAdmissions", "flowProcessWaitUs")}
+                    for s in samples if s["state"] == "fresh-process"
+                ]
         else:
             report["summary"] = summarize(samples)
         (args.output / "results.json").write_text(json.dumps(report, indent=2) + "\n")
