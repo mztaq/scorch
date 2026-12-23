@@ -257,6 +257,8 @@ def main() -> None:
     )
     integrate_ignite(checkout)
     integrate_flow(checkout)
+    from ignite_runtime import integrate
+    integrate(checkout, replace_once)
     icons = ROOT / "assets" / "icons"
     shutil.copyfile(icons / "png" / "scorch-64.png", checkout / "resources" / "servo_64.png")
     shutil.copyfile(icons / "scorch.ico", checkout / "resources" / "servo.ico")

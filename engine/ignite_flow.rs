@@ -49,7 +49,7 @@ pub fn classify(request: &Request) -> Option<(Scope, Priority)> {
             partition: format!("{scheme}://{host}"),
             origin: url.origin().ascii_serialization().to_string(),
         },
-        priority,
+        crate::ignite_runtime::priority(request, priority),
     ))
 }
 

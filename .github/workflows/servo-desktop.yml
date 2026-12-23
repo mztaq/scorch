@@ -5,6 +5,16 @@ on:
     paths:
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
+      - 'engine/ignite_runtime.rs'
+      - 'scripts/ignite_runtime.py'
+      - 'crates/ignite-graph/**'
+      - 'crates/ignite-memory/**'
+      - 'crates/ignite-cache/**'
+      - 'crates/scorch-shields/**'
+      - 'crates/ignite-render/**'
+      - 'crates/ignite-core/**'
+      - 'scripts/bootstrap_macos.sh'
+      - 'benchmarks/render.py'
       - 'crates/ignite-network/**'
       - 'scripts/prepare_servo.py'
       - 'crates/ignite-native/Cargo.toml'
@@ -25,6 +35,16 @@ on:
     paths:
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
+      - 'engine/ignite_runtime.rs'
+      - 'scripts/ignite_runtime.py'
+      - 'crates/ignite-graph/**'
+      - 'crates/ignite-memory/**'
+      - 'crates/ignite-cache/**'
+      - 'crates/scorch-shields/**'
+      - 'crates/ignite-render/**'
+      - 'crates/ignite-core/**'
+      - 'scripts/bootstrap_macos.sh'
+      - 'benchmarks/render.py'
       - 'crates/ignite-network/**'
       - 'scripts/prepare_servo.py'
       - 'crates/ignite-native/Cargo.toml'
@@ -119,8 +139,12 @@ jobs:
           echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
-      - name: Bootstrap (Linux and macOS)
-        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
+      - name: Bootstrap production macOS dependencies
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'macOS'
+        working-directory: upstream-servo
+        run: bash ../scripts/bootstrap_macos.sh
+      - name: Bootstrap Linux
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
         working-directory: upstream-servo
         run: ./mach bootstrap --yes --skip-lints --skip-nextest
       # Follow Servo 0.9.0's hosted Windows CI rather than its interactive bootstrap.
