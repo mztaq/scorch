@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Ignite Core byte-processing primitives. CPU/GPU scheduling remains planned.
+//! Ignite Core byte-processing primitives. WebRender worker budgeting.
 
 pub use ignite_native::Backend;
 
@@ -34,4 +34,24 @@ pub fn common_prefix(a: &[u8], b: &[u8]) -> usize {
 
 pub const fn prefix_is_native() -> bool {
     ignite_native::prefix_is_native()
+}
+
+/// Leave one logical CPU for script, input and compositing when possible.
+/// Never increase Servo's selected worker count or request Rayon's automatic mode.
+pub fn render_workers(servo_limit: usize, logical_cpus: usize) -> usize {
+    servo_limit.min(logical_cpus.saturating_sub(1)).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn respects_worker_caps_on_small_and_large_hosts() {
+        assert_eq!(render_workers(0, 0), 1);
+        assert_eq!(render_workers(1, 1), 1);
+        assert_eq!(render_workers(2, 2), 1);
+        assert_eq!(render_workers(4, 4), 3);
+        assert_eq!(render_workers(4, 16), 4);
+    }
 }
