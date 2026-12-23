@@ -34,8 +34,9 @@
   for (let i = 0; i < 200000; i++) sum += i % 97;
   const computeMs = performance.now() - computeStart;
   // Detached text nodes isolate the real DOM CharacterData.length getter.
-  // Increase the number of reads until the aggregate timer is meaningful.
-  // Report the raw duration and read count for per-read normalization.
+  // CharacterData.length is [Pure] in Servo's WebIDL. Repeated reads of
+  // one unchanged receiver can be hoisted by SpiderMonkey. Vary the
+  // receiver and its length, and invoke the real accessor explicitly.
   const textCases = {};
   for (const [name, seed, repeats, initialReads] of flowFixture ? [] : [
     ["ascii4k", "abcd", 1024, 4096],
@@ -43,19 +44,26 @@
     ["ascii64k", "abcd", 16384, 256],
     ["mixed64k", "aé漢😀", 6553, 256]
   ]) {
-    const node = document.createTextNode(seed.repeat(repeats));
+    const base = seed.repeat(repeats);
+    const nodes = Array.from({ length: 8 }, (_, i) =>
+      document.createTextNode(base + "x".repeat(i * 16)));
+    const getter = Object.getOwnPropertyDescriptor(CharacterData.prototype, "length").get;
     let reads = 0;
     let checksum = 0;
     let batch = initialReads;
     let ms = 0;
-    const minMs = 25;
-    const maxReads = 1048576;
+    const minMs = 100;
+    const maxReads = 16777216;
+    const started = performance.now();
     while (ms < minMs && reads < maxReads) {
       batch = Math.min(batch, maxReads - reads);
-      const start = performance.now();
-      for (let i = 0; i < batch; i++) checksum += node.length;
-      ms += performance.now() - start;
+      // Each group of eight visits all eight distinct lengths, with
+      // a rotating permutation so the same receiver isn't loop invariant.
+      for (let i = reads; i < reads + batch; i++) {
+        checksum += getter.call(nodes[(i * 5 + (i >>> 3)) & 7]);
+      }
       reads += batch;
+      ms = performance.now() - started;
       batch *= 2;
     }
     textCases[name] = { reads, checksum, ms };

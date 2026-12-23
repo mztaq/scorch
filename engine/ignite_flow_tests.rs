@@ -34,6 +34,38 @@ fn gate(max_in_flight: usize, max_queued: usize) -> Arc<FlowGate> {
 }
 
 #[tokio::test]
+async fn ignite_flow_tuned_window_and_congestion() {
+    assert_eq!(FlowGate::profile_config(true).initial_per_scope, 4);
+    let config = FlowGate::profile_config(false);
+    assert_eq!(config.initial_per_scope, 16);
+    assert_eq!(config.max_per_scope, 24);
+    assert_eq!(config.max_in_flight, 32);
+    let gate = Arc::new(FlowGate::with_config(config));
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        held.push(timeout(Duration::from_secs(1),
+            gate.acquire(scope("https://a.example"), Priority::Normal))
+            .await.unwrap().unwrap());
+    }
+    let mut queued = Box::pin(gate.acquire(scope("https://a.example"), Priority::Critical));
+    assert_pending(queued.as_mut());
+    assert_eq!(gate.counts(), (16, 1));
+    // Congestion halves the window to 8; live permits are not revoked.
+    held.pop().unwrap().finish(Outcome::Congested);
+    for _ in 0..7 {
+        held.pop().unwrap().finish(Outcome::Cancelled);
+    }
+    assert_eq!(gate.counts(), (8, 1));
+    assert_pending(queued.as_mut());
+    held.pop().unwrap().finish(Outcome::Cancelled);
+    let next = timeout(Duration::from_secs(1), queued).await.unwrap().unwrap();
+    assert_eq!(gate.counts(), (8, 0));
+    drop(next);
+    drop(held);
+    assert_eq!(gate.counts(), (0, 0));
+}
+
+#[tokio::test]
 async fn ignite_flow_waiter_cancellation_and_capacity() {
     let gate = gate(1, 1);
     let held = gate.acquire(scope("https://a.example"), Priority::Normal).await.unwrap();

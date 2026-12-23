@@ -436,8 +436,8 @@ pub fn utf16_len_accelerated(text: &str) -> Option<usize> {
     if text.len() < 64 {
         return None;
     }
-    static TEXT_BACKEND: std::sync::OnceLock<Option<Backend>> = std::sync::OnceLock::new();
-    let backend = TEXT_BACKEND.get_or_init(|| {
+    static TEXT_BACKEND: std::sync::OnceLock<(Option<Backend>, bool)> = std::sync::OnceLock::new();
+    let (backend, proof) = TEXT_BACKEND.get_or_init(|| {
         let mode = std::env::var_os("SCORCH_BENCH_TEXT_BACKEND");
         let backend = if mode.as_deref() == Some(std::ffi::OsStr::new("scalar")) {
             None
@@ -450,7 +450,28 @@ pub fn utf16_len_accelerated(text: &str) -> Option<usize> {
                 backend.unwrap_or(Backend::Rust)
             );
         }
-        backend
+        let proof =
+            mode.is_some() && std::env::var_os("SCORCH_BENCH_TEXT_PROOF").is_some_and(|v| v == "1");
+        (backend, proof)
     });
+    if *proof {
+        // The harness runs this instrumentation in separate processes,
+        // never in the timed comparison. No text content is logged.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
+        let slot = match text.len() {
+            4096 => Some(0),
+            4090 => Some(1),
+            65536 => Some(2),
+            65530 => Some(3),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            let count = CALLS[slot].fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+            if count.is_power_of_two() {
+                eprintln!("Scorch text benchmark calls: {} {}", text.len(), count);
+            }
+        }
+    }
     utf16_len_with((*backend)?, text)
 }
