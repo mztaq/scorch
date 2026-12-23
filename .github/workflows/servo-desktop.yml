@@ -213,6 +213,7 @@ jobs:
         working-directory: upstream-servo
         run: cargo test --locked -p servo-base --lib --profile production test_utf16_length
       - name: Compile headless A/B fixture (Linux)
+        id: ab_fixture
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
         run: |
           rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
@@ -235,7 +236,8 @@ jobs:
           path: scorch-text-ab-results/
           if-no-files-found: warn
       - name: Compare experimental Flow admission (Linux)
-        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
+        # Preserve independent Flow data even when the text proof or timing fails.
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux' && !cancelled() && steps.ab_fixture.outcome == 'success'
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |

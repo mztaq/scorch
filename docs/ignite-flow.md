@@ -11,7 +11,7 @@ The dependency-free policy in `crates/ignite-network` is now connected to the pi
 - No duplicate requests, automatic retries, transport cancellation, DNS, sockets, TLS, or protocol changes.
 - Idle scope state is reclaimed immediately; adaptation therefore applies only to overlapping work in a busy scope. Queue selection is a bounded linear scan, a straightforward baseline for future profiling.
 
-The limits are admitted requests, NOT connection counts or HTTP/2/3 stream limits. This is a policy experiment, not TCP congestion control. Defaults are initial hypotheses, not tuned production values.
+The limits are admitted requests, NOT connection counts or HTTP/2/3 stream limits. This is a policy experiment, not TCP congestion control. The first Linux desktop A/B measured slower loading with the legacy 4–6 request scope window. The Servo adapter now starts at 16 and grows to 24 per scope, keeping the global limit of 32 and queue limit of 1024. Congestion still halves the scope limit without revoking live permits. This is a tuning hypothesis, not a validated performance gain; the generic scheduler defaults and transport caps remain unchanged.
 
 ## Engine contract
 
@@ -33,10 +33,10 @@ The model submits 24 background and four critical requests at time zero, four co
 - Cache selection stays with Servo. Admission occurs at the actual HTTP network fetch, before the transport obtains headers. Each redirect re-enters the hook with the redirected origin.
 - Async waiters are notified on capacity changes. A full queue waits for space rather than dropping requests or bypassing the gate. A cancelled queued or reserved-but-unclaimed request is removed automatically; a live request retains its permit until the response body task completes or is dropped. Existing Servo cancellation and transport semantics remain authoritative.
 - Successful response-body consumption increases the overlapping scope limit; HTTP 429/503 with Retry-After is classified as congestion. Flow never adds retries or changes the header, TLS, CORS, authentication or cache behavior.
-- Diagnostic admission wait times log only when SCORCH_BENCH_FLOW=1; no URLs, request IDs or partition values appear in those logs.
+- Diagnostic admission wait times and selected profile log only when SCORCH_BENCH_FLOW=1; no URLs, request IDs or partition values appear in those logs. In this diagnostic mode only, SCORCH_BENCH_FLOW_PROFILE=legacy restores the old window for a same-binary three-way comparison.
 
 ## Validation and remaining work
 
-The Servo Flow integration workflow compiles the actual pinned net crate and runs adapter tests for queue saturation, dropped waiting futures, unclaimed grants, redirect scope changes, priority and independent public/private states. Full Linux desktop CI runs a default-off/on A/B against delayed, redirected loopback image responses and verifies that the experiment admitted real requests.
+The Servo Flow integration workflow compiles the actual pinned net crate and runs adapter tests for queue saturation, dropped waiting futures, unclaimed grants, redirect scope changes, priority, independent public/private states and tuned-window congestion behavior. Full Linux desktop CI compares disabled, legacy and tuned admission against delayed, redirected loopback image responses and verifies that the experiment admitted real requests.
 
 This is not production-ready. Long-lived response bodies, aborts during stalled transport reads, HTTP/2 multiplexing, missing partition keys, cross-partition timing effects, real-site compatibility and throughput need broader testing. Existing transport caps remain authoritative. Do not enable Flow by default or claim an overall improvement without those results.

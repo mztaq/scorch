@@ -67,11 +67,35 @@ pub struct FlowGate {
 
 impl Default for FlowGate {
     fn default() -> Self {
-        Self::with_config(Config::default())
+        // A four-request starting window serialized the delayed image
+        // fixture. Give uncongested origins a larger, still bounded window.
+        // Keep the global cap and let real congestion reduce the window.
+        // Legacy is available only for same-binary benchmark comparisons.
+        let benchmark = enabled() &&
+            std::env::var_os("SCORCH_BENCH_FLOW").is_some_and(|v| v == "1");
+        let legacy = benchmark &&
+            std::env::var_os("SCORCH_BENCH_FLOW_PROFILE").is_some_and(|v| v == "legacy");
+        let profile = if legacy { "legacy" } else { "tuned" };
+        if benchmark {
+            eprintln!("Scorch Flow benchmark: profile={profile}");
+        }
+        Self::with_config(Self::profile_config(legacy))
     }
 }
 
 impl FlowGate {
+    pub fn profile_config(legacy: bool) -> Config {
+        if legacy {
+            Config::default()
+        } else {
+            Config {
+                initial_per_scope: 16,
+                max_per_scope: 24,
+                ..Config::default()
+            }
+        }
+    }
+
     pub fn with_config(config: Config) -> Self {
         Self {
             state: Mutex::new(State {
