@@ -1,6 +1,6 @@
 # Scorch
 
-An experimental independent Rust browser powered by Ignite. Our goal is to improve real-world page loading, responsiveness, privacy and efficiency using Servo as the planned engine foundation.
+An experimental independent Rust browser powered by Ignite. Our goal is to improve real-world page loading, responsiveness, privacy and efficiency using a pinned Servo engine foundation.
 
 ## Ignite
 
@@ -17,7 +17,7 @@ An experimental independent Rust browser powered by Ignite. Our goal is to impro
 
 ## Development status
 
-This is an early Rust workspace scaffold, not a usable browser. Servo integration, Ignite algorithms, native UI, extension compatibility and VPN support are planned. No performance advantage has been measured.
+Scorch builds an experimental Servo desktop prototype. Ignite Core has a native Unicode text hook; Ignite Flow has an experimental, default-off HTTP admission adapter. The custom UI and remaining Ignite modules are not implemented. Experimental packages are not production releases. No overall browser performance advantage has been established.
 
 ## Development
 

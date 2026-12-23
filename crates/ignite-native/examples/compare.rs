@@ -101,42 +101,73 @@ fn compare_prefix() {
     }
 }
 
+// Mirror the pinned Servo scalar byte-counting algorithm, in addition to
+// the standard library reference. Do not conflate the two baselines.
+#[inline(never)]
+fn servo_scalar_utf16(text: &str) -> usize {
+    text.bytes()
+        .map(|byte| match byte {
+            0x80..=0xbf => 0,
+            0xf0..=0xff => 2,
+            _ => 1,
+        })
+        .sum::<u32>() as usize
+}
+
 fn compare_utf16() {
     use ignite_native::utf16_len_with;
-    for (name, seed) in [("ascii", "abcdef"), ("mixed", "aé漢😀")] {
-        for repeats in [64, 4096, 65_536] {
-            let text = seed.repeat(repeats);
-            let expected = text.encode_utf16().count();
-            let backends = [Backend::Rust, Backend::Avx2, Backend::Avx512, Backend::Neon];
-            let mut samples: [Vec<f64>; 4] = std::array::from_fn(|_| Vec::new());
-            let iterations = (8_388_608 / text.len()).max(32);
-            for trial in 0..7 {
-                for offset in 0..backends.len() {
-                    let i = (trial + offset) % backends.len();
-                    let backend = backends[i];
-                    let Some(result) = utf16_len_with(backend, &text) else {
-                        continue;
-                    };
-                    assert_eq!(result, expected);
-                    let start = Instant::now();
-                    for _ in 0..iterations {
-                        let result = black_box(utf16_len_with(backend, black_box(&text)));
+    type TextFn = fn(&str) -> Option<usize>;
+    let implementations: [(&str, TextFn); 5] = [
+        ("ServoScalar", |s| Some(servo_scalar_utf16(s))),
+        ("Rust", |s| utf16_len_with(Backend::Rust, s)),
+        ("Avx2", |s| utf16_len_with(Backend::Avx2, s)),
+        ("Avx512", |s| utf16_len_with(Backend::Avx512, s)),
+        ("Neon", |s| utf16_len_with(Backend::Neon, s)),
+    ];
+    let cases = [
+        ("ascii4k", "abcd".repeat(1024)),
+        ("mixed4k", "aé漢😀".repeat(409)),
+        ("ascii64k", "abcd".repeat(16384)),
+        ("mixed64k", "aé漢😀".repeat(6553)),
+        ("ascii-prefix64k", format!("{}😀", "a".repeat(65532))),
+    ];
+    for (name, text) in cases {
+        let expected = text.encode_utf16().count();
+        let mut samples: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::new());
+        let batch = (8_388_608 / text.len()).max(32);
+        for trial in 0..7 {
+            for offset in 0..implementations.len() {
+                let i = (trial + offset) % implementations.len();
+                let (_, call) = implementations[i];
+                let Some(result) = call(&text) else {
+                    continue;
+                };
+                assert_eq!(result, expected);
+                let start = Instant::now();
+                let mut iterations = 0;
+                loop {
+                    for _ in 0..batch {
+                        let result = black_box(call(black_box(&text)));
                         assert_eq!(result, Some(expected));
                     }
-                    samples[i].push(start.elapsed().as_nanos() as f64 / iterations as f64);
+                    iterations += batch;
+                    if start.elapsed().as_millis() >= 20 {
+                        break;
+                    }
                 }
+                samples[i].push(start.elapsed().as_nanos() as f64 / iterations as f64);
             }
-            for (backend, sample) in backends.into_iter().zip(&mut samples) {
-                if sample.is_empty() {
-                    continue;
-                }
-                sample.sort_by(f64::total_cmp);
-                println!(
-                    "utf16 {backend:?} {name} bytes={} median_ns={:.2}",
-                    text.len(),
-                    sample[sample.len() / 2]
-                );
+        }
+        for ((backend, _), sample) in implementations.iter().zip(&mut samples) {
+            if sample.is_empty() {
+                continue;
             }
+            sample.sort_by(f64::total_cmp);
+            println!(
+                "utf16 {backend} {name} bytes={} median_ns={:.2} samples={sample:?}",
+                text.len(),
+                sample[sample.len() / 2]
+            );
         }
     }
 }

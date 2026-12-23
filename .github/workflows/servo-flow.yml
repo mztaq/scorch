@@ -1,0 +1,80 @@
+name: Servo Flow integration
+on:
+  pull_request:
+    paths:
+      - 'engine/servo-revision.txt'
+      - 'engine/ignite_flow*.rs'
+      - 'scripts/prepare_servo.py'
+      - 'crates/ignite-network/**'
+      - '.github/workflows/servo-flow.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'engine/servo-revision.txt'
+      - 'engine/ignite_flow*.rs'
+      - 'scripts/prepare_servo.py'
+      - 'crates/ignite-network/**'
+      - '.github/workflows/servo-flow.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: servo-flow-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.servo-cargo-cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read pinned Servo revision
+        id: revision
+        run: echo "sha=$(cat engine/servo-revision.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: servo/servo
+          ref: ${{ steps.revision.outputs.sha }}
+          path: upstream-servo
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - name: Apply Scorch overlay twice (idempotence)
+        run: |
+          python scripts/prepare_servo.py upstream-servo
+          python scripts/prepare_servo.py upstream-servo
+      - name: Restore Servo Cargo downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        continue-on-error: true
+        with:
+          path: |
+            .servo-cargo-cache/registry/index
+            .servo-cargo-cache/registry/cache
+            .servo-cargo-cache/git/db
+          key: servo-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('upstream-servo/rust-toolchain.toml', 'upstream-servo/Cargo.lock') }}
+          restore-keys: |
+            servo-deps-v1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Set up sccache
+        id: sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+        continue-on-error: true
+        with:
+          version: "v0.22.0"
+      - name: Enable compiler cache
+        if: steps.sccache.outcome == 'success'
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "SCCACHE_GHA_VERSION=scorch-servo-v1" >> "$GITHUB_ENV"
+          echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+      - name: Bootstrap pinned Servo
+        working-directory: upstream-servo
+        run: ./mach bootstrap --yes --skip-lints --skip-nextest
+      - name: Build real net crate and run Flow adapter tests
+        working-directory: upstream-servo
+        run: cargo test --locked -p servo-net --test main --release ignite_flow_

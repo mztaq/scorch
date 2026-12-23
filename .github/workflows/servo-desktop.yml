@@ -4,6 +4,8 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths:
       - 'engine/servo-revision.txt'
+      - 'engine/ignite_flow*.rs'
+      - 'crates/ignite-network/**'
       - 'scripts/prepare_servo.py'
       - 'crates/ignite-native/Cargo.toml'
       - 'crates/ignite-native/build.rs'
@@ -22,6 +24,8 @@ on:
     branches: [main]
     paths:
       - 'engine/servo-revision.txt'
+      - 'engine/ignite_flow*.rs'
+      - 'crates/ignite-network/**'
       - 'scripts/prepare_servo.py'
       - 'crates/ignite-native/Cargo.toml'
       - 'crates/ignite-native/build.rs'
@@ -229,6 +233,23 @@ jobs:
         with:
           name: scorch-integrated-text-ab
           path: scorch-text-ab-results/
+          if-no-files-found: warn
+      - name: Compare experimental Flow admission (Linux)
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          xvfb-run -a python benchmarks/run.py \
+            --binary upstream-servo/target/production/servoshell \
+            --cwd upstream-servo --fixture /tmp/scorch-fixture \
+            --revision "$(cat engine/servo-revision.txt)" --runs 7 \
+            --compare-flow --output scorch-flow-ab-results
+      - name: Upload Flow A/B measurements
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scorch-integrated-flow-ab
+          path: scorch-flow-ab-results/
           if-no-files-found: warn
       - name: Upload Linux package
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'

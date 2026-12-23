@@ -48,10 +48,25 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
         if total > 32768 { return Ok(()); }
         if n == 0 || header == "\r\n" || header == "\n" { break; }
     }
+    // Exercise redirect re-admission and delayed response bodies only in
+    // the Flow fixture; the stock/text workloads preserve their cache policy.
+    if let Some(n) = path.strip_prefix("/flow-redirect/").and_then(|s| s.split('?').next())
+        .and_then(|s| s.parse::<u32>().ok()).filter(|n| *n < 16) {
+        write!(stream, "HTTP/1.1 302 Found\r\nLocation: /asset/{n}?flow=1\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+        return Ok(());
+    }
     let (status, mime, body, cache) = route(path);
+    let delayed_asset = status == 200 && path.starts_with("/asset/") && path.ends_with("?flow=1");
+    let cache = if delayed_asset { "no-store" } else { cache };
     let reason = match status { 200 => "OK", 204 => "No Content", _ => "Not Found" };
     write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n", body.len())?;
-    if method == "GET" { stream.write_all(&body)?; }
+    if method == "GET" {
+        if delayed_asset {
+            // Hold headers and body apart so early permit release is detectable.
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        stream.write_all(&body)?;
+    }
     Ok(())
 }
 
