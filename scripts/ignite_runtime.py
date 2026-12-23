@@ -15,15 +15,17 @@ def wire_crates(checkout, directory, package, names, replace):
     source = lock.read_text(encoding="utf-8")
     for name in names:
         rel = Path(os.path.relpath(ROOT / "crates" / name, directory)).as_posix()
-        entries.append(f'{name} = {{ path = "{rel}", default-features = false }}')
+        features = ', features = ["native"]' if package == "servo-pixels" else ""
+        entries.append(f'{name} = {{ path = "{rel}", default-features = false{features} }}')
         stanza = f'[[package]]\nname = "{name}"\nversion = "0.1.0"\n'
-        if name == "ignite-core":
+        if name in ("ignite-core", "ignite-render"):
             stanza += 'dependencies = [\n "ignite-native",\n]\n'
         if stanza not in source:
             assert f'name = "{name}"\n' not in source, name
             source = stanza_before_image(source, stanza)
     # Preserve prepare_servo’s dependency anchors on subsequent applications.
     marker = {"servo-net": "async-compression = { workspace",
+              "servo-pixels": "euclid = { workspace",
               "servo-paint": "bitflags = { workspace"}[package]
     block = "\n".join(entries) + "\n"
     replace(manifest, marker, block + marker)
@@ -46,6 +48,15 @@ def stanza_before_image(source, stanza):
 
 
 def integrate_render(checkout, replace):
+    pixels = checkout / "components/pixels"
+    wire_crates(checkout, pixels, "servo-pixels", ["ignite-render"], replace)
+    # Both static and animated image decoders pass their RGBA8 frames here.
+    marker = "pub fn rgba8_premultiply_inplace(pixels: &mut [u8]) -> bool {"
+    replace(pixels / "lib.rs", marker, marker + """
+    ignite_render::premultiply_rgba8(pixels, scorch_scalar_premultiply)
+}
+
+fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {""")
     paint = checkout / "components/paint"
     wire_crates(checkout, paint, "servo-paint", ["ignite-render", "ignite-core"], replace)
     main = paint / "paint.rs"

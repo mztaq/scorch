@@ -52,9 +52,22 @@ policy flags once. Use a disposable profile when comparing experimental modes.
 batching with Servo's original map for one, two and eight painters. Times cover
 50,000 batches per sample. They do not measure browser FPS.
 
+On x86-64 Linux, Intel macOS and Windows, Ignite Render uses AVX2 for
+RGBA8 premultiplication when the CPU and OS support it. Servo calls this path
+while decoding static and animated images. It skips stores for opaque blocks,
+preserves alpha, and returns the same whole-image opacity flag. Servo handles
+buffers under 32 pixels, trailing pixels and unsupported targets in Rust.
+Set `SCORCH_BENCH_RENDER=reference` to force the original decoder and painter.
+
+Run `cargo run --release -p ignite-render --example rgba` to compare 12 pairs
+per alpha pattern on 1080p buffers. A scalar/AVX2 ratio above one favors AVX2.
+The comparison checks pixel bytes and opacity on every trial. It excludes
+buffer setup, image decompression, GPU uploads and display timing.
+
 The full Linux job uses `benchmarks/render.py` with Pillow from Servo's Python
 environment. Five alternating pairs run the original and optimized paint paths
-in fresh profiles. Each animates 192 elements over 90 measured animation frame
+in fresh profiles. Each decodes a translucent 127 by 83 PNG before timing and
+checks the selected RGBA8 backend in the logs. Each animates 192 elements over 90 measured animation frame
 intervals after warmup, checks final geometry and compares decoded screenshot
 pixels. Logs must identify the selected path via `SCORCH_BENCH_RENDER`.
 A timing ratio below one means shorter intervals. No timing threshold is used.

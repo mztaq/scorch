@@ -1,10 +1,22 @@
 # SPDX-License-Identifier: MPL-2.0
 import unittest
 
-from render import FRAMES, compare, frame_stats
+from render import FRAMES, compare, frame_stats, pixel_backend
 
 
 class RenderTests(unittest.TestCase):
+    def test_pixel_backend_proof(self):
+        scalar = b"Scorch RGBA8 backend: scalar"
+        native = b"Scorch RGBA8 backend: avx2"
+        self.assertEqual(pixel_backend(scalar, "reference", True), "scalar")
+        self.assertEqual(pixel_backend(scalar, "optimized", False), "scalar")
+        self.assertEqual(pixel_backend(native, "optimized", True), "avx2")
+        for log, mode in [(b"", "optimized"), (scalar, "optimized"), (native, "reference")]:
+            with self.assertRaises(RuntimeError):
+                pixel_backend(log, mode, True)
+        with self.assertRaises(ValueError):
+            frame_stats({"error": "RGBA fixture failed to load"})
+
     def test_frame_statistics_and_missing_samples(self):
         scene = {"width": 18, "left": 8, "count": 192, "intervals": [16] * 85 + [36] * 5}
         self.assertEqual(frame_stats(scene), {"medianMs": 16, "p95Ms": 36, "over33ms": 5})

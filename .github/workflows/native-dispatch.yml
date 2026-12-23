@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'crates/ignite-native/**'
+      - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
       - 'benchmarks/native/**'
       - '.github/workflows/native-dispatch.yml'
@@ -11,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'crates/ignite-native/**'
+      - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
       - 'benchmarks/native/**'
       - '.github/workflows/native-dispatch.yml'
@@ -76,21 +78,30 @@ jobs:
         run: cargo +stable test -p ignite-core --no-default-features --release
         env:
           IGNITE_CORE_EXPECT_RUST: '1'
-      - name: Read-only buffer guard pages (Unix)
+      - name: Verify RGBA8 fallback and native output
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable test -p ignite-render --release --no-default-features --test rgba
+          cargo +stable test -p ignite-render --release --test rgba
+          cargo +stable run -p ignite-render --release --example rgba | tee render-rgba.txt
+      - name: Buffer guard pages (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
+          extra=()
           if [ "$(uname -m)" = arm64 ]; then
             define=SCORCH_AARCH64_ASM
             asm=benchmarks/native/count_aarch64.S
           else
+            extra=(crates/ignite-native/src/premultiply_x86_64.S)
             define=SCORCH_X86_64_ASM
             asm=benchmarks/native/count_x86_64.S
           fi
           c++ -O3 -Wall -Wextra -Werror -std=c++17 -c benchmarks/native/prefix.cpp -o /tmp/ignite-prefix.o
-          cc -O3 -Wall -Wextra -Werror -std=c11 -D"$define" benchmarks/native/guard_pages.c benchmarks/native/count.c "$asm" /tmp/ignite-prefix.o -o /tmp/ignite-guard
+          cc -O3 -Wall -Wextra -Werror -std=c11 -D"$define" benchmarks/native/guard_pages.c benchmarks/native/count.c "$asm" "${extra[@]}" /tmp/ignite-prefix.o -o /tmp/ignite-guard
           /tmp/ignite-guard
-      - name: Read-only buffer guard pages (Windows)
+      - name: Buffer guard pages (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -98,7 +109,7 @@ jobs:
           $cpp = Join-Path $env:LLVM_PATH "bin/clang++.exe"
           & $cpp --target=x86_64-pc-windows-msvc -O3 -Wall -Wextra -Werror -std=c++17 -c benchmarks/native/prefix.cpp -o ignite-prefix.o
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $clang --target=x86_64-pc-windows-msvc -O3 -Wall -Wextra -Werror -std=c11 -DSCORCH_X86_64_ASM benchmarks/native/guard_pages.c benchmarks/native/count.c benchmarks/native/count_x86_64.S ignite-prefix.o -o ignite-guard.exe
+          & $clang --target=x86_64-pc-windows-msvc -O3 -Wall -Wextra -Werror -std=c11 -DSCORCH_X86_64_ASM benchmarks/native/guard_pages.c benchmarks/native/count.c benchmarks/native/count_x86_64.S crates/ignite-native/src/premultiply_x86_64.S ignite-prefix.o -o ignite-guard.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\ignite-guard.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -111,5 +122,7 @@ jobs:
         if: always()
         with:
           name: native-dispatch-timings-${{ matrix.os }}
-          path: native-dispatch.txt
+          path: |
+            native-dispatch.txt
+            render-rgba.txt
           if-no-files-found: warn
