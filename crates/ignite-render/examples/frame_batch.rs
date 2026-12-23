@@ -38,7 +38,9 @@ fn main() {
                 let new = measure(optimized);
                 (measure(baseline), new)
             };
-            println!("painters={painters} events={events} trial={trial} map_ns={old} batch_ns={new}");
+            println!(
+                "painters={painters} events={events} trial={trial} map_ns={old} batch_ns={new}"
+            );
         }
     }
 }

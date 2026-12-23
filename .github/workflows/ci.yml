@@ -43,3 +43,6 @@ jobs:
       - name: Ignite Flow deterministic policy model
         if: runner.os == 'Linux'
         run: cargo +stable run --release -p ignite-network --example flow_model
+      - name: Compare single and multi-painter frame batching
+        if: runner.os == 'Linux'
+        run: cargo +stable run --release -p ignite-render --example frame_batch
