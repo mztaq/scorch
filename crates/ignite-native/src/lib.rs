@@ -450,8 +450,8 @@ pub fn utf16_len_accelerated(text: &str) -> Option<usize> {
                 backend.unwrap_or(Backend::Rust)
             );
         }
-        let proof = mode.is_some()
-            && std::env::var_os("SCORCH_BENCH_TEXT_PROOF").is_some_and(|v| v == "1");
+        let proof =
+            mode.is_some() && std::env::var_os("SCORCH_BENCH_TEXT_PROOF").is_some_and(|v| v == "1");
         (backend, proof)
     });
     if *proof {
