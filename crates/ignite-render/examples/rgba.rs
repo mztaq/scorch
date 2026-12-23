@@ -4,20 +4,21 @@ use std::hint::black_box;
 use std::time::Instant;
 
 // Same branches and fixed-point rounding as pinned Servo's image decoder.
+#[inline(always)]
+fn multiply(c: u8, a: u8) -> u8 {
+    let n = u32::from(c) * u32::from(a) + 128;
+    ((n + (n >> 8)) >> 8) as u8
+}
+
 fn scalar(buf: &mut [u8]) -> bool {
     assert!(buf.len().is_multiple_of(4));
     let mut opaque = true;
     for pixel in buf.as_chunks_mut::<4>().0 {
-        let alpha = pixel[3];
-        match alpha {
+        let [r, g, b, a] = *pixel;
+        match a {
             255 => continue,
             0 => *pixel = [0; 4],
-            _ => {
-                for c in &mut pixel[..3] {
-                    let n = u32::from(*c) * u32::from(alpha) + 128;
-                    *c = ((n + (n >> 8)) >> 8) as u8;
-                }
-            }
+            _ => *pixel = [multiply(r, a), multiply(g, a), multiply(b, a), a],
         }
         opaque = false;
     }
@@ -43,7 +44,7 @@ fn main() {
     }
     for kind in ["opaque", "transparent", "mixed", "sparse"] {
         let mut src = vec![0; 1920 * 1080 * 4];
-        for (i, pixel) in src.chunks_exact_mut(4).enumerate() {
+        for (i, pixel) in src.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let a = match kind {
                 "opaque" => 255,
                 "transparent" => 0,
@@ -55,6 +56,8 @@ fn main() {
         let mut a = src.clone();
         let mut b = src.clone();
         let mut ratios = Vec::new();
+        let mut scalar_ms = Vec::new();
+        let mut avx2_ms = Vec::new();
         for trial in 0..13 {
             let (reference, optimized) = if trial % 2 == 0 {
                 (measure(&src, &mut a, false), measure(&src, &mut b, true))
@@ -66,10 +69,21 @@ fn main() {
             assert_eq!(a, b);
             if trial != 0 {
                 ratios.push(reference.1 / optimized.1);
+                scalar_ms.push(reference.1 * 1000.0);
+                avx2_ms.push(optimized.1 * 1000.0);
             }
         }
-        ratios.sort_by(f64::total_cmp);
-        let median = (ratios[5] + ratios[6]) * 0.5;
-        println!("RGBA8 {kind} 1080p, 12 paired trials, median scalar/AVX2: {median:.3}x");
+        let speedup = median(&mut ratios);
+        let reference = median(&mut scalar_ms);
+        let avx2 = median(&mut avx2_ms);
+        println!(
+            "RGBA8 {kind} 1080p, 12 pairs: Rust {reference:.3} ms, AVX2 {avx2:.3} ms, {speedup:.3}x"
+        );
     }
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    let mid = values.len() / 2;
+    (values[mid - 1] + values[mid]) * 0.5
 }

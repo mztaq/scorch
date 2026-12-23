@@ -4,7 +4,7 @@ use ignite_render::premultiply_rgba8;
 // Independent oracle using division instead of the kernel's high-word multiply.
 fn oracle(bytes: &mut [u8]) -> bool {
     let mut opaque = true;
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
         let alpha = u16::from(pixel[3]);
         opaque &= alpha == 255;
         for c in &mut pixel[..3] {
@@ -35,7 +35,8 @@ fn every_tail_and_offset_with_opaque_and_translucent_blocks() {
             for variant in 0..4 {
                 let mut buf = vec![0xa5; offset + 4 * count + 32];
                 let range = offset..offset + 4 * count;
-                for (i, pixel) in buf[range.clone()].chunks_exact_mut(4).enumerate() {
+                let pixels = buf[range.clone()].as_chunks_mut::<4>().0;
+                for (i, pixel) in pixels.iter_mut().enumerate() {
                     let a = match variant {
                         0 => 255,
                         1 if i == 0 => 0,
