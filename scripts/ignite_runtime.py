@@ -22,13 +22,11 @@ def wire_crates(checkout, directory, package, names, replace):
         if stanza not in source:
             assert f'name = "{name}"\n' not in source, name
             source = stanza_before_image(source, stanza)
-    # Add a separate block at the end of the existing dependency section. Preserve
-    # prepare_servo's [dependencies] anchors on subsequent overlay applications.
+    # Preserve prepare_servo’s dependency anchors on subsequent applications.
     marker = {"servo-net": "async-compression = { workspace",
-              "servo-paint": "bitflags = { workspace",
-              "servoshell": "[dependencies]\n"}[package]
+              "servo-paint": "bitflags = { workspace"}[package]
     block = "\n".join(entries) + "\n"
-    replace(manifest, marker, marker + block if package == "servoshell" else block + marker)
+    replace(manifest, marker, block + marker)
     start = source.index(f'[[package]]\nname = "{package}"\n')
     end = source.index("\n[[package]]", start + 1)
     part = source[start:end]
@@ -52,50 +50,70 @@ def integrate_render(checkout, replace):
     wire_crates(checkout, paint, "servo-paint", ["ignite-render", "ignite-core"], replace)
     main = paint / "paint.rs"
     painter = paint / "painter.rs"
-    replace(main, "use std::collections::HashMap;\n", "use ignite_render::FrameBatch;\n")
-    replace(main, "let mut saw_webrender_frame_ready_for_painter = HashMap::new();",
-            "let mut saw_webrender_frame_ready_for_painter = FrameBatch::default();")
-    replace(main, """                    *saw_webrender_frame_ready_for_painter
+    replace(main, "use std::collections::HashMap;\n",
+            "use std::collections::HashMap;\nuse ignite_render::FrameBatch;\n")
+    # Keep the exact Servo method bodies as a same-binary control. Do not
+    # duplicate the ack logic or change dispatch order within an event batch.
+    messages = "    pub fn handle_messages(&self, mut messages: Vec<PaintMessage>) {"
+    if "fn reference_handle_messages(" not in main.read_text():
+        source = main.read_text()
+        start = source.index(messages)
+        end = source.index("\n    }", start) + len("\n    }")
+        body = source[start:end]
+        reference = body.replace("pub fn handle_messages", "fn reference_handle_messages")
+        optimized = body.replace("HashMap::new()", "FrameBatch::default()")
+        old = """                    *saw_webrender_frame_ready_for_painter
                         .entry(*painter_id)
-                        .or_insert(*need_repaint) |= *need_repaint;""",
-            """                    saw_webrender_frame_ready_for_painter.record(*painter_id, *need_repaint);""")
-    # Retain the one decrement per frame and the notification after all other
-    # messages. Screenshot requests require delivery even when repaint=false.
-    replace(main, """        self.painters
+                        .or_insert(*need_repaint) |= *need_repaint;"""
+        if optimized.count(old) != 1 or optimized.count("FrameBatch::default()") != 1:
+            raise RuntimeError("Unexpected Servo frame aggregation")
+        optimized = optimized.replace(old, """                    saw_webrender_frame_ready_for_painter.record(*painter_id, *need_repaint);""")
+        optimized = optimized.replace(messages, messages + """
+        if ignite_render::reference() {
+            return self.reference_handle_messages(messages);
+        }""")
+        replace(main, body, optimized + "\n\n" + reference)
+    dirty = """        self.painters
             .iter()
             .flat_map(|painter| painter.borrow().webviews_needing_repaint())
-            .collect()""", """        let mut dirty = Vec::new();
+            .collect()"""
+    replace(main, dirty, """        if ignite_render::reference() {
+            return self.painters.iter()
+                .flat_map(|painter| painter.borrow().webviews_needing_repaint()).collect();
+        }
+        let mut dirty = Vec::new();
         for painter in &self.painters {
             painter.borrow().append_webviews_needing_repaint(&mut dirty);
         }
         dirty""")
-    replace(painter, """    pub(crate) fn webviews_needing_repaint(&self) -> Vec<WebViewId> {
-        if self.needs_repaint() {
-            self.webview_renderers
-                .values()
-                .map(|webview_renderer| webview_renderer.id)
-                .collect()
-        } else {
-            Vec::new()
-        }
-    }""", """    pub(crate) fn append_webviews_needing_repaint(&self, dirty: &mut Vec<WebViewId>) {
+    marker = "    pub(crate) fn webviews_needing_repaint(&self) -> Vec<WebViewId> {"
+    replace(painter, marker, """    pub(crate) fn append_webviews_needing_repaint(&self, dirty: &mut Vec<WebViewId>) {
         if self.needs_repaint() {
             dirty.extend(self.webview_renderers.values().map(|renderer| renderer.id));
         }
-    }""")
-    # Cursor refresh needs only the frontmost pipeline. Keep the complete hit
-    # test for all input, scrolling, and script callers.
+    }
+
+""" + marker)
+    # Cursor refresh needs only the frontmost pipeline. Leave complete hit
+    # testing intact for input, scrolling, script and reference runs.
     replace(painter, """        let Some(hit_test_result) = Self::hit_test_at_point_with_api_and_document(
             &self.webrender_api,
             self.webrender_document,
             last_mouse_move_position,
         )
         .first()
-        .cloned() else {""", """        let point = WorldPoint::from_untyped(last_mouse_move_position.to_untyped());
-        let hits = self.webrender_api.hit_test(self.webrender_document, point);
-        let Some(front) = hits.items.first() else {""")
+        .cloned() else {""", """        let pipeline = if ignite_render::reference() {
+            Self::hit_test_at_point_with_api_and_document(
+                &self.webrender_api, self.webrender_document, last_mouse_move_position,
+            ).first().map(|hit| hit.pipeline_id)
+        } else {
+            let point = WorldPoint::from_untyped(last_mouse_move_position.to_untyped());
+            let hits = self.webrender_api.hit_test(self.webrender_document, point);
+            hits.items.first().map(|front| front.pipeline.into())
+        };
+        let Some(pipeline_id) = pipeline else {""")
     replace(painter, "EmbedderToConstellationMessage::RefreshCursor(hit_test_result.pipeline_id)",
-            "EmbedderToConstellationMessage::RefreshCursor(front.pipeline.into())")
+            "EmbedderToConstellationMessage::RefreshCursor(pipeline_id)")
     replace(painter, "        let workers = Some(Arc::new(",
             """        let worker_threads = if std::env::var_os("SCORCH_EXPERIMENTAL_CORE").is_some_and(|v| v == "1") {
             let cpus = std::thread::available_parallelism().map_or(worker_threads, |n| n.get());

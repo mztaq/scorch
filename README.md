@@ -17,7 +17,7 @@ An experimental independent Rust browser powered by Ignite. Our goal is to impro
 
 ## Development status
 
-Scorch builds an experimental Servo desktop prototype. Ignite Core has a native Unicode text hook; Ignite Flow has an experimental, default-off HTTP admission adapter. The custom UI and remaining Ignite modules are not implemented. Experimental packages are not production releases. No overall browser performance advantage has been established.
+Scorch builds an experimental Servo desktop prototype. Ignite Render batches frame notifications and avoids temporary repaint lists and cursor hit-test copies. Core has a native Unicode text hook and an optional WebRender worker budget. Flow, Graph, Guard, HTTP memory limits and site-partitioned caching are opt-in. See [runtime controls and limitations](docs/ignite-runtime.md). The custom UI, Recall and broader tab lifecycle management are pending. Experimental packages are not production releases. No overall browser performance advantage has been established.
 
 ## Development
 

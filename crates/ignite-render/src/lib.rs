@@ -4,6 +4,18 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
+/// The headless comparison uses the original Servo paths in a separate process.
+pub fn reference() -> bool {
+    static REFERENCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REFERENCE.get_or_init(|| {
+        let mode = std::env::var("SCORCH_BENCH_RENDER").unwrap_or_default();
+        if matches!(mode.as_str(), "reference" | "optimized") {
+            eprintln!("Scorch Render benchmark: {mode}");
+        }
+        mode == "reference"
+    })
+}
+
 /// All frames must still be acknowledged upstream, including non-damaging frames.
 /// Each painter gets one notification with the union of the repaint flags.
 pub struct FrameBatch<K> {

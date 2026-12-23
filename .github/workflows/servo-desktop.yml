@@ -15,6 +15,8 @@ on:
       - 'crates/ignite-core/**'
       - 'scripts/bootstrap_macos.sh'
       - 'benchmarks/render.py'
+      - 'benchmarks/test_render.py'
+      - 'benchmarks/flow_sites.py'
       - 'crates/ignite-network/**'
       - 'scripts/prepare_servo.py'
       - 'crates/ignite-native/Cargo.toml'
@@ -45,6 +47,8 @@ on:
       - 'crates/ignite-core/**'
       - 'scripts/bootstrap_macos.sh'
       - 'benchmarks/render.py'
+      - 'benchmarks/test_render.py'
+      - 'benchmarks/flow_sites.py'
       - 'crates/ignite-network/**'
       - 'scripts/prepare_servo.py'
       - 'crates/ignite-native/Cargo.toml'
@@ -276,6 +280,21 @@ jobs:
         with:
           name: scorch-integrated-flow-ab
           path: scorch-flow-ab-results/
+          if-no-files-found: warn
+      - name: Compare Render frame intervals and screenshots (Linux)
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux' && !cancelled() && steps.ab_fixture.outcome == 'success'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          xvfb-run -a upstream-servo/.venv/bin/python benchmarks/render.py \
+            --binary upstream-servo/target/production/servoshell \
+            --cwd upstream-servo --output scorch-render-results
+      - name: Upload Render measurements and screenshots
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scorch-render-comparison
+          path: scorch-render-results/
           if-no-files-found: warn
       - name: Upload Linux package
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'

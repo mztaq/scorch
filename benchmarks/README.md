@@ -48,3 +48,7 @@ Use the same executable and fixture command above with `--compare-flow --output 
 ## Language policy
 
 Rust remains the default for Ignite, networking and benchmark infrastructure. C/C++, SIMD intrinsics and handwritten assembly are reserved for isolated hot paths with profiling evidence, portability fallbacks and correctness tests; none are warranted in this harness. WGSL/GLSL are for GPU-specific work, not artificial language-count additions. JavaScript is used to exercise the browser runtime.
+
+## Render and public-site checks
+
+See [Ignite runtime validation](../docs/ignite-runtime.md) for the frame-batch microbenchmark, same-binary screenshot and frame interval comparison, and opt-in live-site smoke runs. Flow comparison requires at least five resolved paired image and navigation timings per state and comparison. Optional Navigation Timing load events remain informational.
