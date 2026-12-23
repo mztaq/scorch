@@ -2,6 +2,7 @@ name: Servo Flow integration
 on:
   pull_request:
     paths:
+      - '.github/actions/servo-linux/action.yml'
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
@@ -18,6 +19,7 @@ on:
   push:
     branches: [main]
     paths:
+      - '.github/actions/servo-linux/action.yml'
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
@@ -58,7 +60,10 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
-          enable-cache: false
+          enable-cache: true
+          cache-dependency-glob: |
+            upstream-servo/uv.lock
+            upstream-servo/pyproject.toml
       - name: Apply Scorch overlay twice (idempotence)
         run: |
           python scripts/prepare_servo.py upstream-servo
@@ -85,12 +90,13 @@ jobs:
         run: |
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
           echo "SCCACHE_GHA_VERSION=scorch-servo-v1" >> "$GITHUB_ENV"
+          # Keep cache statistics through the long production link.
+          echo "SCCACHE_IDLE_TIMEOUT=0" >> "$GITHUB_ENV"
           echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - name: Bootstrap pinned Servo
-        working-directory: upstream-servo
-        run: ./mach bootstrap --yes --skip-lints --skip-nextest
+        uses: ./.github/actions/servo-linux
       - name: Build real net crate and run Flow, H2, Guard, Graph and cache tests
         env:
           SCORCH_EXPERIMENTAL_FLOW: "1"

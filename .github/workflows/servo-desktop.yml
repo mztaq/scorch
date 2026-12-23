@@ -3,6 +3,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
+      - '.github/actions/servo-linux/action.yml'
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
@@ -14,6 +15,7 @@ on:
       - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
       - 'scripts/bootstrap_macos.sh'
+      - 'scripts/package_and_test.sh'
       - 'benchmarks/render.py'
       - 'benchmarks/test_render.py'
       - 'benchmarks/flow_sites.py'
@@ -35,6 +37,7 @@ on:
   push:
     branches: [main]
     paths:
+      - '.github/actions/servo-linux/action.yml'
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
@@ -46,6 +49,7 @@ on:
       - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
       - 'scripts/bootstrap_macos.sh'
+      - 'scripts/package_and_test.sh'
       - 'benchmarks/render.py'
       - 'benchmarks/test_render.py'
       - 'benchmarks/flow_sites.py'
@@ -114,7 +118,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         if: env.SCORCH_FULL_DESKTOP == 'true'
         with:
-          enable-cache: false
+          enable-cache: true
+          cache-dependency-glob: |
+            upstream-servo/uv.lock
+            upstream-servo/pyproject.toml
       - name: Apply Scorch overlay
         run: python scripts/prepare_servo.py upstream-servo
       - name: Restore Servo Cargo downloads
@@ -140,17 +147,40 @@ jobs:
         run: |
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
           echo "SCCACHE_GHA_VERSION=scorch-servo-v1" >> "$GITHUB_ENV"
+          # Keep cache statistics through the long production link.
+          echo "SCCACHE_IDLE_TIMEOUT=0" >> "$GITHUB_ENV"
           echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+      - name: Cache minimal macOS Rust toolchain
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'macOS'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/servo-rustup/toolchains
+          key: servo-rust-minimal-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('upstream-servo/rust-toolchain.toml') }}
+      - name: Install pinned production Rust on macOS
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'macOS'
+        shell: bash
+        working-directory: upstream-servo
+        run: |
+          # Isolate the cached compiler from the runner's other toolchains and settings.
+          export RUSTUP_HOME="$RUNNER_TEMP/servo-rustup"
+          channel=$(uv run --frozen python -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          [[ "$channel" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          export RUSTUP_TOOLCHAIN="$channel"
+          rustup toolchain install "$channel" --profile minimal --no-self-update
+          rustc --version
+          cargo --version
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
       - name: Bootstrap production macOS dependencies
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'macOS'
         working-directory: upstream-servo
         run: bash ../scripts/bootstrap_macos.sh
       - name: Bootstrap Linux
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
-        working-directory: upstream-servo
-        run: ./mach bootstrap --yes --skip-lints --skip-nextest
+        uses: ./.github/actions/servo-linux
       # Follow Servo 0.9.0's hosted Windows CI rather than its interactive bootstrap.
       - name: Install WinGet
         if: runner.os == 'Windows'
@@ -223,12 +253,14 @@ jobs:
         shell: bash
         working-directory: upstream-servo
         run: cargo "+$SCORCH_SERVO_TOOLCHAIN" test --locked -p servo-base --lib --release test_utf16_length
-      - name: Build and package (Linux and macOS)
+      - name: Build production desktop (Linux and macOS)
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
         working-directory: upstream-servo
-        run: |
-          ./mach build --locked --profile production
-          ./mach package --profile production
+        run: ./mach build --locked --profile production
+      - name: Package and verify integrated Unicode text path (Linux and macOS)
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
+        working-directory: upstream-servo
+        run: bash ../scripts/package_and_test.sh
       - name: Build and package (Windows)
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Windows'
         working-directory: upstream-servo
@@ -236,8 +268,8 @@ jobs:
           .\mach build --locked --profile production
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\mach package --profile production
-      - name: Verify integrated Unicode text path (production)
-        if: env.SCORCH_FULL_DESKTOP == 'true'
+      - name: Verify integrated Unicode text path (Windows production)
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Windows'
         working-directory: upstream-servo
         run: cargo test --locked -p servo-base --lib --profile production test_utf16_length
       - name: Compile headless A/B fixture (Linux)
@@ -295,6 +327,14 @@ jobs:
         with:
           name: scorch-render-comparison
           path: scorch-render-results/
+          if-no-files-found: warn
+      - name: Keep Cargo build timings
+        if: env.SCORCH_FULL_DESKTOP == 'true' && !cancelled()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: servo-timings-${{ matrix.os }}
+          path: upstream-servo/target/cargo-timings/cargo-timing-*.html
           if-no-files-found: warn
       - name: Upload Linux package
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'

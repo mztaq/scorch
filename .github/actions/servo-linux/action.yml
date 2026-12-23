@@ -1,0 +1,31 @@
+name: Bootstrap Servo on Ubuntu
+description: Share the pinned cargo-binstall binary across desktop and Flow builds.
+runs:
+  using: composite
+  steps:
+    - name: Restore cargo-binstall
+      id: binstall
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      continue-on-error: true
+      with:
+        path: .servo-cargo-cache/bin/cargo-binstall
+        key: servo-binstall-v1-ubuntu24-${{ runner.arch }}-${{ hashFiles('upstream-servo/python/servo/platform/base.py', 'upstream-servo/rust-toolchain.toml') }}
+    - name: Install pinned Servo dependencies
+      shell: bash
+      working-directory: upstream-servo
+      run: |
+        # Servo checks PATH before installing its pinned version from source.
+        tool="$CARGO_HOME/bin/cargo-binstall"
+        if [[ -x "$tool" ]] && "$tool" --version; then
+          export PATH="$CARGO_HOME/bin:$PATH"
+        elif [[ -e "$tool" ]]; then
+          rm -f "$tool"
+        fi
+        ./mach bootstrap --yes --skip-lints --skip-nextest
+    - name: Save cargo-binstall before compiling Servo
+      if: steps.binstall.outputs.cache-hit != 'true' && steps.binstall.outputs.cache-primary-key != '' && hashFiles('.servo-cargo-cache/bin/cargo-binstall') != ''
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      continue-on-error: true
+      with:
+        path: .servo-cargo-cache/bin/cargo-binstall
+        key: ${{ steps.binstall.outputs.cache-primary-key }}
