@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Small, revision-checked edits to Servo. The original checkout stays upstream-owned."""
+import os
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def wire_crates(checkout, directory, package, names, replace):
+    """Generate path dependencies with the same pins as the parent workspace."""
+    manifest = directory / "Cargo.toml"
+    lock = checkout / "Cargo.lock"
+    entries = []
+    source = lock.read_text(encoding="utf-8")
+    for name in names:
+        rel = Path(os.path.relpath(ROOT / "crates" / name, directory)).as_posix()
+        entries.append(f'{name} = {{ path = "{rel}", default-features = false }}')
+        stanza = f'[[package]]\nname = "{name}"\nversion = "0.1.0"\n'
+        if name == "ignite-core":
+            stanza += 'dependencies = [\n "ignite-native",\n]\n'
+        if stanza not in source:
+            assert f'name = "{name}"\n' not in source, name
+            source = stanza_before_image(source, stanza)
+    # Preserve prepare_servo’s dependency anchors on subsequent applications.
+    marker = {"servo-net": "async-compression = { workspace",
+              "servo-paint": "bitflags = { workspace"}[package]
+    block = "\n".join(entries) + "\n"
+    replace(manifest, marker, block + marker)
+    start = source.index(f'[[package]]\nname = "{package}"\n')
+    end = source.index("\n[[package]]", start + 1)
+    part = source[start:end]
+    for name in names:
+        line = f' "{name}",\n'
+        if line not in part:
+            assert part.count("dependencies = [\n") == 1
+            part = part.replace("dependencies = [\n", "dependencies = [\n" + line)
+    lock.write_text(source[:start] + part + source[end:], encoding="utf-8")
+
+
+def stanza_before_image(source, stanza):
+    marker = '[[package]]\nname = "image"\n'
+    if source.count(marker) != 1:
+        raise RuntimeError("Unexpected Servo lockfile")
+    return source.replace(marker, stanza + "\n" + marker, 1)
+
+
+def integrate_render(checkout, replace):
+    paint = checkout / "components/paint"
+    wire_crates(checkout, paint, "servo-paint", ["ignite-render", "ignite-core"], replace)
+    main = paint / "paint.rs"
+    painter = paint / "painter.rs"
+    replace(main, "use std::collections::HashMap;\n",
+            "use std::collections::HashMap;\nuse ignite_render::FrameBatch;\n")
+    # Keep the exact Servo method bodies as a same-binary control. Do not
+    # duplicate the ack logic or change dispatch order within an event batch.
+    messages = "    pub fn handle_messages(&self, mut messages: Vec<PaintMessage>) {"
+    if "fn reference_handle_messages(" not in main.read_text():
+        source = main.read_text()
+        start = source.index(messages)
+        end = source.index("\n    }", start) + len("\n    }")
+        body = source[start:end]
+        reference = body.replace("pub fn handle_messages", "fn reference_handle_messages")
+        optimized = body.replace("HashMap::new()", "FrameBatch::default()")
+        old = """                    *saw_webrender_frame_ready_for_painter
+                        .entry(*painter_id)
+                        .or_insert(*need_repaint) |= *need_repaint;"""
+        if optimized.count(old) != 1 or optimized.count("FrameBatch::default()") != 1:
+            raise RuntimeError("Unexpected Servo frame aggregation")
+        optimized = optimized.replace(old, """                    saw_webrender_frame_ready_for_painter.record(*painter_id, *need_repaint);""")
+        optimized = optimized.replace(messages, messages + """
+        if ignite_render::reference() {
+            return self.reference_handle_messages(messages);
+        }""")
+        replace(main, body, optimized + "\n\n" + reference)
+    dirty = """        self.painters
+            .iter()
+            .flat_map(|painter| painter.borrow().webviews_needing_repaint())
+            .collect()"""
+    replace(main, dirty, """        if ignite_render::reference() {
+            return self.painters.iter()
+                .flat_map(|painter| painter.borrow().webviews_needing_repaint()).collect();
+        }
+        let mut dirty = Vec::new();
+        for painter in &self.painters {
+            painter.borrow().append_webviews_needing_repaint(&mut dirty);
+        }
+        dirty""")
+    marker = "    pub(crate) fn webviews_needing_repaint(&self) -> Vec<WebViewId> {"
+    replace(painter, marker, """    pub(crate) fn append_webviews_needing_repaint(&self, dirty: &mut Vec<WebViewId>) {
+        if self.needs_repaint() {
+            dirty.extend(self.webview_renderers.values().map(|renderer| renderer.id));
+        }
+    }
+
+""" + marker)
+    # Cursor refresh needs only the frontmost pipeline. Leave complete hit
+    # testing intact for input, scrolling, script and reference runs.
+    replace(painter, """        let Some(hit_test_result) = Self::hit_test_at_point_with_api_and_document(
+            &self.webrender_api,
+            self.webrender_document,
+            last_mouse_move_position,
+        )
+        .first()
+        .cloned() else {""", """        let pipeline = if ignite_render::reference() {
+            Self::hit_test_at_point_with_api_and_document(
+                &self.webrender_api, self.webrender_document, last_mouse_move_position,
+            ).first().map(|hit| hit.pipeline_id)
+        } else {
+            let point = WorldPoint::from_untyped(last_mouse_move_position.to_untyped());
+            let hits = self.webrender_api.hit_test(self.webrender_document, point);
+            hits.items.first().map(|front| front.pipeline.into())
+        };
+        let Some(pipeline_id) = pipeline else {""")
+    replace(painter, "EmbedderToConstellationMessage::RefreshCursor(hit_test_result.pipeline_id)",
+            "EmbedderToConstellationMessage::RefreshCursor(pipeline_id)")
+    replace(painter, "        let workers = Some(Arc::new(",
+            """        let worker_threads = if std::env::var_os("SCORCH_EXPERIMENTAL_CORE").is_some_and(|v| v == "1") {
+            let cpus = std::thread::available_parallelism().map_or(worker_threads, |n| n.get());
+            ignite_core::render_workers(worker_threads, cpus)
+        } else {
+            worker_threads
+        };
+        let workers = Some(Arc::new(""")
+
+
+def integrate_resources(checkout, replace):
+    net = checkout / "components/net"
+    wire_crates(checkout, net, "servo-net",
+                ["ignite-graph", "ignite-cache", "ignite-memory", "scorch-shields"], replace)
+    replace(net / "lib.rs", "pub mod resource_thread;", "pub mod resource_thread;\npub mod ignite_runtime;")
+    shutil.copyfile(ROOT / "engine/ignite_runtime.rs", net / "ignite_runtime.rs")
+    loader = net / "http_loader.rs"
+    marker = "    // Step 2. Let response and internalResponse be null."
+    replace(loader, marker, """    if crate::ignite_runtime::blocked(request) {
+        return Response::network_error(NetworkError::ResourceLoadError(
+            "Blocked by Ignite Guard".to_owned(),
+        ));
+    }
+
+""" + marker)
+    cache = net / "http_cache.rs"
+    replace(cache, "pub struct CacheKey {\n    url: ServoUrl,",
+            "pub struct CacheKey {\n    url: ServoUrl,\n    partition: net_traits::request::NetworkPartitionKey,")
+    replace(cache, """        CacheKey {
+            url: request.current_url(),
+        }""", """        CacheKey {
+            url: request.current_url(),
+            partition: ignite_cache::Mode::current().partition(
+                request.client.as_ref().and_then(|c| c.network_partition_key.as_ref())
+            ),
+        }""")
+    replace(cache, "CacheKey { url }", "CacheKey { url, partition: None }")
+    replace(cache, "let location_key = CacheKey::from_url(location_url);",
+            "let location_key = CacheKey { url: location_url, partition: skip_key.partition.clone() };")
+    replace(cache, "    entries: QuickCache,", """    entries: QuickCache,
+    pub(crate) budget: Option<ignite_memory::Budget>,""")
+    replace(cache, "        let (disk_cache, lifecycle) = DiskCache::new(assignment);",
+            """        let budget = crate::ignite_runtime::memory_budget(assignment == HttpCacheAssignment::Private);
+        let size: usize = budget.map_or(size, |limits| limits.entries.min(size));
+        // Servo's persistent cache uses URL-only SQLite keys. Never fall through
+        // to that store while partitioning or enforcing memory retention limits.
+        let (disk_cache, lifecycle) = if ignite_cache::Mode::current().use_url_only_disk() && budget.is_none() {
+            DiskCache::new(assignment)
+        } else {
+            (None, MemoryCacheLifecycle::empty())
+        };""")
+    replace(cache, "            entries: memory_cache,", "            entries: memory_cache,\n            budget,")
+    replace(loader, "cache_guard.insert(http_request, forward_response);",
+            "cache_guard.insert_with_budget(http_request, forward_response, context.state.http_cache.budget);")
+    replace(cache, "guard.insert(request, response);", "guard.insert_with_budget(request, response, self.budget);")
+    marker = "    pub fn insert(self, request: &Request, response: &Response) {"
+    replace(cache, marker, marker + """
+        self.insert_with_budget(request, response, None);
+    }
+
+    pub(crate) fn insert_with_budget(self, request: &Request, response: &Response,
+                                    budget: Option<ignite_memory::Budget>) {
+        let site = request.client.as_ref().and_then(|c| c.network_partition_key.as_ref());
+        if !ignite_cache::Mode::current().allow_store(site.is_some()) {
+            return;
+        }
+        let retain = budget.is_none_or(|limits| {
+            let length = response.headers.get(header::CONTENT_LENGTH)
+                .and_then(|h| h.to_str().ok()).and_then(|s| s.parse::<u64>().ok());
+            limits.admits(length, response.headers.contains_key(header::CONTENT_ENCODING))
+        });""")
+    # Do matching-resource replacement *before* declining the new response so
+    # an older matching 200 does not survive a fresh oversized 200.
+    replace(cache, "                cached_resources.push(entry_resource);", """                if !retain {
+                    return;
+                }
+                if let Some(limits) = budget {
+                    while cached_resources.len() >= limits.variants {
+                        let Some(index) = limits.victim(cached_resources.iter().map(|r| r.is_done())) else {
+                            return;
+                        };
+                        cached_resources.remove(index);
+                    }
+                }
+                cached_resources.push(entry_resource);""")
+    replace(cache, "                if placeholder_guard\n                    .insert(",
+            "                if !retain { return; }\n                if placeholder_guard\n                    .insert(")
+
+
+def integrate_tabs(checkout, replace):
+    shell = checkout / "ports/servoshell"
+    # The last TextureHandle owns the GPU resource. Notify the GUI when a tab
+    # disappears so the map does not retain one texture for every closed tab.
+    window = shell / "window.rs"
+    replace(window, "        self.platform_window\n            .dismiss_embedder_controls_for_webview(webview_id);",
+            """        self.pending_favicon_loads.borrow_mut().push(webview_id);
+        self.platform_window
+            .dismiss_embedder_controls_for_webview(webview_id);""")
+    replace(window, """        self.webviews()
+            .iter()
+            .position(|webview| webview.0 == active_id)""", """        self.webview_collection.borrow().creation_order
+            .iter()
+            .position(|id| *id == active_id)""")
+    gui = shell / "desktop/gui.rs"
+    replace(gui, """    for id in window.take_pending_favicon_loads() {
+        let Some(webview) = window.webview_by_id(id) else {
+            continue;""", """    let mut pending = window.take_pending_favicon_loads();
+    if pending.len() > 1 {
+        pending.sort_unstable();
+        pending.dedup();
+    }
+    for id in pending {
+        let Some(webview) = window.webview_by_id(id) else {
+            texture_cache.remove(&id);
+            continue;""")
+
+
+def integrate(checkout, replace):
+    integrate_render(checkout, replace)
+    integrate_resources(checkout, replace)
+    integrate_tabs(checkout, replace)

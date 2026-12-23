@@ -137,3 +137,142 @@ async fn ignite_flow_priority_and_independent_state() {
     assert_eq!(public.counts(), (0, 0));
     assert_eq!(private.counts(), (0, 0));
 }
+
+// One real Hyper HTTP/2 connection over a bounded in-memory transport. Keep a
+// response open after headers, complete another stream, then cancel the first.
+// This exercises the gate and H2 multiplexing without contacting an external site.
+#[tokio::test]
+async fn ignite_flow_slow_h2_stream_does_not_starve_a_second_partition() {
+    use std::convert::Infallible;
+    use http_body_util::{BodyExt, Empty, StreamBody};
+    use hyper::body::{Bytes, Frame, Incoming};
+    use hyper::service::service_fn;
+    use hyper_util::rt::tokio::{TokioExecutor, TokioIo};
+
+    timeout(Duration::from_secs(10), async {
+        let (client_io, server_io) = tokio::io::duplex(8192);
+        let server = tokio::spawn(async move {
+            let service = service_fn(|request: http::Request<Incoming>| async move {
+                let slow = request.uri().path() == "/slow";
+                let stream = futures::stream::once(async move {
+                    if slow {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"payload")))
+                });
+                Ok::<_, Infallible>(http::Response::new(StreamBody::new(stream)))
+            });
+            hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                .serve_connection(TokioIo::new(server_io), service).await
+        });
+        let (mut client, connection) = hyper::client::conn::http2::handshake(
+            TokioExecutor::new(), TokioIo::new(client_io)
+        ).await.unwrap();
+        let driver = tokio::spawn(connection);
+        let gate = gate(2, 4);
+        let first = scope("https://cdn.test");
+        let mut second = first.clone();
+        second.partition = "https://another.test".into();
+        let slow = gate.acquire(first.clone(), Priority::Normal).await.unwrap();
+        let response = client.send_request(http::Request::get("https://cdn.test/slow")
+            .body(Empty::<Bytes>::new()).unwrap()).await.unwrap();
+        assert_eq!(response.version(), http::Version::HTTP_2);
+        let mut queued = Box::pin(gate.acquire(first, Priority::High));
+        assert_pending(queued.as_mut());
+        let fast = gate.acquire(second, Priority::High).await.unwrap();
+        let other = client.send_request(http::Request::get("https://cdn.test/fast")
+            .body(Empty::<Bytes>::new()).unwrap()).await.unwrap();
+        assert_eq!(other.version(), http::Version::HTTP_2);
+        assert_eq!(other.into_body().collect().await.unwrap().to_bytes().as_ref(), b"payload");
+        fast.finish(Outcome::Success);
+        assert_eq!(gate.counts(), (1, 1));
+        assert_pending(queued.as_mut());
+        drop(response);
+        slow.finish(Outcome::Cancelled);
+        queued.await.unwrap().finish(Outcome::Success);
+        assert_eq!(gate.counts(), (0, 0));
+        driver.abort();
+        server.abort();
+    }).await.expect("H2 fixture stalled");
+}
+
+fn resource(site: &str, target: &str) -> net_traits::request::Request {
+    use net_traits::blob_url_store::UrlWithBlobClaim;
+    use net_traits::pub_domains::Site;
+    use net_traits::request::{
+        Destination, InsecureRequestsPolicy, Origin, Referrer, RequestBuilder, RequestClient,
+    };
+    use servo_url::ServoUrl;
+    let top = ServoUrl::parse(site).unwrap();
+    let target = ServoUrl::parse(target).unwrap();
+    RequestBuilder::new(None, UrlWithBlobClaim::new(target, None), Referrer::NoReferrer)
+        .client(RequestClient {
+            preloaded_resources: Default::default(),
+            policy_container: Default::default(),
+            origin: Origin::Origin(top.origin()),
+            is_nested_browsing_context: false,
+            insecure_requests_policy: InsecureRequestsPolicy::DoNotUpgrade,
+            upgrade_insecure_navigations_set: Default::default(),
+            has_trustworthy_ancestor_origin: true,
+            network_partition_key: Some(Site::from_origin(&top.origin())),
+        })
+        .origin(top.origin())
+        .destination(Destination::Script)
+        .build()
+}
+
+#[test]
+fn ignite_flow_runtime_guard_graph_and_missing_partitions() {
+    use net::ignite_flow::classify;
+    use net::ignite_runtime::blocked;
+    use net_traits::request::{Initiator, ParserMetadata, RequestMode};
+    let mut request = resource("https://shop.test", "https://a.ads.test/script");
+    assert!(blocked(&request));
+    let same = resource("https://ads.test", "https://a.ads.test/script");
+    assert!(!blocked(&same));
+    let exception = resource("https://news.test", "https://ads.test/script");
+    assert!(!blocked(&exception));
+    assert_eq!(classify(&request).unwrap().1, Priority::High);
+    request.parser_metadata = ParserMetadata::ParserInserted;
+    assert_eq!(classify(&request).unwrap().1, Priority::Critical);
+    request.initiator = Initiator::Prefetch;
+    assert_eq!(classify(&request).unwrap().1, Priority::Background);
+    request.mode = RequestMode::Navigate;
+    assert!(!blocked(&request));
+    assert!(classify(&request).is_none());
+    request.mode = RequestMode::NoCors;
+    request.client.as_mut().unwrap().network_partition_key = None;
+    assert!(!blocked(&request));
+    assert!(classify(&request).is_none());
+}
+
+#[tokio::test]
+async fn ignite_flow_runtime_partitioned_http_cache() {
+    use http::header::{CACHE_CONTROL, CONTENT_LENGTH, HeaderValue};
+    use net::http_cache::{CacheKey, HttpCache, HttpCacheAssignment};
+    use net_traits::response::{Response, ResponseBody};
+    use net_traits::{ResourceFetchTiming, ResourceTimingType};
+    let url = "https://cdn.test/icon";
+    let a = resource("https://a.test", url);
+    let b = resource("https://b.test", url);
+    assert_ne!(CacheKey::new(&a), CacheKey::new(&b));
+    let cache = HttpCache::new(HttpCacheAssignment::Private);
+    let mut response = Response::new(a.current_url(), ResourceFetchTiming::new(ResourceTimingType::Navigation));
+    response.headers.insert(CACHE_CONTROL, HeaderValue::from_static("public, max-age=3600"));
+    response.headers.insert(CONTENT_LENGTH, HeaderValue::from_static("3"));
+    *response.body.lock() = ResponseBody::Done(b"img".to_vec());
+    cache.store(&a, &response).await;
+    assert!(cache.construct_response(&a, &mut None).await.is_some());
+    assert!(cache.construct_response(&b, &mut None).await.is_none());
+    let mut unknown = resource("https://a.test", url);
+    unknown.client = None;
+    cache.store(&unknown, &response).await;
+    assert!(cache.construct_response(&unknown, &mut None).await.is_none());
+    response.headers.insert(CONTENT_LENGTH, HeaderValue::from_static("8388609"));
+    cache.store(&b, &response).await;
+    assert!(cache.construct_response(&b, &mut None).await.is_none());
+    response.headers.insert(CONTENT_LENGTH, HeaderValue::from_static("3"));
+    response.headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    cache.store(&b, &response).await;
+    assert!(cache.construct_response(&b, &mut None).await.is_none());
+}

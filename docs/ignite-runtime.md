@@ -1,0 +1,85 @@
+# Ignite runtime experiments
+
+The overlay is pinned to the Servo revision in `engine/servo-revision.txt`.
+Set environment variables before starting a fresh process. The runtime reads
+policy flags once. Use a disposable profile when comparing experimental modes.
+
+## Paint and tabs
+
+- Render handles a single painter inline and uses a hash map for additional painters.
+  The original per-message pending count, union of damage flags, no-damage screenshot
+  callbacks and shutdown checks are preserved. Repaint IDs append to one vector.
+  Cursor refresh reads only the frontmost hit. Input dispatch still sees the entire list.
+- Closing a tab queues removal of its favicon texture at the next GUI update.
+  Repeated favicon changes are combined. Active tab lookup avoids cloning every WebView.
+  No tab is discarded or suspended.
+- `SCORCH_EXPERIMENTAL_CORE=1` caps WebRender's CPU pool at the lower of Servo's
+  limit and available parallelism minus one, with a minimum of one. This does not
+  reserve a particular CPU, change GPU shaders or override the OS scheduler.
+
+## HTTP policies (off by default)
+
+- `SCORCH_EXPERIMENTAL_FLOW=1` enables [Flow](ignite-flow.md).
+  With Flow on, `SCORCH_EXPERIMENTAL_GRAPH=1` propagates priority through a
+  small dependency graph from paint to layout, styles and parser work.
+  Parser-inserted scripts are treated as potentially blocking, preloads get at
+  least high priority and prefetches remain background. Servo does not supply
+  a complete per-page dependency tree here. Parser insertion is a heuristic.
+- `SCORCH_EXPERIMENTAL_GUARD=1` filters third-party HTTP(S) GET scripts, styles,
+  fonts and images before HTTP cache lookup, including redirect targets. The
+  starter list contains four ad/analytics domains. Add comma-separated ASCII
+  domains via `SCORCH_GUARD_BLOCK`. Exempt top-level registrable domains via
+  `SCORCH_GUARD_ALLOW_SITES`. Matching respects DNS label boundaries. Internal,
+  same-site, navigation and unknown-site requests pass through. This is a
+  limited domain filter, without cosmetic rules or full filter-list syntax.
+- `SCORCH_EXPERIMENTAL_CACHE=1` adds Servo's network partition to in-memory
+  HTTP keys, including related URL invalidation. Missing partitions cannot
+  populate the cache. Public and private states stay separate. Servo controls
+  Vary, authorization, freshness, revalidation and response cacheability.
+- `SCORCH_EXPERIMENTAL_MEMORY=1` reduces the memory cache entry target to at
+  most 1024 public and 256 private keys. Limit each key to eight variants and
+  avoid retaining responses with unknown lengths, encoded bodies or declared
+  lengths over 8 MiB public / 2 MiB private. A replacement only evicts completed
+  variants. Pinned responses and live requests can exceed the targets. These
+  are retention limits, not an RSS guarantee.
+- Either Memory or Cache disables the URL-only HTTP disk store for that process.
+  Existing disk entries are untouched. These flags do not partition every other
+  storage mechanism in Servo. The performance cost of reduced reuse needs testing.
+
+## Validation
+
+`cargo run --release -p ignite-render --example frame_batch` compares notification
+batching with Servo's original map for one, two and eight painters. Times cover
+50,000 batches per sample. They do not measure browser FPS.
+
+The full Linux job uses `benchmarks/render.py` with Pillow from Servo's Python
+environment. Five alternating pairs run the original and optimized paint paths
+in fresh profiles. Each animates 192 elements over 90 measured animation frame
+intervals after warmup, checks final geometry and compares decoded screenshot
+pixels. Logs must identify the selected path via `SCORCH_BENCH_RENDER`.
+A timing ratio below one means shorter intervals. No timing threshold is used.
+Software rendering and animation callbacks do not measure actual display
+presentation or physical GPU performance.
+
+The net test job enables the HTTP experiments with test domains, exercises
+multiplexed Hyper HTTP/2 streams, and tests missing partitions, site exceptions,
+priority, cache hits, cross-site misses, oversize responses and no-store.
+
+For an optional live-site check, use a development machine with the built
+prototype in an isolated test environment. This contacts servo.org and
+www.w3.org with fresh profiles and compares four pairs per site. It records
+title, origin, page measurements and Flow admission counts. It excludes
+browser logs from the report. Page or network changes may invalidate pairs.
+
+```sh
+python3 benchmarks/flow_sites.py --binary upstream-servo/target/production/servoshell \
+    --cwd upstream-servo --output live-flow
+```
+
+## macOS build
+
+The pinned Brewfile requests only cmake and pkg-config. Reuse working installed
+copies or install missing tools without routine upgrades. Use the pinned Rust
+toolchain and Mach's GStreamer installer. A changed Brewfile selects upstream
+bootstrap. Production builds, packaging, text verification and uploads still run.
+Compare bootstrap duration and complete job time on matching Intel runners.

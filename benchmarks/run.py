@@ -129,12 +129,7 @@ def sample(base, session, url):
 def pair(binary, cwd, url, log, index, mode=None, proof=False):
     port = free_port()
     base = f"http://127.0.0.1:{port}"
-    env = os.environ.copy()
-    env.pop("SCORCH_BENCH_TEXT_BACKEND", None)
-    env.pop("SCORCH_EXPERIMENTAL_FLOW", None)
-    env.pop("SCORCH_BENCH_FLOW", None)
-    env.pop("SCORCH_BENCH_FLOW_PROFILE", None)
-    env.pop("SCORCH_BENCH_TEXT_PROOF", None)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SCORCH_")}
     if mode in ("scalar", "native"):
         env["SCORCH_BENCH_TEXT_BACKEND"] = mode
         if proof:
@@ -308,6 +303,14 @@ def flow_comparison(samples):
     return output
 
 
+def require_resolved_flow(pairs):
+    for state in ("fresh-process", "repeat-navigation"):
+        for name in ("legacy-flow/vs/stock-flow", "ignite-flow/vs/stock-flow", "ignite-flow/vs/legacy-flow"):
+            for metric in ("webdriverNavigationMs", "flowImageMs"):
+                if pairs[state][name][metric]["n"] < MIN_PAIRED_TRIALS:
+                    raise RuntimeError(f"Unresolved Flow comparison: {state}/{name}/{metric}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -322,8 +325,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.runs <= 100:
         parser.error("--runs must be between 1 and 100")
-    if args.compare_text_backends and args.runs < MIN_PAIRED_TRIALS:
-        parser.error(f"text comparison requires at least {MIN_PAIRED_TRIALS} pairs")
+    if (args.compare_text_backends or args.compare_flow) and args.runs < MIN_PAIRED_TRIALS:
+        parser.error(f"comparison requires at least {MIN_PAIRED_TRIALS} pairs")
     args.output.mkdir(parents=True, exist_ok=True)
     modes = (("scalar", "native") if args.compare_text_backends else
              FLOW_MODES if args.compare_flow else (None,))
@@ -390,6 +393,7 @@ def main():
     if args.compare_flow:
         print(json.dumps(report["pairedFlowLatencyRatios"], indent=2))
         print(json.dumps(report["flowProcesses"], indent=2))
+        require_resolved_flow(report["pairedFlowLatencyRatios"])
 
 
 if __name__ == "__main__":

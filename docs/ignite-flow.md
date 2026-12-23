@@ -15,7 +15,7 @@ The limits are admitted requests, NOT connection counts or HTTP/2/3 stream limit
 
 ## Engine contract
 
-A future Servo adapter must supply canonical network isolation and origin keys (including scheme/host/port), and engine-derived resource priorities. It must retain full request ownership, enforce existing origin, redirect, HTTP cache, credentials, TLS and protocol rules, report congestion only when supported by transport/server signals, respect Retry-After, and release permits exactly once when transport work actually ends. A queue-full result is backpressure, not a reason to drop a request. Do not apply a second independent connection pool. Evaluate HTTP/2 and HTTP/3 multiplexing separately. In particular the current model does not enforce an aggregate per-origin budget across separate partitions; the existing transport cap must remain authoritative. No speculative unsafe requests.
+Servo adapters must supply canonical network isolation and origin keys (including scheme/host/port), and engine-derived resource priorities. It must retain full request ownership, enforce existing origin, redirect, HTTP cache, credentials, TLS and protocol rules, report congestion only when supported by transport/server signals, respect Retry-After, and release permits exactly once when transport work actually ends. A queue-full result is backpressure, not a reason to drop a request. Do not apply a second independent connection pool. Evaluate HTTP/2 and HTTP/3 multiplexing separately. In particular the current model does not enforce an aggregate per-origin budget across separate partitions; the existing transport cap must remain authoritative. No speculative unsafe requests.
 
 ## Verify
 
@@ -40,3 +40,6 @@ The model submits 24 background and four critical requests at time zero, four co
 The Servo Flow integration workflow compiles the actual pinned net crate and runs adapter tests for queue saturation, dropped waiting futures, unclaimed grants, redirect scope changes, priority, independent public/private states and tuned-window congestion behavior. Full Linux desktop CI compares disabled, legacy and tuned admission against delayed, redirected loopback image responses and verifies that the experiment admitted real requests.
 
 This is not production-ready. Long-lived response bodies, aborts during stalled transport reads, HTTP/2 multiplexing, missing partition keys, cross-partition timing effects, real-site compatibility and throughput need broader testing. Existing transport caps remain authoritative. Do not enable Flow by default or claim an overall improvement without those results.
+
+
+The integration suite now holds a real Hyper HTTP/2 stream open while another partition completes over the same in-memory connection. It checks permit cleanup on cancellation. This does not test TLS negotiation or prove that a stalled Servo body task will be aborted. [See the validation commands](ignite-runtime.md).

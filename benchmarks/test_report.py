@@ -148,6 +148,17 @@ console.log(JSON.stringify({...window.scorchResult, imageCount: 16, imagesOk: tr
         self.assertEqual(ratios["ignite-flow/vs/legacy-flow"]["loadMs"],
                          {"n": 7, "medianLatencyRatio": 110 / 160})
 
+    def test_flow_requires_resolved_navigation_and_images(self):
+        from run import require_resolved_flow, FLOW_MODES
+        rows = [{"trial": i, "state": state, "mode": mode,
+                 "webdriverNavigationMs": 50, "flowImageMs": 10}
+                for state in ("fresh-process", "repeat-navigation")
+                for i in range(5) for mode in FLOW_MODES]
+        require_resolved_flow(flow_comparison(rows))
+        rows[0]["flowImageMs"] = 0
+        with self.assertRaises(RuntimeError):
+            require_resolved_flow(flow_comparison(rows))
+
     def test_paired_speedups(self):
         rows = []
         for trial, baseline, native in [(0, 8, 2), (1, 30, 10), (2, 12, 0), (3, 8, 2), (4, 30, 10), (5, 7, 2)]:

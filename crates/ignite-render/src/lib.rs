@@ -1,3 +1,86 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Rendering coordination.
-//! Integration is planned; this crate is a scaffold.
+//! Batch WebRender notifications without allocating for the single-painter case.
+
+use std::collections::HashMap;
+use std::hash::Hash;
+
+/// The headless comparison uses the original Servo paths in a separate process.
+pub fn reference() -> bool {
+    static REFERENCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REFERENCE.get_or_init(|| {
+        let mode = std::env::var("SCORCH_BENCH_RENDER").unwrap_or_default();
+        if matches!(mode.as_str(), "reference" | "optimized") {
+            eprintln!("Scorch Render benchmark: {mode}");
+        }
+        mode == "reference"
+    })
+}
+
+/// All frames must still be acknowledged upstream, including non-damaging frames.
+/// Each painter gets one notification with the union of the repaint flags.
+pub struct FrameBatch<K> {
+    first: Option<(K, bool)>,
+    others: HashMap<K, bool>,
+}
+
+impl<K: Eq + Hash> Default for FrameBatch<K> {
+    fn default() -> Self {
+        Self {
+            first: None,
+            others: HashMap::new(),
+        }
+    }
+}
+
+impl<K: Eq + Hash> FrameBatch<K> {
+    #[inline]
+    pub fn record(&mut self, painter: K, repaint: bool) {
+        match &mut self.first {
+            None => self.first = Some((painter, repaint)),
+            Some((key, flag)) if *key == painter => *flag |= repaint,
+            Some(_) => *self.others.entry(painter).or_default() |= repaint,
+        }
+    }
+
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &bool)> {
+        self.first.iter().map(|(k, v)| (k, v)).chain(&self.others)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_painter_keeps_screenshot_signal_without_allocating() {
+        let mut batch = FrameBatch::default();
+        assert_eq!(batch.iter().count(), 0);
+        for _ in 0..1000 {
+            batch.record(7, false);
+        }
+        assert_eq!(batch.iter().next(), Some((&7, &false)));
+        batch.record(7, true);
+        batch.record(7, false);
+        assert_eq!(batch.iter().next(), Some((&7, &true)));
+        assert_eq!(batch.others.capacity(), 0);
+    }
+
+    #[test]
+    fn matches_original_batch_for_every_prefix() {
+        for count in [1, 2, 3, 8, 64] {
+            let mut batch = FrameBatch::default();
+            let mut reference = HashMap::new();
+            for i in 0..512 {
+                let key = i * 17 % count;
+                let dirty = i % 7 == 3;
+                batch.record(key, dirty);
+                *reference.entry(key).or_insert(false) |= dirty;
+                assert_eq!(batch.iter().count(), reference.len());
+                for (k, v) in batch.iter() {
+                    assert_eq!(reference.get(k), Some(v));
+                }
+            }
+        }
+    }
+}
