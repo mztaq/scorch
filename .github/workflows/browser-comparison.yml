@@ -6,6 +6,11 @@ on:
       - 'benchmarks/browser_*.py'
       - 'benchmarks/test_browser_*.py'
       - 'benchmarks/flow_sites.py'
+      - 'benchmarks/fixture_server.rs'
+      - 'benchmarks/fixtures/atlas.html'
+      - 'benchmarks/fixtures/style.css'
+      - 'benchmarks/run.py'
+      - 'benchmarks/render.py'
       - 'engine/servo-revision.txt'
   workflow_dispatch:
 permissions:
@@ -91,3 +96,60 @@ jobs:
           path: browser.tar.gz
           retention-days: 3
           if-no-files-found: error
+
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check fixture and paired analysis
+        run: |
+          rustc --edition=2021 --test benchmarks/fixture_server.rs -o /tmp/check-fixture
+          /tmp/check-fixture
+          python3 -m unittest discover -s benchmarks -p 'test_*.py'
+
+  compare:
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: comparison-*
+          path: packages
+      - name: Install Linux runtime and prepare fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pil xvfb xauth libegl1 libgl1-mesa-dri \
+            libgstreamer-plugins-bad1.0-0 libgstreamer-gl1.0-0 gstreamer1.0-plugins-base fonts-dejavu-core
+          rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
+          for name in servo scorch; do
+            dir="packages/comparison-$name"
+            tar -xzf "$dir/browser.tar.gz" -C "$dir"
+            "$dir/servo/servoshell" --version
+          done
+      - name: Compare local pages and public sites in fresh profiles
+        env:
+          LIVE: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          args=()
+          if [[ "$LIVE" == true ]]; then args+=(--live); fi
+          xvfb-run -a /usr/bin/python3 -u benchmarks/browser_compare.py \
+            --servo packages/comparison-servo/servo/servoshell \
+            --scorch packages/comparison-scorch/servo/servoshell \
+            --fixture /tmp/scorch-fixture --output results "${args[@]}"
+      - name: Publish comparison on the run summary
+        if: always() && hashFiles('results/report.md') != ''
+        run: cat results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-measurements
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
