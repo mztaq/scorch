@@ -272,8 +272,8 @@ jobs:
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
         run: |
           rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
-          cargo +stable build --manifest-path benchmarks/Cargo.toml --release
-          cargo +stable test --manifest-path benchmarks/Cargo.toml
+          cargo +stable build --manifest-path benchmarks/Cargo.toml --locked --release
+          cargo +stable test --manifest-path benchmarks/Cargo.toml --locked
       - name: Compare integrated text backends (Linux)
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
         env:

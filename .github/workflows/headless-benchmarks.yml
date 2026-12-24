@@ -32,20 +32,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Show canonical Rust formatting and resolved benchmark dependencies
-        run: |
-          for manifest in benchmarks/Cargo.toml benchmarks/native/Cargo.toml; do
-            cargo +stable fmt --manifest-path "$manifest" -- --emit stdout
-            cargo +stable generate-lockfile --manifest-path "$manifest"
-            echo "Lockfile $manifest"
-            cat "$(dirname "$manifest")/Cargo.lock"
-            echo "End lockfile"
-          done
+      - name: Check browser tooling formatting
+        run: cargo +stable fmt --manifest-path benchmarks/Cargo.toml -- --check
       - name: Test fixture and reporting
         run: |
           rustc --edition=2021 --test benchmarks/fixture_server.rs -o /tmp/fixture-tests
           /tmp/fixture-tests
-          cargo +stable test --manifest-path benchmarks/Cargo.toml
+          cargo +stable test --manifest-path benchmarks/Cargo.toml --locked
   stock-servo:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
@@ -102,7 +95,7 @@ jobs:
         run: ./mach build --locked --profile production
       - name: Compile fixture
         run: |
-          cargo +stable build --manifest-path benchmarks/Cargo.toml --release --bin run
+          cargo +stable build --manifest-path benchmarks/Cargo.toml --locked --release --bin run
           rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
       - name: Run headless correctness and timing trials
         env:

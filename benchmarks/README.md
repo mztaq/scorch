@@ -16,8 +16,8 @@ Build the pinned upstream Servo checkout without applying the Scorch overlay. Ru
 ```sh
 rustc --edition=2021 --test benchmarks/fixture_server.rs -o /tmp/fixture-tests
 /tmp/fixture-tests
-cargo +stable test --manifest-path benchmarks/Cargo.toml
-cargo +stable build --release --manifest-path benchmarks/Cargo.toml
+cargo +stable test --locked --manifest-path benchmarks/Cargo.toml
+cargo +stable build --release --locked --manifest-path benchmarks/Cargo.toml
 rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
 xvfb-run -a benchmarks/target/release/run --binary upstream-servo/target/production/servoshell --cwd upstream-servo --fixture /tmp/scorch-fixture --revision "$(cat engine/servo-revision.txt)" --runs 7 --output benchmark-results
 ```
@@ -127,7 +127,7 @@ archive in a separate directory. From the Scorch checkout run the following.
 Append `--live` only for the public-site comparisons.
 
 ```sh
-cargo +stable build --release --manifest-path benchmarks/Cargo.toml --bin browser_compare
+cargo +stable build --release --locked --manifest-path benchmarks/Cargo.toml --bin browser_compare
 rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
 xvfb-run -a benchmarks/target/release/browser_compare \
     --servo stock/servo/servoshell --scorch patched/servo/servoshell \

@@ -167,7 +167,7 @@ title, origin, page measurements and Flow admission counts. It excludes
 browser logs from the report. Page or network changes may invalidate pairs.
 
 ```sh
-cargo +stable build --release --manifest-path benchmarks/Cargo.toml --bin flow_sites
+cargo +stable build --release --locked --manifest-path benchmarks/Cargo.toml --bin flow_sites
 benchmarks/target/release/flow_sites --binary upstream-servo/target/production/servoshell \
     --cwd upstream-servo --output live-flow
 ```

@@ -16,6 +16,7 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// Whether this backend implements byte counting on the current CPU.
     pub fn available(self) -> bool {
         match self {
             Self::Rust => true,

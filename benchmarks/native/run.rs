@@ -3,13 +3,13 @@
 #![forbid(unsafe_code)]
 
 use fastrand::Rng;
+use ignite_native::{count_with, Backend};
 use serde_json::{json, Value};
 use std::env;
 use std::fs;
 use std::hint::black_box;
 use std::path::PathBuf;
 use std::time::Instant;
-use ignite_native::{count_with, Backend};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -34,7 +34,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     Ok(opts)
 }
 
-// A histogram is independent of the reference implementation's filter/count.
+// Independent oracle for the Rust word scan and the assembly counters.
 fn expected(bytes: &[u8], needle: u8) -> usize {
     let mut bins = [0usize; 256];
     for &byte in bytes {
@@ -49,7 +49,11 @@ fn scan(kind: Backend, data: &[u8], needle: u8, offset: usize, reps: u32) -> Res
     let start = Instant::now();
     for _ in 0..reps {
         if black_box(count_with(kind, black_box(bytes), black_box(needle))) != Some(count) {
-            return Err(format!("{kind:?} mismatch at length {}, needle {needle}, offset {offset}", bytes.len()).into());
+            return Err(format!(
+                "{kind:?} mismatch at length {}, needle {needle}, offset {offset}",
+                bytes.len()
+            )
+            .into());
         }
     }
     Ok(start.elapsed().as_nanos() as f64 / f64::from(reps))
@@ -72,7 +76,9 @@ fn cases(rng: &mut Rng) -> Vec<(Vec<u8>, u8, usize)> {
         (vec![0; 257], 255, 0),
         ((0..=255).collect(), 0, 0),
     ];
-    for n in [0, 1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 257, 4097] {
+    for n in [
+        0, 1, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 257, 4097,
+    ] {
         for offset in [0, 1, 7, 15] {
             let mut data = vec![0; n + offset];
             rng.fill(&mut data);
@@ -112,8 +118,16 @@ fn timings(kinds: &[Backend], rng: &mut Rng) -> Result<Vec<Value>> {
 
 fn main() -> Result<()> {
     let opts = parse(env::args().skip(1))?;
-    let kinds: Vec<_> = [Backend::Rust, Backend::Assembly, Backend::Avx2, Backend::Avx512, Backend::Neon]
-        .into_iter().filter(|kind| kind.available()).collect();
+    let kinds: Vec<_> = [
+        Backend::Rust,
+        Backend::Assembly,
+        Backend::Avx2,
+        Backend::Avx512,
+        Backend::Neon,
+    ]
+    .into_iter()
+    .filter(|kind| kind.available())
+    .collect();
     let mut rng = Rng::with_seed(20261222);
     let inputs = cases(&mut rng);
     for (data, needle, offset) in &inputs {
@@ -131,7 +145,9 @@ fn main() -> Result<()> {
     } else {
         timings(&kinds, &mut rng)?
     };
-    let version = std::process::Command::new("rustc").arg("--version").output()?;
+    let version = std::process::Command::new("rustc")
+        .arg("--version")
+        .output()?;
     let report = json!({
         "platform": env::consts::OS, "machine": env::consts::ARCH,
         "implementations": kinds.iter().map(name).collect::<Vec<_>>(),
