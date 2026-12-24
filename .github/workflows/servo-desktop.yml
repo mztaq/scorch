@@ -18,22 +18,17 @@ on:
       - 'crates/ignite-core/**'
       - 'scripts/bootstrap_macos.sh'
       - 'scripts/package_and_test.sh'
-      - 'benchmarks/render.py'
-      - 'benchmarks/test_render.py'
-      - 'benchmarks/flow_sites.py'
+      - 'benchmarks/Cargo.toml'
+      - 'benchmarks/Cargo.lock'
+      - 'benchmarks/src/**'
       - 'crates/ignite-network/**'
       - 'crates/scorch-overlay/**'
       - 'crates/ignite-native/Cargo.toml'
       - 'crates/ignite-native/build.rs'
       - 'crates/ignite-native/src/**'
       - 'benchmarks/native/*.S'
-      - 'benchmarks/native/count.c'
-      - 'benchmarks/native/prefix.cpp'
-      - 'benchmarks/native/kernels.h'
       - 'benchmarks/fixtures/**'
       - 'benchmarks/fixture_server.rs'
-      - 'benchmarks/run.py'
-      - 'benchmarks/test_report.py'
       - 'assets/icons/**'
       - '.github/workflows/servo-desktop.yml'
   push:
@@ -54,22 +49,17 @@ on:
       - 'crates/ignite-core/**'
       - 'scripts/bootstrap_macos.sh'
       - 'scripts/package_and_test.sh'
-      - 'benchmarks/render.py'
-      - 'benchmarks/test_render.py'
-      - 'benchmarks/flow_sites.py'
+      - 'benchmarks/Cargo.toml'
+      - 'benchmarks/Cargo.lock'
+      - 'benchmarks/src/**'
       - 'crates/ignite-network/**'
       - 'crates/scorch-overlay/**'
       - 'crates/ignite-native/Cargo.toml'
       - 'crates/ignite-native/build.rs'
       - 'crates/ignite-native/src/**'
       - 'benchmarks/native/*.S'
-      - 'benchmarks/native/count.c'
-      - 'benchmarks/native/prefix.cpp'
-      - 'benchmarks/native/kernels.h'
       - 'benchmarks/fixtures/**'
       - 'benchmarks/fixture_server.rs'
-      - 'benchmarks/run.py'
-      - 'benchmarks/test_report.py'
       - 'assets/icons/**'
       - '.github/workflows/servo-desktop.yml'
   workflow_dispatch:
@@ -170,7 +160,7 @@ jobs:
         run: |
           # Isolate the cached compiler from the runner's other toolchains and settings.
           export RUSTUP_HOME="$RUNNER_TEMP/servo-rustup"
-          channel=$(uv run --frozen python -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          channel=$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ {print $2}' rust-toolchain.toml)
           [[ "$channel" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           export RUSTUP_TOOLCHAIN="$channel"
           rustup toolchain install "$channel" --profile minimal --no-self-update
@@ -249,7 +239,8 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends "${missing[@]}"
           fi
-          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          toolchain=$(awk -F'"' '/^[[:space:]]*channel[[:space:]]*=/ {print $2}' rust-toolchain.toml)
+          [[ "$toolchain" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           rustup toolchain install "$toolchain" --profile minimal
           echo "SCORCH_SERVO_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
       - name: Verify integrated Unicode text path (quick PR)
@@ -281,13 +272,14 @@ jobs:
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
         run: |
           rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
-          python -m unittest discover -s benchmarks -p 'test_*.py'
+          cargo +stable build --manifest-path benchmarks/Cargo.toml --release
+          cargo +stable test --manifest-path benchmarks/Cargo.toml
       - name: Compare integrated text backends (Linux)
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          xvfb-run -a python benchmarks/run.py \
+          xvfb-run -a benchmarks/target/release/run \
             --binary upstream-servo/target/production/servoshell \
             --cwd upstream-servo --fixture /tmp/scorch-fixture \
             --revision "$(cat engine/servo-revision.txt)" --runs 7 \
@@ -305,7 +297,7 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          xvfb-run -a python benchmarks/run.py \
+          xvfb-run -a benchmarks/target/release/run \
             --binary upstream-servo/target/production/servoshell \
             --cwd upstream-servo --fixture /tmp/scorch-fixture \
             --revision "$(cat engine/servo-revision.txt)" --runs 7 \
@@ -322,7 +314,7 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          xvfb-run -a upstream-servo/.venv/bin/python benchmarks/render.py \
+          xvfb-run -a benchmarks/target/release/render \
             --binary upstream-servo/target/production/servoshell \
             --cwd upstream-servo --output scorch-render-results
       - name: Upload Render measurements and screenshots

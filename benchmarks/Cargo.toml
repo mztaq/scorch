@@ -1,0 +1,19 @@
+[package]
+name = "scorch-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Browser tooling stays outside both the engine and native kernel workspaces.
+[workspace]
+exclude = ["native"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png", "gif"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+ureq = { version = "2", default-features = false, features = ["json"] }

@@ -4,7 +4,7 @@ This suite establishes a correctness-checked stock Servo baseline and a controll
 
 - Rust: deterministic HTTP fixture on loopback, bounded server concurrency and unit tests. No additional Cargo dependencies.
 - HTML/CSS/JavaScript: a local page with 256 DOM nodes, 16 SVG resources, layout/style checks, a deterministic integer workload and ASCII/mixed Unicode DOM text length workloads.
-- Python: standard-library WebDriver orchestration and JSON reporting.
+- A separate Rust workspace drives WebDriver, builds test images, compares screenshots and writes JSON, Markdown and offline HTML reports. Its tests also use Node.js for the page workload when available.
 - GitHub Actions: PRs run fixture and report unit tests. Relevant merges or manual runs build the pinned, unmodified Servo production configuration on Ubuntu, run seven paired trials and upload measurements and logs. Full Linux desktop runs also execute the same-binary A/B test.
 
 Each pair launches a new browser process with a temporary configuration directory, then repeats navigation in the same session. These labels describe the setup, not proof of cold/warm HTTP cache hits. Navigation command wall time includes WebDriver overhead; page-side DOM/layout/compute and optional Navigation Timing are separate. A successful sample verifies DOM count, computed style, layout, decoded images, numerical output and independently calculated UTF-16 checksums. The p95 uses nearest rank and is coarse for seven samples. Missing Navigation Timing is omitted, not fabricated. Failed trials fail CI and preserve partial results.
@@ -16,9 +16,10 @@ Build the pinned upstream Servo checkout without applying the Scorch overlay. Ru
 ```sh
 rustc --edition=2021 --test benchmarks/fixture_server.rs -o /tmp/fixture-tests
 /tmp/fixture-tests
-python -m unittest discover -s benchmarks -p 'test_*.py'
+cargo +stable test --manifest-path benchmarks/Cargo.toml
+cargo +stable build --release --manifest-path benchmarks/Cargo.toml
 rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
-xvfb-run -a python benchmarks/run.py --binary upstream-servo/target/production/servoshell --cwd upstream-servo --fixture /tmp/scorch-fixture --revision "$(cat engine/servo-revision.txt)" --runs 7 --output benchmark-results
+xvfb-run -a benchmarks/target/release/run --binary upstream-servo/target/production/servoshell --cwd upstream-servo --fixture /tmp/scorch-fixture --revision "$(cat engine/servo-revision.txt)" --runs 7 --output benchmark-results
 ```
 
 Use the Headless Servo benchmarks workflow for CI. Hosted runner noise, software rendering and HTTP/1.1 loopback fixtures limit generalization. Do not compare this report with different hardware, build profiles, rendering modes or fixture revisions. This is not a network throughput, GPU, memory, Speedometer or cross-browser benchmark yet. Add request-level cache telemetry, latency/bandwidth fixtures and external standardized workloads before claiming wider improvements.
@@ -28,7 +29,7 @@ Use the Headless Servo benchmarks workflow for CI. Hosted runner noise, software
 Apply the Scorch overlay to the pinned checkout and build the production profile. Compile the fixture as above, then run:
 
 ```sh
-LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a python benchmarks/run.py \
+LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a benchmarks/target/release/run \
   --binary upstream-servo/target/production/servoshell \
   --cwd upstream-servo --fixture /tmp/scorch-fixture \
   --revision "$(cat engine/servo-revision.txt)" --runs 7 \
@@ -47,7 +48,7 @@ Use the same executable and fixture command above with `--compare-flow --output 
 
 ## Language policy
 
-Rust remains the default for Ignite, networking and benchmark infrastructure. C/C++, SIMD intrinsics and handwritten assembly are reserved for isolated hot paths with profiling evidence, portability fallbacks and correctness tests; none are warranted in this harness. WGSL/GLSL are for GPU-specific work, not artificial language-count additions. JavaScript is used to exercise the browser runtime.
+Rust handles WebDriver and report generation. The fixture uses JavaScript inside the browser for DOM, layout and animation APIs. Building upstream Servo from source still requires its Python-based mach tools. Running these benchmarks with existing browser packages does not require Python or Pillow.
 
 ## Render and public-site checks
 
@@ -121,13 +122,14 @@ each sampled viewport. Profiles and raw browser logs stay out of the artifact.
 
 ### Reproduce
 
-On Linux with Python 3.10+, Pillow and the Servo runtime dependencies, extract each
+On Linux with stable Rust and the Servo runtime dependencies, extract each
 archive in a separate directory. From the Scorch checkout run the following.
 Append `--live` only for the public-site comparisons.
 
 ```sh
+cargo +stable build --release --manifest-path benchmarks/Cargo.toml --bin browser_compare
 rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
-xvfb-run -a python3 benchmarks/browser_compare.py \
+xvfb-run -a benchmarks/target/release/browser_compare \
     --servo stock/servo/servoshell --scorch patched/servo/servoshell \
     --fixture /tmp/scorch-fixture --output results
 ```

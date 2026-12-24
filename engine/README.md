@@ -24,11 +24,11 @@ patch and refreshes the four Ignite sources and two icons if needed. Use a fresh
 checkout when changing the patch or the pinned revision. Servo's upstream
 `mach` build system still uses Python.
 
-On Windows use PowerShell and .\\mach in place of ./mach. Install LLVM (clang, clang++ and llvm-lib) and put its bin directory on PATH, or set LLVM_PATH to the LLVM installation directory.
+On Windows use PowerShell and .\\mach in place of ./mach. Install LLVM (clang and llvm-lib) and put its bin directory on PATH, or set LLVM_PATH to the LLVM installation directory.
 
 ## CI build policy
 
-Ordinary relevant pull requests run the native Rust/C/C++/assembly checks on Linux, Windows and Intel macOS, plus the pinned Servo base Unicode integration test on Linux. The latter compiles only the relevant crate and its dependencies using the optimized release profile, rather than building and packaging the full browser.
+Ordinary relevant pull requests run the native Rust and assembly checks on Linux, Windows and Intel macOS, plus the pinned Servo base Unicode integration test on Linux. The latter compiles only the relevant crate and its dependencies using the optimized release profile, rather than building and packaging the full browser.
 
 Full production desktop builds run after relevant merges to main or on demand via **Experimental Servo desktop → Run workflow**. Select standard (Linux, Windows, Intel macOS), a single platform, Apple Silicon or all. For full checks before merging, create or apply the `full-browser-ci` PR label: it requests the standard production desktop matrix on that PR. Remove the label before the next routine edit. Apple Silicon is an explicit manual option in both the native dispatch and desktop workflows because its hosted jobs have repeatedly been cancelled without running; it remains unverified, not a passing check.
 
