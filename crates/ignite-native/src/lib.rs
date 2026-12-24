@@ -3,6 +3,8 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+pub mod pixels;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {
     Rust,
@@ -72,7 +74,11 @@ pub fn premultiply_rgba8_blocks(blocks: &mut [[u8; 32]]) -> Option<bool> {
     {
         ffi::premultiply(blocks)
     }
-    #[cfg(not(ignite_native_x86))]
+    #[cfg(ignite_native_neon)]
+    {
+        pixels::premultiply(blocks)
+    }
+    #[cfg(not(any(ignite_native_x86, ignite_native_neon)))]
     {
         let _ = blocks;
         None

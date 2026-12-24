@@ -64,12 +64,47 @@ fn dispatch_and_tail_contract() {
         oracle(tail)
     });
     assert!(!opaque);
-    let avx2 = ignite_native::avx2_available() && !ignite_render::reference();
-    assert_eq!(seen, if avx2 { 4 } else { 132 });
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    assert_eq!(seen, if native { 4 } else { 132 });
     assert_eq!(&data[128..], &[63, 63, 63, 127]);
     let mut invalid = [123; 129];
     premultiply_rgba8(&mut invalid, |all| {
         assert_eq!(all, &[123; 129]);
         false
     });
+}
+
+#[test]
+fn native_swap_and_double_are_byte_exact() {
+    use ignite_render::convert::{double_rgba, swap_red_blue};
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    for width in 1..100u32 {
+        let len = (width * 4 * 3) as usize;
+        let data: Vec<_> = (0..len + 17).map(|n| (n * 29) as u8).collect();
+        let mut changed = data.clone();
+        let mut expected = data.clone();
+        let scalar = |bytes: &mut [u8]| {
+            for pixel in bytes.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        };
+        scalar(&mut expected[9..9 + len]);
+        swap_red_blue(&mut changed[9..9 + len], scalar);
+        assert_eq!(expected, changed);
+        let src = &data[9..9 + len];
+        let scaled = double_rgba(src, width, 3);
+        if !native || width < 8 {
+            assert!(scaled.is_none());
+            continue;
+        }
+        let result = scaled.unwrap();
+        for (index, pixel) in result.as_chunks::<4>().0.iter().enumerate() {
+            let w = width as usize;
+            let source = (index / (4 * w) * w + index % (2 * w) / 2) * 4;
+            assert_eq!(pixel, &src[source..source + 4]);
+        }
+    }
+    assert!(double_rgba(&[0; 31], 8, 1).is_none());
+    assert!(double_rgba(&[], u32::MAX, u32::MAX).is_none());
+    assert!(!ignite_native::pixels::duplicate(&[[0; 32]], &mut []));
 }

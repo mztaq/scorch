@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Fast paths for the exact pixel layouts used by Servo.
+use ignite_native::pixels;
+
+pub fn swap_red_blue(bytes: &mut [u8], scalar: impl FnOnce(&mut [u8])) {
+    if bytes.len() >= 128 && bytes.len().is_multiple_of(4) && !crate::reference() {
+        let (blocks, rest) = bytes.as_chunks_mut::<32>();
+        if pixels::swap(blocks) {
+            scalar(rest);
+            return;
+        }
+    }
+    scalar(bytes);
+}
+
+/// Exact nearest-neighbor doubling. A row expansion followed by one copy
+/// avoids the generic resizer's intermediate floating-point image.
+pub fn double_rgba(src: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    if width < 8 || height == 0 || !pixels::supported() || crate::reference() {
+        return None;
+    }
+    let row = (width as usize).checked_mul(4)?;
+    let len = row.checked_mul(height as usize)?;
+    if len != src.len() || len > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut out = vec![0; len * 4];
+    for (input, pair) in src.chunks_exact(row).zip(out.chunks_exact_mut(row * 4)) {
+        let (first, second) = pair.split_at_mut(row * 2);
+        let (blocks, tail) = input.as_chunks::<32>();
+        let (dest, rest) = first.as_chunks_mut::<64>();
+        if !pixels::duplicate(blocks, dest) {
+            return None;
+        }
+        for (pixel, twice) in tail.as_chunks::<4>().0.iter().zip(rest.as_chunks_mut::<8>().0) {
+            twice[..4].copy_from_slice(pixel);
+            twice[4..].copy_from_slice(pixel);
+        }
+        second.copy_from_slice(first);
+    }
+    Some(out)
+}
