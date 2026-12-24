@@ -106,7 +106,11 @@ def integrate_flow(checkout: Path) -> None:
         (net / "resource_thread.rs", "    let private_http_state = HttpState {\n"),
         (net / "tests" / "main.rs", "    HttpState {\n"),
     ]:
-        replace_once(path, marker, marker + "        ignite_flow: Default::default(),\n")
+        gate = ("std::sync::Arc::new(crate::ignite_flow::FlowGate::public())"
+                if marker == "    let http_state = HttpState {\n" else "Default::default()")
+        replace_once(path, marker, marker + f"        ignite_flow: {gate},\n")
+    replace_once(net / "resource_thread.rs", "                http_state.http_cache.clear();",
+                 "                http_state.ignite_flow.clear_recall();\n                http_state.http_cache.clear();")
     loader = net / "http_loader.rs"
     replace_once(
         loader, "pub struct HttpState {\n",
@@ -140,7 +144,7 @@ def integrate_flow(checkout: Path) -> None:
         loader,
         "    let url = request.current_url();\n    let request_id = request.id.0;",
         """    let flow_permit = if crate::ignite_flow::enabled() {
-        if let Some((scope, priority)) = crate::ignite_flow::classify(request) {
+        if let Some((scope, priority)) = context.state.ignite_flow.classify_for_load(request) {
             tokio::select! {
                 biased;
                 _ = context.cancellation_listener.wait_cancelled() => {

@@ -50,6 +50,65 @@ def stanza_before_image(source, stanza):
 def integrate_render(checkout, replace):
     pixels = checkout / "components/pixels"
     wire_crates(checkout, pixels, "servo-pixels", ["ignite-render"], replace)
+    marker = "pub(crate) fn decode_static_image("
+    replace(pixels / "decoding.rs", marker, """#[test]
+fn scorch_rgb_decode_preserves_pixels() {
+    use image::{ExtendedColorType as Color, ImageEncoder};
+    for (layout, stride) in [
+        (Color::Rgb8, 3), (Color::L8, 1), (Color::La8, 2), (Color::Rgba8, 4),
+        (Color::L16, 2), (Color::La16, 4), (Color::Rgb16, 6), (Color::Rgba16, 8),
+    ] {
+        let raw: Vec<u8> = (0..67 * 5 * stride).map(|i| (i * 53) as u8).collect();
+        let mut encoded = Vec::new();
+        png::PngEncoder::new(&mut encoded).write_image(&raw, 67, 5, layout).unwrap();
+        let decoder = || png::PngDecoder::new(Cursor::new(encoded.as_slice())).unwrap();
+        let mut expected = DynamicImage::from_decoder(decoder()).unwrap().into_rgba8();
+        let opaque = crate::scorch_scalar_premultiply(&mut expected);
+        let raster = decode_static_image(CorsStatus::Safe, decoder()).unwrap();
+        assert_eq!(raster.is_opaque, opaque, "{layout:?}");
+        assert_eq!((raster.metadata.width, raster.metadata.height), (67, 5));
+        assert_eq!(raster.bytes.as_slice(), expected.as_raw().as_slice(), "{layout:?}");
+    }
+
+    let input: Vec<u8> = (0..67 * 4).map(|i| (i * 73) as u8).collect();
+    for swap in [false, true] {
+        for clear in [false, true] {
+            let mut expected = input.clone();
+            for pixel in expected.as_chunks_mut::<4>().0 {
+                if swap { pixel.swap(0, 2); }
+                if clear { pixel[3] = 255; }
+            }
+            let mut actual = input.clone();
+            crate::transform_inplace(&mut actual, crate::Multiply::None, swap, clear);
+            assert_eq!(actual, expected);
+        }
+    }
+    let mut expected = input.clone();
+    crate::scorch_scalar_swap_premultiply(&mut expected);
+    let mut actual = input.clone();
+    crate::rgba8_byte_swap_and_premultiply_inplace(&mut actual);
+    assert_eq!(actual, expected);
+    let mut actual = input;
+    crate::transform_inplace(&mut actual, crate::Multiply::PreMultiply, true, false);
+    assert_eq!(actual, expected);
+}
+
+""" + marker)
+    replace(pixels / "decoding.rs", "    let mut rgba = dynamic_image.into_rgba8();",
+            """    use ignite_render::convert::{Decoded, expand};
+    let expanded = match &dynamic_image {
+        DynamicImage::ImageLuma8(i) => expand(Decoded::L8(i.as_raw())),
+        DynamicImage::ImageLumaA8(i) => expand(Decoded::La8(i.as_raw())),
+        DynamicImage::ImageRgb8(i) => expand(Decoded::Rgb8(i.as_raw())),
+        DynamicImage::ImageLuma16(i) => expand(Decoded::L16(i.as_raw())),
+        DynamicImage::ImageLumaA16(i) => expand(Decoded::La16(i.as_raw())),
+        DynamicImage::ImageRgb16(i) => expand(Decoded::Rgb16(i.as_raw())),
+        DynamicImage::ImageRgba16(i) => expand(Decoded::Rgba16(i.as_raw())),
+        _ => None,
+    };
+    let mut rgba = expanded
+        .and_then(|bytes| image::RgbaImage::from_raw(dynamic_image.width(), dynamic_image.height(), bytes))
+        .unwrap_or_else(|| dynamic_image.into_rgba8());""")
     # Both static and animated image decoders pass their RGBA8 frames here.
     marker = "pub fn rgba8_premultiply_inplace(pixels: &mut [u8]) -> bool {"
     replace(pixels / "lib.rs", marker, marker + """
@@ -125,9 +184,12 @@ fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {""")
         let Some(pipeline_id) = pipeline else {""")
     replace(painter, "EmbedderToConstellationMessage::RefreshCursor(hit_test_result.pipeline_id)",
             "EmbedderToConstellationMessage::RefreshCursor(pipeline_id)")
+    replace(painter, "        let worker_threads = std::thread::available_parallelism()",
+            """        let parallelism = std::thread::available_parallelism();
+        let worker_threads = parallelism.as_ref()""")
     replace(painter, "        let workers = Some(Arc::new(",
             """        let worker_threads = if std::env::var_os("SCORCH_EXPERIMENTAL_CORE").is_some_and(|v| v == "1") {
-            let cpus = std::thread::available_parallelism().map_or(worker_threads, |n| n.get());
+            let cpus = parallelism.map_or(worker_threads, |n| n.get());
             ignite_core::render_workers(worker_threads, cpus)
         } else {
             worker_threads
@@ -138,6 +200,39 @@ fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {""")
 def integrate_frame_updates(checkout, replace):
     paint = checkout / "components/paint"
     pixels = checkout / "components/pixels/lib.rs"
+    marker = "pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {"
+    replace(pixels, marker, marker + """
+    use ignite_render::convert::{transform, Transform};
+    transform(pixels, Transform::SwapPremultiply, scorch_scalar_swap_premultiply)
+}
+
+fn scorch_scalar_swap_premultiply(pixels: &mut [u8]) {""")
+    # Share the same paths with generic canvas conversions. Unmultiplication
+    # and premultiply-then-clear retain Servo's exact ordering and rounding.
+    marker = """    let (chunks, remainder) = pixels.as_chunks_mut::<4>();
+    debug_assert!(remainder.is_empty());
+    for rgba in chunks {
+        match MULTIPLY {"""
+    replace(pixels, marker, """    debug_assert!(pixels.len().is_multiple_of(4));
+    if !pixels.len().is_multiple_of(4) {
+        return scorch_scalar_transform::<MULTIPLY, SWAP_RB, CLEAR_ALPHA>(pixels);
+    }
+    use ignite_render::convert::{transform, Transform};
+    match (MULTIPLY, SWAP_RB, CLEAR_ALPHA) {
+        (0, _, true) => transform(pixels, Transform::Opaque { swap: SWAP_RB },
+            scorch_scalar_transform::<0, SWAP_RB, true>),
+        (0, true, false) => rgba8_byte_swap_colors_inplace(pixels),
+        (0, false, false) => {},
+        (1, true, false) => rgba8_byte_swap_and_premultiply_inplace(pixels),
+        (1, false, false) => { rgba8_premultiply_inplace(pixels); },
+        _ => scorch_scalar_transform::<MULTIPLY, SWAP_RB, CLEAR_ALPHA>(pixels),
+    }
+}
+
+fn scorch_scalar_transform<const MULTIPLY: u8, const SWAP_RB: bool, const CLEAR_ALPHA: bool>(
+    pixels: &mut [u8],
+) {
+""" + marker)
     marker = "pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {"
     replace(pixels, marker, marker + """
     ignite_render::convert::swap_red_blue(pixels, scorch_scalar_swap)
@@ -214,7 +309,7 @@ fn scorch_scalar_swap(pixels: &mut [u8]) {""")
 def integrate_resources(checkout, replace):
     net = checkout / "components/net"
     wire_crates(checkout, net, "servo-net",
-                ["ignite-graph", "ignite-cache", "ignite-memory", "scorch-shields"], replace)
+                ["ignite-graph", "ignite-predict", "ignite-cache", "ignite-memory", "scorch-shields"], replace)
     replace(net / "lib.rs", "pub mod resource_thread;", "pub mod resource_thread;\npub mod ignite_runtime;")
     shutil.copyfile(ROOT / "engine/ignite_runtime.rs", net / "ignite_runtime.rs")
     loader = net / "http_loader.rs"
@@ -227,6 +322,10 @@ def integrate_resources(checkout, replace):
 
 """ + marker)
     cache = net / "http_cache.rs"
+    # Only unsafe successful methods need the key again for related-URL invalidation.
+    replace(loader, ".get_or_guard(request_key.clone())", ".get_or_guard(request_key)")
+    replace(loader, ".invalidate_related_urls(http_request, &forward_response, &request_key)",
+            ".invalidate_related_urls(http_request, &forward_response, &CacheKey::new(http_request))")
     replace(cache, "pub struct CacheKey {\n    url: ServoUrl,",
             "pub struct CacheKey {\n    url: ServoUrl,\n    partition: net_traits::request::NetworkPartitionKey,")
     replace(cache, """        CacheKey {

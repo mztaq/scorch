@@ -20,11 +20,26 @@ policy flags once. Use a disposable profile when comparing experimental modes.
 ## HTTP policies (off by default)
 
 - `SCORCH_EXPERIMENTAL_FLOW=1` enables [Flow](ignite-flow.md).
+  When the queue is empty, a request with capacity takes a normal permit
+  directly. If any request is waiting, the scheduler keeps its original
+  priority, aging and FIFO ordering. Both paths share congestion limits,
+  cancellation handling and response-body lifetime.
   With Flow on, `SCORCH_EXPERIMENTAL_GRAPH=1` propagates priority through a
   small dependency graph from paint to layout, styles and parser work.
   Parser-inserted scripts are treated as potentially blocking, preloads get at
   least high priority and prefetches remain background. Servo does not supply
   a complete per-page dependency tree here. Parser insertion is a heuristic.
+  Both templates are built at compile time. Explicitly preloaded fonts join
+  stylesheets at critical priority.
+- `SCORCH_EXPERIMENTAL_RECALL=1` also requires Flow and Graph. In normal browsing,
+  Recall gives one later request the priority of a previously preloaded image
+  or font, or a parser-inserted script. It keeps up to 128 keyed fingerprints
+  in memory with two minutes of eligibility. Fingerprints include the
+  partition, origin, resource kind and URL. Cache clearing resets the table.
+  Private contexts, prefetch requests, non-HTTPS URLs, queries, fragments,
+  URL credentials and explicit Authorization headers bypass it. Recall only
+  ranks eligible requests at network admission. It starts no speculative
+  connections and stores no history on disk.
 - `SCORCH_EXPERIMENTAL_GUARD=1` filters third-party HTTP(S) GET scripts, styles,
   fonts and images before HTTP cache lookup, including redirect targets. The
   starter list contains four ad/analytics domains. Add comma-separated ASCII
@@ -65,7 +80,20 @@ The comparison checks pixel bytes and opacity on every trial. It excludes
 buffer setup, image decompression, GPU uploads and display timing.
 
 The same dispatch handles red/blue swaps and exact 2× nearest-neighbor
-doubling. Other sizes and interpolation filters stay on the original path.
+doubling. Canvas conversion combines swapping with premultiplication or
+forcing opaque alpha in a single pass. Unmultiplication and combinations
+that must premultiply before discarding alpha retain Servo's scalar code.
+
+After orientation, the static decoder converts L8, LA8, RGB8, L16, LA16,
+RGB16 and RGBA16 images of at least 64 pixels to straight RGBA8 in assembly.
+Each block writes 16 pixels. A partial tail reuses the final 16 input pixels
+and overwrites only identical output. The 16-bit paths round each channel
+with the equivalent of `(x + 128) / 257`. Servo still computes opacity and
+premultiplies alpha after conversion. RGBA8 retains the original buffer.
+Small images, other formats, unsupported CPUs and reference mode keep
+Servo's conversion. The Linux test compares eight PNG layouts against the
+original conversion and checks the RGB8 assembly marker on AVX2 runners.
+
 Hidden and zero-area views skip scroll replay. Showing or resizing a view
 rebuilds the root display list. WebRender retains control of element clipping
 and transforms, including pinch zoom.

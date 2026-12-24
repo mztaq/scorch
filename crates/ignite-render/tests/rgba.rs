@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+use ignite_render::convert::{expand, transform, Decoded, Transform};
 use ignite_render::premultiply_rgba8;
 
 // Independent oracle using division instead of the kernel's high-word multiply.
@@ -22,10 +23,22 @@ fn all_channel_and_alpha_pairs() {
             input.extend([c, 255 - c, c.wrapping_mul(77), a]);
         }
     }
+    let original = input.clone();
     let mut expected = input.clone();
     assert!(!oracle(&mut expected));
     assert!(!premultiply_rgba8(&mut input, oracle));
     assert_eq!(input, expected);
+    let mut fused = original;
+    transform(&mut fused, Transform::SwapPremultiply, |tail| {
+        oracle(tail);
+        for pixel in tail.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+    });
+    for pixel in expected.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    assert_eq!(fused, expected);
 }
 
 #[test]
@@ -107,4 +120,108 @@ fn native_swap_and_double_are_byte_exact() {
     assert!(double_rgba(&[0; 31], 8, 1).is_none());
     assert!(double_rgba(&[], u32::MAX, u32::MAX).is_none());
     assert!(!ignite_native::pixels::duplicate(&[[0; 32]], &mut []));
+}
+
+#[test]
+fn rgb_expansion_matches_every_channel_and_tail() {
+    let expand_rgb = |src: &[u8]| expand(Decoded::Rgb8(src));
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let data: Vec<_> = (0..1024).map(|i| (i * 73) as u8).collect();
+    for offset in 0..32 {
+        for count in 0..=300 {
+            let rgb = &data[offset..offset + count * 3];
+            let output = expand_rgb(rgb);
+            if !native || count < 64 {
+                assert!(output.is_none());
+                continue;
+            }
+            let mut expected = Vec::new();
+            for pixel in rgb.as_chunks::<3>().0 {
+                expected.extend_from_slice(pixel);
+                expected.push(255);
+            }
+            assert_eq!(output.unwrap(), expected);
+        }
+    }
+    assert!(expand_rgb(&data[..193]).is_none());
+    assert!(expand_rgb(&data[..194]).is_none());
+}
+
+#[test]
+fn canvas_transforms_preserve_guard_bytes_and_tails() {
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let data: Vec<_> = (0..640).map(|i| (i * 73) as u8).collect();
+    for op in [
+        Transform::Opaque { swap: false },
+        Transform::Opaque { swap: true },
+        Transform::SwapPremultiply,
+    ] {
+        let scalar = |bytes: &mut [u8]| {
+            if matches!(op, Transform::SwapPremultiply) {
+                oracle(bytes);
+            }
+            for pixel in bytes.as_chunks_mut::<4>().0 {
+                if !matches!(op, Transform::Opaque { swap: false }) {
+                    pixel.swap(0, 2);
+                }
+                if matches!(op, Transform::Opaque { .. }) {
+                    pixel[3] = 255;
+                }
+            }
+        };
+        for offset in 0..32 {
+            for len in (0..=512).step_by(4) {
+                let range = offset..offset + len;
+                let mut expected = data.clone();
+                let mut actual = data.clone();
+                scalar(&mut expected[range.clone()]);
+                transform(&mut actual[range], op, |tail| {
+                    let dispatched = native && len >= 128;
+                    assert_eq!(tail.len(), if dispatched { len % 32 } else { len });
+                    scalar(tail);
+                });
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn all_sixteen_bit_values_and_decoded_layouts() {
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let words: Vec<_> = (0..=u16::MAX).map(|i| i.wrapping_mul(523)).collect();
+    let narrow = |&x: &u16| ((u32::from(x) + 128) / 257) as u8;
+    let bytes: Vec<_> = words.iter().map(narrow).collect();
+    for n in (63..=80).chain([words.len() / 4]) {
+        let check = |source, channels| {
+            let output = expand(source);
+            if !native || n < 64 {
+                assert!(output.is_none());
+                return;
+            }
+            let output = output.unwrap();
+            assert_eq!(output.len(), n * 4);
+            for (i, pixel) in output.as_chunks::<4>().0.iter().enumerate() {
+                let j = i * channels;
+                let x = bytes[j];
+                let expected = match channels {
+                    1 => [x, x, x, 255],
+                    2 => [x, x, x, bytes[j + 1]],
+                    3 => [x, bytes[j + 1], bytes[j + 2], 255],
+                    _ => [x, bytes[j + 1], bytes[j + 2], bytes[j + 3]],
+                };
+                assert_eq!(pixel, &expected);
+            }
+        };
+        check(Decoded::L8(&bytes[..n]), 1);
+        check(Decoded::La8(&bytes[..n * 2]), 2);
+        check(Decoded::L16(&words[..n]), 1);
+        check(Decoded::La16(&words[..n * 2]), 2);
+        check(Decoded::Rgb16(&words[..n * 3]), 3);
+        check(Decoded::Rgba16(&words[..n * 4]), 4);
+    }
+    assert!(expand(Decoded::La8(&bytes[..129])).is_none());
+    assert!(expand(Decoded::La16(&words[..129])).is_none());
+    assert!(expand(Decoded::Rgb16(&words[..193])).is_none());
+    assert!(expand(Decoded::Rgba16(&words[..259])).is_none());
 }

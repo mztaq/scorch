@@ -144,3 +144,27 @@ fn idle_scopes_are_reclaimed_and_ids_not_reused() {
     assert!(s.complete(second, Outcome::Success));
     assert_eq!(s.scope_limit(&a), None);
 }
+
+#[test]
+fn immediate_admission_respects_caps_queue_and_congestion() {
+    let mut s = scheduler();
+    let a = scope("site", "a");
+    let b = scope("site", "b");
+    let first = s.try_admit(a.clone()).unwrap();
+    let second = s.try_admit(a.clone()).unwrap();
+    assert_eq!(s.try_admit(a.clone()), Err(a.clone()));
+    let waiting = s.enqueue(a.clone(), Priority::High, 0).unwrap();
+    assert_eq!(s.try_admit(b.clone()), Err(b.clone()));
+    assert!(s.complete(first, Outcome::Congested));
+    assert!(s.dispatch(1).is_none());
+    assert!(s.complete(second, Outcome::Success));
+    assert_eq!(s.dispatch(2).unwrap().id, waiting);
+    assert!(s.complete(waiting, Outcome::Success));
+    assert!(!s.complete(waiting, Outcome::Cancelled));
+    for i in 0..4 {
+        s.try_admit(scope("site", &i.to_string())).unwrap();
+    }
+    assert_eq!(s.try_admit(b.clone()), Err(b));
+    assert_eq!(s.in_flight(), 4);
+    assert_eq!(s.queued(), 0);
+}

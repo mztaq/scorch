@@ -8,6 +8,7 @@ on:
       - 'engine/ignite_runtime.rs'
       - 'scripts/ignite_runtime.py'
       - 'crates/ignite-graph/**'
+      - 'crates/ignite-predict/**'
       - 'crates/ignite-memory/**'
       - 'crates/ignite-cache/**'
       - 'crates/scorch-shields/**'
@@ -25,6 +26,7 @@ on:
       - 'engine/ignite_runtime.rs'
       - 'scripts/ignite_runtime.py'
       - 'crates/ignite-graph/**'
+      - 'crates/ignite-predict/**'
       - 'crates/ignite-memory/**'
       - 'crates/ignite-cache/**'
       - 'crates/scorch-shields/**'
@@ -97,10 +99,22 @@ jobs:
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - name: Bootstrap pinned Servo
         uses: ./.github/actions/servo-linux
-      - name: Build real net crate and run Flow, H2, Guard, Graph and cache tests
+      - name: Decode an RGB PNG through Servo and verify the native path
+        working-directory: upstream-servo
+        env:
+          SCORCH_VERIFY_RGB: "1"
+        run: |
+          set -o pipefail
+          cargo test --locked -p servo-pixels --lib --release scorch_rgb_decode_preserves_pixels -- --nocapture 2>&1 | tee "$RUNNER_TEMP/rgb.log"
+          grep -F 'scorch_rgb_decode_preserves_pixels ... ok' "$RUNNER_TEMP/rgb.log"
+          if grep -qw avx2 /proc/cpuinfo; then
+            grep -F 'Scorch Render: native RGB expansion' "$RUNNER_TEMP/rgb.log"
+          fi
+      - name: Build real net crate and run Flow, Recall, H2, Guard, Graph and cache tests
         env:
           SCORCH_EXPERIMENTAL_FLOW: "1"
           SCORCH_EXPERIMENTAL_GRAPH: "1"
+          SCORCH_EXPERIMENTAL_RECALL: "1"
           SCORCH_EXPERIMENTAL_CACHE: "1"
           SCORCH_EXPERIMENTAL_MEMORY: "1"
           SCORCH_EXPERIMENTAL_GUARD: "1"
