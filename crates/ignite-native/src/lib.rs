@@ -4,6 +4,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod pixels;
+pub mod scan;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {

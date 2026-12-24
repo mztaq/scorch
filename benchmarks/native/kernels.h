@@ -2,6 +2,7 @@
 #ifndef SCORCH_KERNELS_H
 #define SCORCH_KERNELS_H
 #include <stddef.h>
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -9,6 +10,9 @@ size_t scorch_count_c(const unsigned char *data, size_t size, unsigned char need
 size_t scorch_count_cpp(const unsigned char *data, size_t size, unsigned char needle);
 void scorch_histogram(const unsigned char *data, size_t size, size_t *bins);
 size_t scorch_common_prefix(const unsigned char *a, const unsigned char *b, size_t size);
+size_t scorch_find_byte(const unsigned char *data, size_t blocks, unsigned char needle);
+int scorch_ascii(const unsigned char *data, size_t blocks);
+uint64_t scorch_changed_span(const unsigned char *a, const unsigned char *b, size_t length);
 void scorch_swap_rb(unsigned char *rgba, size_t blocks);
 void scorch_swap_premultiply(unsigned char *rgba, size_t blocks);
 void scorch_force_opaque(unsigned char *rgba, size_t blocks, size_t swap);

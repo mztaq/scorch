@@ -29,7 +29,7 @@ impl AnimatedTexture {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         let enabled = ENABLED.get_or_init(|| {
             !ignite_render::reference() &&
-                std::env::var_os("SCORCH_EXPERIMENTAL_DAMAGE").is_some_and(|v| v == "1")
+                std::env::var_os("SCORCH_EXPERIMENTAL_DAMAGE").is_none_or(|v| v == "1")
         });
         if !*enabled || desc.stride.is_some() ||
             !matches!(desc.format, ImageFormat::RGBA8 | ImageFormat::BGRA8)

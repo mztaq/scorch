@@ -47,9 +47,127 @@ def stanza_before_image(source, stanza):
     return source.replace(marker, stanza + "\n" + marker, 1)
 
 
+def integrate_documents(checkout, replace):
+    """Use delimiter and ASCII scans without changing HTML or CSS parsing rules."""
+    base = checkout / "components/shared/base/lib.rs"
+    replace(base, "pub mod text;", "pub mod text;\npub use ignite_native::scan as scorch_scan;")
+    script = checkout / "components/script"
+    parser = script / "dom/servoparser"
+    marker = "        let remaining_byte_stream = byte_stream.get(position..)?;"
+    replace(parser / "encoding.rs", marker, """        // All branches of the encoding prescan start at a '<'.
+        // Keep comment, attribute and UTF-16 handling in the original parser.
+        let rest = byte_stream.get(position..)?;
+        if rest.first() != Some(&b'<') {
+            position += servo_base::scorch_scan::find(rest, b'<')?;
+        }
+""" + marker)
+    replace(parser / "encoding.rs", """            position += remaining_byte_stream
+                .iter()
+                .position(|byte| *byte == b'>')?;""",
+            """            position += servo_base::scorch_scan::find(remaining_byte_stream, b'>')?;""")
+    # Do not fetch a speculative fallback URL that the real image selection
+    # algorithm may discard, or defeat an explicit lazy-loading request.
+    marker = '                if let Some(url) = self.get_url(tag, local_name!("src")) {\n                    debug!("Prefetch {} {}", tag.name, url);'
+    replace(parser / "prefetch.rs", marker, """                if tag.attrs.iter().any(|attr| {
+                    let name: &str = attr.name.local.as_ref();
+                    (name == "loading" && attr.value.eq_ignore_ascii_case("lazy")) ||
+                        (name == "srcset" && !attr.value.trim().is_empty()) ||
+                        (name == "src" && attr.value.trim().is_empty())
+                }) {
+                    return TokenSinkResult::Continue;
+                }
+""" + marker)
+    css = script / "css/stylesheet_loader.rs"
+    marker = '        let _span = profile_traits::trace_span!("ParseStylesheet").entered();'
+    replace(css, marker, marker + """
+        if metadata.charset.is_none() &&
+            let Some(css) = servo_base::scorch_scan::ascii_css(&self.data)
+        {
+            return Arc::new(Stylesheet::from_str(
+                css, UrlExtraData(metadata.final_url.get_arc()), Origin::Author,
+                self.media.clone(), shared_lock, Some(&loader), Some(css_error_reporter),
+                quirks_mode, style::stylesheets::AllowImportRules::Yes,
+            ));
+        }""")
+    replace(css, "        self.data.reserve(size.saturating_sub(self.data.len()));",
+            """        // A Content-Length is a hint, never an allocation requirement.
+        self.data.reserve(size.min(256 * 1024).saturating_sub(self.data.len()));""")
+
+
+def integrate_image_buffers(checkout, replace):
+    cache = checkout / "components/net/image_cache.rs"
+    # Defer global pool initialization until work is submitted. Keep the
+    # shared pool and its shutdown accounting rather than creating a new one.
+    replace(cache, """    broken_image_icon_data: Arc<ResourceBytes>,
+    /// Thread pool for image decoding
+    thread_pool: Arc<ThreadPool>,
+}
+
+impl ImageCacheFactoryImpl""", """    broken_image_icon_data: Arc<ResourceBytes>,
+}
+
+impl ImageCacheFactoryImpl""")
+    replace(cache, """            broken_image_icon_data: Arc::new(broken_image_icon_data),
+            thread_pool: ThreadPool::global(),
+        }""", """            broken_image_icon_data: Arc::new(broken_image_icon_data),
+        }""")
+    replace(cache, """            broken_image_icon_data: self.broken_image_icon_data.clone(),
+            thread_pool: self.thread_pool.clone(),
+            usvg_options: Arc::new(opt),""",
+            """            broken_image_icon_data: self.broken_image_icon_data.clone(),
+            usvg_options: Arc::new(opt),""")
+    replace(cache, """    /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
+    /// same process.
+    thread_pool: Arc<ThreadPool>,
+    /// The options for usvg. Contains a fontdb::Database and fontresolver.""",
+            """    /// Options and resolver for SVG rasterization.""")
+    original = "self.thread_pool.spawn(move || {"
+    deferred = "ThreadPool::global().spawn(move || {"
+    source = cache.read_text()
+    if source.count(original) == 3:
+        cache.write_text(source.replace(original, deferred))
+    elif source.count(deferred) != 3:
+        raise RuntimeError("Image cache pool submission sites changed")
+    replace(cache, "items.reserve(size.saturating_sub(items.len()))",
+            "items.reserve(size.min(1024 * 1024).saturating_sub(items.len()))")
+    replace(cache, "        bytes.shrink_to_fit();", """        // Avoid moving a complete image under the cache lock for small savings.
+        if bytes.capacity() - bytes.len() >= 64 * 1024 {
+            bytes.shrink_to_fit();
+        }""")
+    decoder = checkout / "components/pixels/decoding.rs"
+    replace(decoder, """    let mut frame_data = vec![];
+    let mut total_number_of_bytes = 0;""", """    let mut bytes = Vec::new();
+    let mut total_number_of_bytes = 0;""")
+    replace(decoder, "            frame_data.push(animated_frame);", """            // Keep just the current frame alongside the shared output.
+            if frame_start == 0 {
+                bytes = animated_frame.into_buffer().into_raw();
+            } else {
+                bytes.extend_from_slice(animated_frame.buffer());
+            }""")
+    replace(decoder, """    // Coalesce the frame data into one single shared memory region.
+    let mut bytes = Vec::with_capacity(total_number_of_bytes);
+    for frame in frame_data {
+        bytes.extend_from_slice(frame.buffer());
+    }""", """    debug_assert_eq!(bytes.len(), total_number_of_bytes);
+    if bytes.capacity() - bytes.len() >= 1024 * 1024 {
+        bytes.shrink_to_fit();
+    }""")
+
+
 def integrate_render(checkout, replace):
     pixels = checkout / "components/pixels"
     wire_crates(checkout, pixels, "servo-pixels", ["ignite-render"], replace)
+    # Use Servo's existing Rayon dependency only from a decoder worker.
+    replace(pixels / "Cargo.toml", "image = { workspace = true }",
+            "image = { workspace = true }\nrayon = { workspace = true }")
+    lock = checkout / "Cargo.lock"
+    source = lock.read_text()
+    start = source.index('[[package]]\nname = "servo-pixels"\n')
+    end = source.index("\n[[package]]", start + 1)
+    stanza = source[start:end]
+    if ' "rayon",\n' not in stanza:
+        assert stanza.count(' "serde",\n') == 1
+        lock.write_text(source[:start] + stanza.replace(' "serde",\n', ' "rayon",\n "serde",\n') + source[end:])
     marker = "pub(crate) fn decode_static_image("
     replace(pixels / "decoding.rs", marker, """#[test]
 fn scorch_rgb_decode_preserves_pixels() {
@@ -68,6 +186,37 @@ fn scorch_rgb_decode_preserves_pixels() {
         assert_eq!(raster.is_opaque, opaque, "{layout:?}");
         assert_eq!((raster.metadata.width, raster.metadata.height), (67, 5));
         assert_eq!(raster.bytes.as_slice(), expected.as_raw().as_slice(), "{layout:?}");
+    }
+
+    // Verify both halves run even if the left half reports transparency.
+    let mut large = vec![127u8; 4 * 1024 * 1024 + 12];
+    let mut scalar = large.clone();
+    let opaque = crate::scorch_scalar_premultiply(&mut scalar);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    let result = pool.install(|| scorch_decode_alpha(&mut large));
+    assert_eq!(result, opaque);
+    assert!(large == scalar);
+
+    struct Frames;
+    impl<'a> AnimationDecoder<'a> for Frames {
+        fn loop_count(&self) -> LoopCount { LoopCount::Infinite }
+        fn into_frames(self) -> image::Frames<'a> {
+            image::Frames::new(Box::new([255, 128, 0].into_iter().map(|a| {
+                let pixel = image::Rgba([255, 0, 255, a]);
+                Ok(image::Frame::new(image::RgbaImage::from_pixel(11, 5, pixel)))
+            })))
+        }
+    }
+    let animation = decode_animated_image(CorsStatus::Safe, Frames).unwrap();
+    assert!(!animation.is_opaque);
+    assert_eq!(animation.frames.len(), 3);
+    assert_eq!(animation.bytes.len(), 660);
+    for (i, alpha) in [255, 128, 0].into_iter().enumerate() {
+        let range = i * 220..(i + 1) * 220;
+        assert_eq!(animation.frames[i].byte_range, range);
+        for pixel in animation.bytes[range].as_chunks::<4>().0 {
+            assert_eq!(*pixel, [alpha, 0, alpha, alpha]);
+        }
     }
 
     let input: Vec<u8> = (0..67 * 4).map(|i| (i * 73) as u8).collect();
@@ -109,6 +258,28 @@ fn scorch_rgb_decode_preserves_pixels() {
     let mut rgba = expanded
         .and_then(|bytes| image::RgbaImage::from_raw(dynamic_image.width(), dynamic_image.height(), bytes))
         .unwrap_or_else(|| dynamic_image.into_rgba8());""")
+    marker = "pub(crate) fn decode_animated_image"
+    replace(pixels / "decoding.rs", marker, """fn scorch_decode_alpha(bytes: &mut [u8]) -> bool {
+    // Split once, on a whole vector boundary. No global pool startup on a
+    // synchronous decode. Both halves finish before the raster is published.
+    if bytes.len() >= 4 * 1024 * 1024 && !ignite_render::reference() &&
+        rayon::current_thread_index().is_some() && rayon::current_num_threads() > 1
+    {
+        let mid = (bytes.len() / 2) & !31;
+        let (a, b) = bytes.split_at_mut(mid);
+        let (left, right) = rayon::join(
+            || rgba8_premultiply_inplace(a), || rgba8_premultiply_inplace(b),
+        );
+        return left && right;
+    }
+    rgba8_premultiply_inplace(bytes)
+}
+
+""" + marker)
+    replace(pixels / "decoding.rs", "!has_alpha || rgba8_premultiply_inplace(&mut rgba)",
+            "!has_alpha || scorch_decode_alpha(&mut rgba)")
+    replace(pixels / "decoding.rs", "rgba8_premultiply_inplace(animated_frame.buffer_mut())",
+            "scorch_decode_alpha(animated_frame.buffer_mut())")
     # Both static and animated image decoders pass their RGBA8 frames here.
     marker = "pub fn rgba8_premultiply_inplace(pixels: &mut [u8]) -> bool {"
     replace(pixels / "lib.rs", marker, marker + """
@@ -276,6 +447,32 @@ fn scorch_scalar_swap(pixels: &mut [u8]) {""")
                     );""", """                    if let Some(dirty) = image.update(desc) {
                         txn.update_image(image_key, desc, ImageData::new_shared(image.bytes.clone()), &dirty);
                     }""")
+    # Avoid empty transactions when all animation frames were unchanged.
+    # Always preserve pending canvas work and screenshot notifications.
+    marker = """        let mut txn = Transaction::new();
+        for update in updates {
+            match update {"""
+    replace(painter, marker, """        let mut has_updates = false;
+        let mut txn = Transaction::new();
+        for update in updates {
+            match update {""")
+    replace(painter, """                    }
+                },
+            }
+        }
+
+        if self.frame_delayer.needs_new_frame() {""", """                    } else {
+                        continue;
+                    }
+                },
+            }
+            has_updates = true;
+        }
+
+        if !has_updates && !self.frame_delayer.needs_new_frame() {
+            return;
+        }
+        if self.frame_delayer.needs_new_frame() {""")
     # Hidden roots are absent from the root display list. Servo rebuilds it
     # (including all offsets) when a webview is shown or its viewport resizes.
     marker = "            for details in webview_renderer.pipelines.values() {\n                for node in details.scroll_tree.nodes.iter() {"
@@ -418,6 +615,8 @@ def integrate_tabs(checkout, replace):
 
 
 def integrate(checkout, replace):
+    integrate_documents(checkout, replace)
+    integrate_image_buffers(checkout, replace)
     integrate_render(checkout, replace)
     integrate_frame_updates(checkout, replace)
     integrate_resources(checkout, replace)

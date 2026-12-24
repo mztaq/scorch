@@ -241,8 +241,8 @@ def trial_env(mode, environ):
     env["SCORCH_BENCH_RENDER"] = "reference" if mode == "reference" else "optimized"
     if mode == "paced":
         env["SCORCH_EXPERIMENTAL_PACING"] = "1"
-    if mode == "damage":
-        env["SCORCH_EXPERIMENTAL_DAMAGE"] = "1"
+    # Explicitly isolate the partial upload path even when enabled by default.
+    env["SCORCH_EXPERIMENTAL_DAMAGE"] = "1" if mode == "damage" else "0"
     return env
 
 

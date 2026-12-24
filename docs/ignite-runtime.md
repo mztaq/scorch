@@ -4,6 +4,20 @@ The overlay is pinned to the Servo revision in `engine/servo-revision.txt`.
 Set environment variables before starting a fresh process. The runtime reads
 policy flags once. Use a disposable profile when comparing experimental modes.
 
+## Document loading
+
+The HTML encoding prescan searches for tag delimiters in 32-byte blocks with
+AVX2 or Apple Silicon NEON. Servo handles comments, attributes and encoding
+selection. Unlabelled ASCII stylesheets of at least 128 bytes go directly to
+Stylo's string parser after a high-bit check. A leading @, a non-ASCII byte
+or a charset label keeps the original decoder. Unsupported CPUs use Rust.
+
+The speculative HTML scanner defers lazy images, empty sources and images
+with a nonempty srcset to normal image selection. CSS and image length hints
+reserve at most 256 KiB and 1 MiB respectively. Buffers still grow with data.
+Image cache construction no longer starts the global worker pool. Decoding
+and SVG tasks acquire that pool on demand.
+
 ## Paint and tabs
 
 - Render handles a single painter inline and uses a hash map for additional painters.
@@ -98,17 +112,24 @@ Hidden and zero-area views skip scroll replay. Showing or resizing a view
 rebuilds the root display list. WebRender retains control of element clipping
 and transforms, including pinch zoom.
 
-Two experiments are off by default. Set either variable to 1 to test it
-separately.
+While decoding RGBA images of at least 4 MiB on a multi-worker Rayon pool,
+two disjoint, vector-aligned ranges run the native alpha pass in parallel.
+Compressed streams and animated frames retain their original decode order.
+The first animation frame supplies the output allocation. Subsequent frames
+append immediately so an additional list of full frame buffers is unnecessary.
 
-- `SCORCH_EXPERIMENTAL_DAMAGE` compares successive offsets in an immutable
+- Animated texture reuse is enabled by default. Set
+  `SCORCH_EXPERIMENTAL_DAMAGE=0` to disable it. AVX2 or NEON scans each row
+  from both ends for changed bytes. Rust handles short rows and fallback
+  targets. The renderer compares successive offsets in an immutable
   animated RGBA8/BGRA8 allocation. WebRender keeps the existing texture. It
   receives a bounding rectangle for partial changes and no upload for
-  identical frames. A single cached transition supports two-frame loops.
+  identical frames. Empty image transactions are omitted unless canvas work
+  is pending. A single cached transition supports two-frame loops.
   Changes in layout, unsupported strides, large frames (over 1,048,576 pixels)
   and external updates retain full uploads. The framebuffer is still cleared
   in full because Servo passes a buffer age of zero.
-- `SCORCH_EXPERIMENTAL_PACING` aligns software animation callbacks to the
+- `SCORCH_EXPERIMENTAL_PACING=1` optionally aligns software animation callbacks to the
   driver's frame period. The pinned Servo revision uses integer milliseconds
   (1000 / 120 rounds down to 8 ms). If the next deadline is less than a
   quarter period away, the timer waits a quarter period and realigns on the
@@ -116,8 +137,8 @@ separately.
 
 The full Linux job uses `benchmarks/render.py` with Pillow from Servo's Python
 environment. Each of five rounds uses four fresh browser profiles. The
-`reference` painter and the default `optimized` painter use the same stock
-timer. The `paced` and `damage` profiles each enable one experiment on the
+`reference` and `optimized` controls disable partial updates and use the
+same stock timer. The `paced` and `damage` profiles each enable one experiment on the
 optimized painter. Logs must confirm the timer used in every trial. Compare
 each experiment against `optimized`. Earlier reports through PR #13 enabled
 both experiments in `optimized`, so their ratios measure different configurations.
