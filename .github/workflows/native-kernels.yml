@@ -25,11 +25,13 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal
+      - name: Check the standalone Rust runner
+        run: cargo test --manifest-path benchmarks/native/Cargo.toml
       - name: Correctness and timings
-        run: python3 benchmarks/native/run.py --output native-results/timings.json
+        run: cargo run --quiet --manifest-path benchmarks/native/Cargo.toml -- --output native-results/timings.json
       - name: Address and undefined behavior sanitizers (Linux)
         if: runner.os == 'Linux'
-        run: python3 benchmarks/native/run.py --verify-only --sanitize --output native-results/sanitizers.json
+        run: cargo run --quiet --manifest-path benchmarks/native/Cargo.toml -- --verify-only --sanitize --output native-results/sanitizers.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

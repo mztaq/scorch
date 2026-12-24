@@ -1,0 +1,18 @@
+[package]
+name = "scorch-kernels"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+# Keep benchmark-only dependencies out of the browser workspace.
+[workspace]
+
+[[bin]]
+name = "scorch-kernels"
+path = "run.rs"
+
+[dependencies]
+fastrand = "2"
+serde_json = "1"
+shlex = "1"
+tempfile = "3"

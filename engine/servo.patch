@@ -1,0 +1,1155 @@
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4488,4 +4488,46 @@ dependencies = [
+ ]
+ 
++[[package]]
++name = "ignite-native"
++version = "0.1.0"
++
++[[package]]
++name = "ignite-network"
++version = "0.1.0"
++
++[[package]]
++name = "ignite-render"
++version = "0.1.0"
++dependencies = [
++ "ignite-native",
++]
++
++[[package]]
++name = "ignite-core"
++version = "0.1.0"
++dependencies = [
++ "ignite-native",
++]
++
++[[package]]
++name = "ignite-graph"
++version = "0.1.0"
++
++[[package]]
++name = "ignite-predict"
++version = "0.1.0"
++
++[[package]]
++name = "ignite-cache"
++version = "0.1.0"
++
++[[package]]
++name = "ignite-memory"
++version = "0.1.0"
++
++[[package]]
++name = "scorch-shields"
++version = "0.1.0"
++
+ [[package]]
+ name = "image"
+@@ -8352,4 +8394,5 @@ dependencies = [
+  "accesskit",
+  "crossbeam-channel",
++ "ignite-native",
+  "ipc-channel",
+  "libc",
+@@ -9212,4 +9255,9 @@ name = "servo-net"
+ version = "0.9.0"
+ dependencies = [
++ "scorch-shields",
++ "ignite-memory",
++ "ignite-cache",
++ "ignite-predict",
++ "ignite-graph",
+  "async-compression",
+  "async-recursion",
+@@ -9233,4 +9281,5 @@ dependencies = [
+  "hyper-rustls",
+  "hyper-util",
++ "ignite-network",
+  "imsz",
+  "ipc-channel",
+@@ -9340,4 +9389,6 @@ name = "servo-paint"
+ version = "0.9.0"
+ dependencies = [
++ "ignite-core",
++ "ignite-render",
+  "bitflags 2.13.2",
+  "crossbeam-channel",
+@@ -9413,4 +9464,5 @@ name = "servo-pixels"
+ version = "0.9.0"
+ dependencies = [
++ "ignite-render",
+  "criterion",
+  "euclid",
+@@ -9419,4 +9471,5 @@ dependencies = [
+  "malloc_size_of_derive",
+  "rand 0.10.4",
++ "rayon",
+  "serde",
+  "servo-base",
+diff --git a/components/net/Cargo.toml b/components/net/Cargo.toml
+--- a/components/net/Cargo.toml
++++ b/components/net/Cargo.toml
+@@ -24,5 +24,11 @@ tracing = ["dep:tracing"]
+ 
+ [dependencies]
++ignite-network = { path = "../../@SCORCH_CRATES@/ignite-network" }
+ aws-lc-rs = { workspace = true, optional = true }
++ignite-graph = { path = "../../@SCORCH_CRATES@/ignite-graph", default-features = false }
++ignite-predict = { path = "../../@SCORCH_CRATES@/ignite-predict", default-features = false }
++ignite-cache = { path = "../../@SCORCH_CRATES@/ignite-cache", default-features = false }
++ignite-memory = { path = "../../@SCORCH_CRATES@/ignite-memory", default-features = false }
++scorch-shields = { path = "../../@SCORCH_CRATES@/scorch-shields", default-features = false }
+ async-compression = { workspace = true, features = ["brotli", "gzip", "tokio", "zlib", "zstd"] }
+ async-recursion = { workspace = true }
+@@ -87,5 +93,5 @@ smallvec = { workspace = true }
+ tempfile = { workspace = true }
+ time = { workspace = true }
+-tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync"] }
++tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+ tokio-rustls = { workspace = true }
+ tokio-stream = { workspace = true }
+diff --git a/components/net/fetch/methods.rs b/components/net/fetch/methods.rs
+--- a/components/net/fetch/methods.rs
++++ b/components/net/fetch/methods.rs
+@@ -118,13 +118,24 @@ pub struct FetchContext {
+ pub struct CancellationListener {
+     cancelled: AtomicBool,
++    notice: tokio::sync::Notify,
+ }
+ 
+ impl CancellationListener {
+     pub(crate) fn cancelled(&self) -> bool {
+-        self.cancelled.load(Ordering::Relaxed)
++        self.cancelled.load(Ordering::Acquire)
+     }
+ 
+     pub(crate) fn cancel(&self) {
+-        self.cancelled.store(true, Ordering::Relaxed)
++        self.cancelled.store(true, Ordering::Release);
++        self.notice.notify_waiters();
++    }
++
++    pub(crate) async fn wait_cancelled(&self) {
++        let notified = self.notice.notified();
++        tokio::pin!(notified);
++        notified.as_mut().enable();
++        if !self.cancelled() {
++            notified.await;
++        }
+     }
+ }
+diff --git a/components/net/http_cache.rs b/components/net/http_cache.rs
+--- a/components/net/http_cache.rs
++++ b/components/net/http_cache.rs
+@@ -109,4 +109,5 @@ impl std::ops::Div<u64> for ApproxDuration {
+ pub struct CacheKey {
+     url: ServoUrl,
++    partition: net_traits::request::NetworkPartitionKey,
+ }
+ 
+@@ -122,4 +123,7 @@ impl CacheKey {
+         CacheKey {
+             url: request.current_url(),
++            partition: ignite_cache::Mode::current().partition(
++                request.client.as_ref().and_then(|c| c.network_partition_key.as_ref())
++            ),
+         }
+     }
+@@ -127,5 +131,5 @@ impl CacheKey {
+     /// Create a cache-key from a resolved URL.
+     pub fn from_url(url: ServoUrl) -> CacheKey {
+-        CacheKey { url }
++        CacheKey { url, partition: None }
+     }
+ }
+@@ -292,4 +296,5 @@ pub struct HttpCache {
+     /// cached responses.
+     entries: QuickCache,
++    pub(crate) budget: Option<ignite_memory::Budget>,
+     disk_cache: Option<std::sync::Arc<DiskCache>>,
+ }
+@@ -320,5 +325,13 @@ impl HttpCache {
+             .try_into()
+             .expect("http_cache_size needs to fit into u64");
+-        let (disk_cache, lifecycle) = DiskCache::new(assignment);
++        let budget = crate::ignite_runtime::memory_budget(assignment == HttpCacheAssignment::Private);
++        let size: usize = budget.map_or(size, |limits| limits.entries.min(size));
++        // Servo's persistent cache uses URL-only SQLite keys. Never fall through
++        // to that store while partitioning or enforcing memory retention limits.
++        let (disk_cache, lifecycle) = if ignite_cache::Mode::current().use_url_only_disk() && budget.is_none() {
++            DiskCache::new(assignment)
++        } else {
++            (None, MemoryCacheLifecycle::empty())
++        };
+         let memory_cache = Cache::with(
+             size,
+@@ -331,4 +344,5 @@ impl HttpCache {
+         Self {
+             entries: memory_cache,
++            budget,
+             disk_cache,
+         }
+@@ -1093,5 +1107,5 @@ impl HttpCache {
+     pub async fn store(&self, request: &Request, response: &Response) {
+         let guard = self.get_or_guard(CacheKey::new(request)).await;
+-        guard.insert(request, response);
++        guard.insert_with_budget(request, response, self.budget);
+     }
+ 
+@@ -1132,5 +1146,5 @@ impl HttpCache {
+             if let Some(location_url) = resolve_location_url(request, response, header_name.clone())
+             {
+-                let location_key = CacheKey::from_url(location_url);
++                let location_key = CacheKey { url: location_url, partition: skip_key.partition.clone() };
+                 if &location_key != skip_key {
+                     self.invalidate_entry(&location_key).await;
+@@ -1187,4 +1201,18 @@ impl<'a> CachedResourcesOrGuard<'a> {
+     /// Insert into the cache according to http spec
+     pub fn insert(self, request: &Request, response: &Response) {
++        self.insert_with_budget(request, response, None);
++    }
++
++    pub(crate) fn insert_with_budget(self, request: &Request, response: &Response,
++                                    budget: Option<ignite_memory::Budget>) {
++        let site = request.client.as_ref().and_then(|c| c.network_partition_key.as_ref());
++        if !ignite_cache::Mode::current().allow_store(site.is_some()) {
++            return;
++        }
++        let retain = budget.is_none_or(|limits| {
++            let length = response.headers.get(header::CONTENT_LENGTH)
++                .and_then(|h| h.to_str().ok()).and_then(|s| s.parse::<u64>().ok());
++            limits.admits(length, response.headers.contains_key(header::CONTENT_ENCODING))
++        });
+         if pref!(network_http_cache_disabled) {
+             return;
+@@ -1247,7 +1275,19 @@ impl<'a> CachedResourcesOrGuard<'a> {
+                 }
+ 
++                if !retain {
++                    return;
++                }
++                if let Some(limits) = budget {
++                    while cached_resources.len() >= limits.variants {
++                        let Some(index) = limits.victim(cached_resources.iter().map(|r| r.is_done())) else {
++                            return;
++                        };
++                        cached_resources.remove(index);
++                    }
++                }
+                 cached_resources.push(entry_resource);
+             },
+             CachedResourcesOrGuard::Guard(placeholder_guard) => {
++                if !retain { return; }
+                 if placeholder_guard
+                     .insert(std::sync::Arc::new(TokioRwLock::new(vec![entry_resource])))
+diff --git a/components/net/http_loader.rs b/components/net/http_loader.rs
+--- a/components/net/http_loader.rs
++++ b/components/net/http_loader.rs
+@@ -124,4 +124,5 @@ pub enum HttpCacheEntryState {
+ 
+ pub struct HttpState {
++    pub ignite_flow: StdArc<crate::ignite_flow::FlowGate>,
+     pub hsts_list: RwLock<HstsList>,
+     pub cookie_jar: RwLock<CookieStorage>,
+@@ -897,4 +898,10 @@ pub(crate) async fn http_fetch(
+     let request = &mut fetch_params.request;
+ 
++    if crate::ignite_runtime::blocked(request) {
++        return Response::network_error(NetworkError::ResourceLoadError(
++            "Blocked by Ignite Guard".to_owned(),
++        ));
++    }
++
+     // Step 2. Let response and internalResponse be null.
+     let mut response: Option<Response> = None;
+@@ -1649,5 +1656,5 @@ async fn http_network_or_cache_fetch(
+                 .state
+                 .http_cache
+-                .get_or_guard(request_key.clone())
++                .get_or_guard(request_key)
+                 .await;
+             // Step 10.3 If httpRequest’s method is unsafe and forwardResponse’s status is in the range 200 to 399,
+@@ -1661,5 +1668,5 @@ async fn http_network_or_cache_fetch(
+                     .state
+                     .http_cache
+-                    .invalidate_related_urls(http_request, &forward_response, &request_key)
++                    .invalidate_related_urls(http_request, &forward_response, &CacheKey::new(http_request))
+                     .await;
+             }
+@@ -1696,5 +1703,5 @@ async fn http_network_or_cache_fetch(
+                     // Step 10.5.2 Store httpRequest and forwardResponse in httpCache, as per the
+                     //             "Storing Responses in Caches" chapter of HTTP Caching.
+-                    cache_guard.insert(http_request, forward_response);
++                    cache_guard.insert_with_budget(http_request, forward_response, context.state.http_cache.budget);
+                 }
+             }
+@@ -2204,4 +2211,25 @@ async fn http_network_fetch(
+     // given request.
+ 
++    let flow_permit = if crate::ignite_flow::enabled() {
++        if let Some((scope, priority)) = context.state.ignite_flow.classify_for_load(request) {
++            tokio::select! {
++                biased;
++                _ = context.cancellation_listener.wait_cancelled() => {
++                    return Response::network_error(NetworkError::LoadCancelled);
++                },
++                permit = context.state.ignite_flow.acquire(scope, priority) => permit,
++            }
++        } else {
++            None
++        }
++    } else {
++        None
++    };
++    if flow_permit.is_some() && context.cancellation_listener.cancelled() {
++        if let Some(permit) = flow_permit {
++            permit.finish(ignite_network::Outcome::Cancelled);
++        }
++        return Response::network_error(NetworkError::LoadCancelled);
++    }
+     let url = request.current_url();
+     let request_id = request.id.0;
+@@ -2367,6 +2395,13 @@ async fn http_network_fetch(
+     let cancellation_listener = context.cancellation_listener.clone();
+     if cancellation_listener.cancelled() {
++        if let Some(permit) = flow_permit {
++            permit.finish(ignite_network::Outcome::Cancelled);
++        }
+         return Response::network_error(NetworkError::LoadCancelled);
+     }
++    let flow_cancel = cancellation_listener.clone();
++    let flow_status = response_stream.status();
++    let flow_congested = matches!(flow_status.as_u16(), 429 | 503) &&
++        response_stream.headers().contains_key(header::RETRY_AFTER);
+ 
+     #[cfg(feature = "devtools")]
+@@ -2416,6 +2451,5 @@ async fn http_network_fetch(
+     let response_body2 = response_body.clone();
+ 
+-    spawn_task(
+-        response_stream
++    let flow_body_task = response_stream
+             .into_body()
+             .try_fold(response_body, move |response_body_accumulator, chunk| {
+@@ -2487,6 +2521,21 @@ async fn http_network_fetch(
+                 timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
+                 let _ = done_sender3.send(Data::Done);
+-            }),
+-    );
++            });
++    spawn_task(async move {
++        let result = flow_body_task.await;
++        if let Some(permit) = flow_permit {
++            let outcome = if flow_cancel.cancelled() {
++                ignite_network::Outcome::Cancelled
++            } else if result.is_ok() && flow_congested {
++                ignite_network::Outcome::Congested
++            } else if result.is_ok() && (flow_status.is_success() || flow_status.is_redirection()) {
++                ignite_network::Outcome::Success
++            } else {
++                ignite_network::Outcome::OtherFailure
++            };
++            permit.finish(outcome);
++        }
++        result
++    });
+ 
+     // TODO these substeps aren't possible yet
+diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
+--- a/components/net/image_cache.rs
++++ b/components/net/image_cache.rs
+@@ -295,5 +295,8 @@ impl ImageBytes {
+             mem::take(own_bytes)
+         };
+-        bytes.shrink_to_fit();
++        // Avoid moving a complete image under the cache lock for small savings.
++        if bytes.capacity() - bytes.len() >= 64 * 1024 {
++            bytes.shrink_to_fit();
++        }
+         let bytes = Arc::new(bytes);
+         *self = ImageBytes::Complete(bytes.clone());
+@@ -310,5 +313,5 @@ impl ImageBytes {
+     fn set_capacity(&mut self, size: usize) {
+         match self {
+-            ImageBytes::InProgress(items) => items.reserve(size.saturating_sub(items.len())),
++            ImageBytes::InProgress(items) => items.reserve(size.min(1024 * 1024).saturating_sub(items.len())),
+             ImageBytes::Complete(_) => error!("Want to set capacity on already completed image."),
+         }
+@@ -811,6 +814,4 @@ pub struct ImageCacheFactoryImpl {
+     /// The data to use for the broken image icon used when images cannot load.
+     broken_image_icon_data: Arc<ResourceBytes>,
+-    /// Thread pool for image decoding
+-    thread_pool: Arc<ThreadPool>,
+ }
+ 
+@@ -821,5 +822,4 @@ impl ImageCacheFactoryImpl {
+         Self {
+             broken_image_icon_data: Arc::new(broken_image_icon_data),
+-            thread_pool: ThreadPool::global(),
+         }
+     }
+@@ -873,5 +873,4 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
+             svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
+             broken_image_icon_data: self.broken_image_icon_data.clone(),
+-            thread_pool: self.thread_pool.clone(),
+             usvg_options: Arc::new(opt),
+             usvg_font_resolver: font_resolver.clone(),
+@@ -887,8 +886,5 @@ pub struct ImageCacheImpl {
+     /// The data to use for the broken image icon used when images cannot load.
+     broken_image_icon_data: Arc<ResourceBytes>,
+-    /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
+-    /// same process.
+-    thread_pool: Arc<ThreadPool>,
+-    /// The options for usvg. Contains a fontdb::Database and fontresolver.
++    /// Options and resolver for SVG rasterization.
+     usvg_options: Arc<usvg::Options<'static>>,
+     /// A font resolve used for resolving fonts when rasterizing SVGs.
+@@ -1134,5 +1130,5 @@ impl ImageCache for ImageCacheImpl {
+ 
+         let store = self.store.clone();
+-        self.thread_pool.spawn(move || {
++        ThreadPool::global().spawn(move || {
+             let transform = tiny_skia::Transform::from_scale(
+                 tinyskia_requested_size.width() as f32 / natural_size.width() as f32,
+@@ -1331,5 +1327,5 @@ impl ImageCache for ImageCacheImpl {
+                         let local_store = self.store.clone();
+                         let usvg_options = self.usvg_options.clone();
+-                        self.thread_pool.spawn(move || {
++                        ThreadPool::global().spawn(move || {
+                             let msg = decode_bytes_sync(
+                                 key,
+@@ -1368,5 +1364,5 @@ impl ImageCache for ImageCacheImpl {
+ 
+         let store = self.store.clone();
+-        self.thread_pool.spawn(move || {
++        ThreadPool::global().spawn(move || {
+             store.lock().insert_keys_and_load_images(image_keys);
+         });
+diff --git a/components/net/lib.rs b/components/net/lib.rs
+--- a/components/net/lib.rs
++++ b/components/net/lib.rs
+@@ -19,8 +19,10 @@ pub mod http_cache;
+ pub mod http_loader;
+ pub mod image_cache;
++pub mod ignite_flow;
+ pub mod local_directory_listing;
+ pub mod protocols;
+ pub mod request_interceptor;
+ pub mod resource_thread;
++pub mod ignite_runtime;
+ pub mod subresource_integrity;
+ #[cfg(feature = "test-util")]
+diff --git a/components/net/resource_thread.rs b/components/net/resource_thread.rs
+--- a/components/net/resource_thread.rs
++++ b/components/net/resource_thread.rs
+@@ -213,4 +213,5 @@ fn create_http_states(
+     let override_manager = CertificateErrorOverrideManager::new();
+     let http_state = HttpState {
++        ignite_flow: std::sync::Arc::new(crate::ignite_flow::FlowGate::public()),
+         hsts_list: RwLock::new(hsts_list),
+         cookie_jar: RwLock::new(cookie_jar),
+@@ -230,4 +231,5 @@ fn create_http_states(
+     let override_manager = CertificateErrorOverrideManager::new();
+     let private_http_state = HttpState {
++        ignite_flow: Default::default(),
+         hsts_list: RwLock::new(HstsList::default()),
+         cookie_jar: RwLock::new(CookieStorage::new(150)),
+@@ -629,4 +631,5 @@ impl ResourceChannelManager {
+             },
+             CoreResourceMsg::ClearCache(sender) => {
++                http_state.ignite_flow.clear_recall();
+                 http_state.http_cache.clear();
+                 if let Some(sender) = sender {
+diff --git a/components/net/tests/main.rs b/components/net/tests/main.rs
+--- a/components/net/tests/main.rs
++++ b/components/net/tests/main.rs
+@@ -21,4 +21,5 @@ mod http_cache;
+ mod http_loader;
+ mod image_cache;
++mod ignite_flow;
+ mod resource_thread;
+ mod subresource_integrity;
+@@ -112,4 +113,5 @@ fn create_http_state(fc: Option<GenericEmbedderProxy<NetToEmbedderMsg>>) -> Http
+     let override_manager = net::connector::CertificateErrorOverrideManager::new();
+     HttpState {
++        ignite_flow: Default::default(),
+         hsts_list: RwLock::new(net::hsts::HstsList::default()),
+         cookie_jar: RwLock::new(net::cookie_storage::CookieStorage::new(150)),
+diff --git a/components/paint/Cargo.toml b/components/paint/Cargo.toml
+--- a/components/paint/Cargo.toml
++++ b/components/paint/Cargo.toml
+@@ -25,4 +25,6 @@ workspace = true
+ 
+ [dependencies]
++ignite-render = { path = "../../@SCORCH_CRATES@/ignite-render", default-features = false }
++ignite-core = { path = "../../@SCORCH_CRATES@/ignite-core", default-features = false }
+ bitflags = { workspace = true }
+ crossbeam-channel = { workspace = true }
+diff --git a/components/paint/lib.rs b/components/paint/lib.rs
+--- a/components/paint/lib.rs
++++ b/components/paint/lib.rs
+@@ -24,4 +24,5 @@ mod tracing;
+ mod paint;
+ mod painter;
++mod ignite_texture;
+ mod pinch_zoom;
+ mod pipeline_details;
+diff --git a/components/paint/paint.rs b/components/paint/paint.rs
+--- a/components/paint/paint.rs
++++ b/components/paint/paint.rs
+@@ -5,4 +5,5 @@
+ use std::cell::{Cell, Ref, RefCell, RefMut};
+ use std::collections::HashMap;
++use ignite_render::FrameBatch;
+ use std::env;
+ use std::fs::create_dir_all;
+@@ -385,8 +386,13 @@ impl Paint {
+ 
+     pub fn webviews_needing_repaint(&self) -> Vec<WebViewId> {
+-        self.painters
+-            .iter()
+-            .flat_map(|painter| painter.borrow().webviews_needing_repaint())
+-            .collect()
++        if ignite_render::reference() {
++            return self.painters.iter()
++                .flat_map(|painter| painter.borrow().webviews_needing_repaint()).collect();
++        }
++        let mut dirty = Vec::new();
++        for painter in &self.painters {
++            painter.borrow().append_webviews_needing_repaint(&mut dirty);
++        }
++        dirty
+     }
+ 
+@@ -765,4 +771,39 @@ impl Paint {
+     #[servo_tracing::instrument(skip_all)]
+     pub fn handle_messages(&self, mut messages: Vec<PaintMessage>) {
++        if ignite_render::reference() {
++            return self.reference_handle_messages(messages);
++        }
++        // Pull out the `NewWebRenderFrameReady` messages from the list of messages and handle them
++        // at the end of this function. This prevents overdraw when more than a single message of
++        // this type of received. In addition, if any of these frames need a repaint, that reflected
++        // when calling `handle_new_webrender_frame_ready`.
++        let mut saw_webrender_frame_ready_for_painter = FrameBatch::default();
++        messages.retain(|message| match message {
++            PaintMessage::NewWebRenderFrameReady(painter_id, _document_id, need_repaint) => {
++                if let Some(painter) = self.maybe_painter(*painter_id) {
++                    painter.decrement_pending_frames();
++                    saw_webrender_frame_ready_for_painter.record(*painter_id, *need_repaint);
++                }
++
++                false
++            },
++            _ => true,
++        });
++
++        for message in messages {
++            self.handle_browser_message(message);
++            if self.shutdown_state() == ShutdownState::FinishedShuttingDown {
++                return;
++            }
++        }
++
++        for (painter_id, repaint_needed) in saw_webrender_frame_ready_for_painter.iter() {
++            if let Some(painter) = self.maybe_painter(*painter_id) {
++                painter.handle_new_webrender_frame_ready(*repaint_needed);
++            }
++        }
++    }
++
++    fn reference_handle_messages(&self, mut messages: Vec<PaintMessage>) {
+         // Pull out the `NewWebRenderFrameReady` messages from the list of messages and handle them
+         // at the end of this function. This prevents overdraw when more than a single message of
+diff --git a/components/paint/painter.rs b/components/paint/painter.rs
+--- a/components/paint/painter.rs
++++ b/components/paint/painter.rs
+@@ -128,5 +128,5 @@ pub(crate) struct Painter {
+     /// A cache that stores data for all animating images uploaded to WebRender. This is used
+     /// for animated images, which only need to update their offset in the data.
+-    animation_image_cache: FxHashMap<ImageKey, Arc<Vec<u8>>>,
++    animation_image_cache: FxHashMap<ImageKey, crate::ignite_texture::AnimatedTexture>,
+ 
+     /// A [`WebContentAnimator`] used to manage web content-derived animations. Currently this only
+@@ -213,8 +213,15 @@ impl Painter {
+             UploadMethod::PixelBuffer(ONE_TIME_USAGE_HINT)
+         };
+-        let worker_threads = std::thread::available_parallelism()
++        let parallelism = std::thread::available_parallelism();
++        let worker_threads = parallelism.as_ref()
+             .map(|i| i.get())
+             .unwrap_or(pref!(thread_pool_fallback_workers) as usize)
+             .min(pref!(thread_pool_webrender_workers_max).max(1) as usize);
++        let worker_threads = if std::env::var_os("SCORCH_EXPERIMENTAL_CORE").is_some_and(|v| v == "1") {
++            let cpus = parallelism.map_or(worker_threads, |n| n.get());
++            ignite_core::render_workers(worker_threads, cpus)
++        } else {
++            worker_threads
++        };
+         let workers = Some(Arc::new(
+             rayon::ThreadPoolBuilder::new()
+@@ -693,5 +700,5 @@ impl Painter {
+         let clip_chain_id = builder.define_clip_chain(None, [root_clip_id]);
+         for webview_renderer in self.webview_renderers.values() {
+-            if webview_renderer.hidden() {
++            if webview_renderer.hidden() || (!ignite_render::reference() && webview_renderer.rect.is_empty()) {
+                 continue;
+             }
+@@ -762,4 +769,7 @@ impl Painter {
+     fn update_transaction_with_all_scroll_offsets(&self, transaction: &mut Transaction) {
+         for webview_renderer in self.webview_renderers.values() {
++            if !ignite_render::reference() && (webview_renderer.hidden() || webview_renderer.rect.is_empty()) {
++                continue;
++            }
+             for details in webview_renderer.pipelines.values() {
+                 for node in details.scroll_tree.nodes.iter() {
+@@ -1146,4 +1156,5 @@ impl Painter {
+         data: SerializableImageData,
+         is_animated_image: bool,
++        desc: webrender_api::ImageDescriptor,
+     ) -> ImageData {
+         match data {
+@@ -1151,5 +1162,6 @@ impl Painter {
+                 let data = shared_memory.into_arc_vec();
+                 if is_animated_image {
+-                    self.animation_image_cache.insert(key, Arc::clone(&data));
++                    self.animation_image_cache.insert(key,
++                        crate::ignite_texture::AnimatedTexture::new(Arc::clone(&data), desc));
+                 }
+                 ImageData::Raw(data)
+@@ -1160,4 +1172,5 @@ impl Painter {
+ 
+     pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
++        let mut has_updates = false;
+         let mut txn = Transaction::new();
+         for update in updates {
+@@ -1171,4 +1184,5 @@ impl Painter {
+                             data,
+                             is_animated_image,
++                            description,
+                         ),
+                         None,
+@@ -1184,21 +1198,27 @@ impl Painter {
+                         self.frame_delayer.update_image(key, epoch);
+                     }
++                    if let Some(entry) = self.animation_image_cache.get_mut(&key) {
++                        entry.invalidate();
++                    }
+                     txn.update_image(key, desc, data.into(), &DirtyRect::All)
+                 },
+                 ImageUpdate::UpdateImageForAnimation(image_key, desc) => {
+-                    let Some(image) = self.animation_image_cache.get(&image_key) else {
++                    let Some(image) = self.animation_image_cache.get_mut(&image_key) else {
+                         error!("Could not find image key in image cache.");
+                         continue;
+                     };
+-                    txn.update_image(
+-                        image_key,
+-                        desc,
+-                        ImageData::new_shared(image.clone()),
+-                        &DirtyRect::All,
+-                    );
++                    if let Some(dirty) = image.update(desc) {
++                        txn.update_image(image_key, desc, ImageData::new_shared(image.bytes.clone()), &dirty);
++                    } else {
++                        continue;
++                    }
+                 },
+             }
++            has_updates = true;
+         }
+ 
++        if !has_updates && !self.frame_delayer.needs_new_frame() {
++            return;
++        }
+         if self.frame_delayer.needs_new_frame() {
+             self.frame_delayer.set_pending_frame(false);
+@@ -1535,16 +1555,19 @@ impl Painter {
+         };
+ 
+-        let Some(hit_test_result) = Self::hit_test_at_point_with_api_and_document(
+-            &self.webrender_api,
+-            self.webrender_document,
+-            last_mouse_move_position,
+-        )
+-        .first()
+-        .cloned() else {
++        let pipeline = if ignite_render::reference() {
++            Self::hit_test_at_point_with_api_and_document(
++                &self.webrender_api, self.webrender_document, last_mouse_move_position,
++            ).first().map(|hit| hit.pipeline_id)
++        } else {
++            let point = WorldPoint::from_untyped(last_mouse_move_position.to_untyped());
++            let hits = self.webrender_api.hit_test(self.webrender_document, point);
++            hits.items.first().map(|front| front.pipeline.into())
++        };
++        let Some(pipeline_id) = pipeline else {
+             return;
+         };
+ 
+         if let Err(error) = self.embedder_to_constellation_sender.send(
+-            EmbedderToConstellationMessage::RefreshCursor(hit_test_result.pipeline_id),
++            EmbedderToConstellationMessage::RefreshCursor(pipeline_id),
+         ) {
+             warn!("Sending event to constellation failed ({:?}).", error);
+@@ -1570,4 +1593,10 @@ impl Painter {
+     }
+ 
++    pub(crate) fn append_webviews_needing_repaint(&self, dirty: &mut Vec<WebViewId>) {
++        if self.needs_repaint() {
++            dirty.extend(self.webview_renderers.values().map(|renderer| renderer.id));
++        }
++    }
++
+     pub(crate) fn webviews_needing_repaint(&self) -> Vec<WebViewId> {
+         if self.needs_repaint() {
+diff --git a/components/paint/refresh_driver.rs b/components/paint/refresh_driver.rs
+--- a/components/paint/refresh_driver.rs
++++ b/components/paint/refresh_driver.rs
+@@ -258,5 +258,18 @@ impl RefreshDriver for TimerRefreshDriver {
+     fn observe_next_frame(&self, new_start_frame_callback: Box<dyn Fn() + Send + 'static>) {
+         const FRAME_DURATION: Duration = Duration::from_millis(1000 / 120);
+-        self.queue_timer(FRAME_DURATION, new_start_frame_callback);
++        static CLOCK: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new();
++        let clock = CLOCK.get_or_init(|| {
++            let enabled = std::env::var_os("SCORCH_EXPERIMENTAL_PACING").is_some_and(|v| v == "1");
++            let paced = enabled && !ignite_render::reference();
++            if std::env::var_os("SCORCH_BENCH_RENDER").is_some() {
++                let mode = if paced { "paced" } else { "default" };
++                eprintln!("Scorch software timer: {mode}");
++            }
++            paced.then(std::time::Instant::now)
++        });
++        let delay = clock.as_ref().map_or(FRAME_DURATION, |epoch| {
++            ignite_render::pacing::next_delay(epoch.elapsed(), FRAME_DURATION)
++        });
++        self.queue_timer(delay, new_start_frame_callback);
+     }
+ }
+diff --git a/components/pixels/Cargo.toml b/components/pixels/Cargo.toml
+--- a/components/pixels/Cargo.toml
++++ b/components/pixels/Cargo.toml
+@@ -15,6 +15,8 @@ path = "lib.rs"
+ 
+ [dependencies]
++ignite-render = { path = "../../@SCORCH_CRATES@/ignite-render", default-features = false, features = ["native"] }
+ euclid = { workspace = true }
+ image = { workspace = true }
++rayon = { workspace = true }
+ log = { workspace = true }
+ malloc_size_of = { workspace = true }
+diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
+--- a/components/pixels/decoding.rs
++++ b/components/pixels/decoding.rs
+@@ -254,4 +254,77 @@ impl<'a> ServoImageDecoder<'a> for DefaultImageDecoder<'a> {
+ }
+ 
++#[test]
++fn scorch_rgb_decode_preserves_pixels() {
++    use image::{ExtendedColorType as Color, ImageEncoder};
++    for (layout, stride) in [
++        (Color::Rgb8, 3), (Color::L8, 1), (Color::La8, 2), (Color::Rgba8, 4),
++        (Color::L16, 2), (Color::La16, 4), (Color::Rgb16, 6), (Color::Rgba16, 8),
++    ] {
++        let raw: Vec<u8> = (0..67 * 5 * stride).map(|i| (i * 53) as u8).collect();
++        let mut encoded = Vec::new();
++        png::PngEncoder::new(&mut encoded).write_image(&raw, 67, 5, layout).unwrap();
++        let decoder = || png::PngDecoder::new(Cursor::new(encoded.as_slice())).unwrap();
++        let mut expected = DynamicImage::from_decoder(decoder()).unwrap().into_rgba8();
++        let opaque = crate::scorch_scalar_premultiply(&mut expected);
++        let raster = decode_static_image(CorsStatus::Safe, decoder()).unwrap();
++        assert_eq!(raster.is_opaque, opaque, "{layout:?}");
++        assert_eq!((raster.metadata.width, raster.metadata.height), (67, 5));
++        assert_eq!(raster.bytes.as_slice(), expected.as_raw().as_slice(), "{layout:?}");
++    }
++
++    // Verify both halves run even if the left half reports transparency.
++    let mut large = vec![127u8; 4 * 1024 * 1024 + 12];
++    let mut scalar = large.clone();
++    let opaque = crate::scorch_scalar_premultiply(&mut scalar);
++    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
++    let result = pool.install(|| scorch_decode_alpha(&mut large));
++    assert_eq!(result, opaque);
++    assert!(large == scalar);
++
++    struct Frames;
++    impl<'a> AnimationDecoder<'a> for Frames {
++        fn loop_count(&self) -> LoopCount { LoopCount::Infinite }
++        fn into_frames(self) -> image::Frames<'a> {
++            image::Frames::new(Box::new([255, 128, 0].into_iter().map(|a| {
++                let pixel = image::Rgba([255, 0, 255, a]);
++                Ok(image::Frame::new(image::RgbaImage::from_pixel(11, 5, pixel)))
++            })))
++        }
++    }
++    let animation = decode_animated_image(CorsStatus::Safe, Frames).unwrap();
++    assert!(!animation.is_opaque);
++    assert_eq!(animation.frames.len(), 3);
++    assert_eq!(animation.bytes.len(), 660);
++    for (i, alpha) in [255, 128, 0].into_iter().enumerate() {
++        let range = i * 220..(i + 1) * 220;
++        assert_eq!(animation.frames[i].byte_range, range);
++        for pixel in animation.bytes[range].as_chunks::<4>().0 {
++            assert_eq!(*pixel, [alpha, 0, alpha, alpha]);
++        }
++    }
++
++    let input: Vec<u8> = (0..67 * 4).map(|i| (i * 73) as u8).collect();
++    for swap in [false, true] {
++        for clear in [false, true] {
++            let mut expected = input.clone();
++            for pixel in expected.as_chunks_mut::<4>().0 {
++                if swap { pixel.swap(0, 2); }
++                if clear { pixel[3] = 255; }
++            }
++            let mut actual = input.clone();
++            crate::transform_inplace(&mut actual, crate::Multiply::None, swap, clear);
++            assert_eq!(actual, expected);
++        }
++    }
++    let mut expected = input.clone();
++    crate::scorch_scalar_swap_premultiply(&mut expected);
++    let mut actual = input.clone();
++    crate::rgba8_byte_swap_and_premultiply_inplace(&mut actual);
++    assert_eq!(actual, expected);
++    let mut actual = input;
++    crate::transform_inplace(&mut actual, crate::Multiply::PreMultiply, true, false);
++    assert_eq!(actual, expected);
++}
++
+ pub(crate) fn decode_static_image(
+     cors_status: CorsStatus,
+@@ -271,10 +344,23 @@ pub(crate) fn decode_static_image(
+     // Without an alpha channel every pixel is opaque, so premultiplying would change nothing.
+     let has_alpha = dynamic_image.color().has_alpha();
+-    let mut rgba = dynamic_image.into_rgba8();
++    use ignite_render::convert::{Decoded, expand};
++    let expanded = match &dynamic_image {
++        DynamicImage::ImageLuma8(i) => expand(Decoded::L8(i.as_raw())),
++        DynamicImage::ImageLumaA8(i) => expand(Decoded::La8(i.as_raw())),
++        DynamicImage::ImageRgb8(i) => expand(Decoded::Rgb8(i.as_raw())),
++        DynamicImage::ImageLuma16(i) => expand(Decoded::L16(i.as_raw())),
++        DynamicImage::ImageLumaA16(i) => expand(Decoded::La16(i.as_raw())),
++        DynamicImage::ImageRgb16(i) => expand(Decoded::Rgb16(i.as_raw())),
++        DynamicImage::ImageRgba16(i) => expand(Decoded::Rgba16(i.as_raw())),
++        _ => None,
++    };
++    let mut rgba = expanded
++        .and_then(|bytes| image::RgbaImage::from_raw(dynamic_image.width(), dynamic_image.height(), bytes))
++        .unwrap_or_else(|| dynamic_image.into_rgba8());
+ 
+     // Store pre-multiplied data as that prevents having to do conversions of the data at later
+     // times. This does cause an issue with some canvas APIs. See:
+     // https://github.com/servo/servo/issues/40257
+-    let is_opaque = !has_alpha || rgba8_premultiply_inplace(&mut rgba);
++    let is_opaque = !has_alpha || scorch_decode_alpha(&mut rgba);
+ 
+     let frame = ImageFrame {
+@@ -300,4 +386,20 @@ pub(crate) fn decode_static_image(
+ }
+ 
++fn scorch_decode_alpha(bytes: &mut [u8]) -> bool {
++    // Split once, on a whole vector boundary. No global pool startup on a
++    // synchronous decode. Both halves finish before the raster is published.
++    if bytes.len() >= 4 * 1024 * 1024 && !ignite_render::reference() &&
++        rayon::current_thread_index().is_some() && rayon::current_num_threads() > 1
++    {
++        let mid = (bytes.len() / 2) & !31;
++        let (a, b) = bytes.split_at_mut(mid);
++        let (left, right) = rayon::join(
++            || rgba8_premultiply_inplace(a), || rgba8_premultiply_inplace(b),
++        );
++        return left && right;
++    }
++    rgba8_premultiply_inplace(bytes)
++}
++
+ pub(crate) fn decode_animated_image<'a, T>(
+     cors_status: CorsStatus,
+@@ -313,5 +415,5 @@ where
+     // send the frame iterator into an infinite loop. See
+     // <https://github.com/image-rs/image/issues/2442>.
+-    let mut frame_data = vec![];
++    let mut bytes = Vec::new();
+     let mut total_number_of_bytes = 0;
+     let mut is_opaque = true;
+@@ -334,5 +436,5 @@ where
+             // times. This does cause an issue with some canvas APIs. See:
+             // https://github.com/servo/servo/issues/40257
+-            is_opaque = rgba8_premultiply_inplace(animated_frame.buffer_mut()) && is_opaque;
++            is_opaque = scorch_decode_alpha(animated_frame.buffer_mut()) && is_opaque;
+ 
+             let frame_start = total_number_of_bytes;
+@@ -352,5 +454,10 @@ where
+             };
+ 
+-            frame_data.push(animated_frame);
++            // Keep just the current frame alongside the shared output.
++            if frame_start == 0 {
++                bytes = animated_frame.into_buffer().into_raw();
++            } else {
++                bytes.extend_from_slice(animated_frame.buffer());
++            }
+ 
+             Some(frame)
+@@ -363,8 +470,7 @@ where
+     }
+ 
+-    // Coalesce the frame data into one single shared memory region.
+-    let mut bytes = Vec::with_capacity(total_number_of_bytes);
+-    for frame in frame_data {
+-        bytes.extend_from_slice(frame.buffer());
++    debug_assert_eq!(bytes.len(), total_number_of_bytes);
++    if bytes.capacity() - bytes.len() >= 1024 * 1024 {
++        bytes.shrink_to_fit();
+     }
+ 
+diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
+--- a/components/pixels/lib.rs
++++ b/components/pixels/lib.rs
+@@ -120,4 +120,12 @@ pub fn scale_rgba8_image(
+     quality: FilterQuality,
+ ) -> Option<Vec<u8>> {
++    if quality == FilterQuality::None &&
++        size.width.checked_mul(2) == Some(required_size.width) &&
++        size.height.checked_mul(2) == Some(required_size.height)
++    {
++        if let Some(scaled) = ignite_render::convert::double_rgba(pixels, size.width, size.height) {
++            return Some(scaled);
++        }
++    }
+     let filter = match quality {
+         FilterQuality::None => FilterType::Nearest,
+@@ -177,4 +185,8 @@ pub fn rgba8_get_rect(pixels: &[u8], size: Size2D<u32>, rect: Rect<u32>) -> Cow<
+ // TODO(pcwalton): Speed up with SIMD, or better yet, find some way to not do this.
+ pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
++    ignite_render::convert::swap_red_blue(pixels, scorch_scalar_swap)
++}
++
++fn scorch_scalar_swap(pixels: &mut [u8]) {
+     assert!(pixels.len().is_multiple_of(4));
+     for rgba in pixels.chunks_mut(4) {
+@@ -184,4 +196,9 @@ pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
+ 
+ pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
++    use ignite_render::convert::{transform, Transform};
++    transform(pixels, Transform::SwapPremultiply, scorch_scalar_swap_premultiply)
++}
++
++fn scorch_scalar_swap_premultiply(pixels: &mut [u8]) {
+     assert!(pixels.len().is_multiple_of(4));
+     for rgba in pixels.chunks_mut(4) {
+@@ -195,4 +212,8 @@ pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
+ /// Returns true if the pixels were found to be completely opaque.
+ pub fn rgba8_premultiply_inplace(pixels: &mut [u8]) -> bool {
++    ignite_render::premultiply_rgba8(pixels, scorch_scalar_premultiply)
++}
++
++fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {
+     assert!(pixels.len().is_multiple_of(4));
+     let mut is_opaque = true;
+@@ -671,4 +692,23 @@ pub fn generic_transform_inplace<
+ >(
+     pixels: &mut [u8],
++) {
++    debug_assert!(pixels.len().is_multiple_of(4));
++    if !pixels.len().is_multiple_of(4) {
++        return scorch_scalar_transform::<MULTIPLY, SWAP_RB, CLEAR_ALPHA>(pixels);
++    }
++    use ignite_render::convert::{transform, Transform};
++    match (MULTIPLY, SWAP_RB, CLEAR_ALPHA) {
++        (0, _, true) => transform(pixels, Transform::Opaque { swap: SWAP_RB },
++            scorch_scalar_transform::<0, SWAP_RB, true>),
++        (0, true, false) => rgba8_byte_swap_colors_inplace(pixels),
++        (0, false, false) => {},
++        (1, true, false) => rgba8_byte_swap_and_premultiply_inplace(pixels),
++        (1, false, false) => { rgba8_premultiply_inplace(pixels); },
++        _ => scorch_scalar_transform::<MULTIPLY, SWAP_RB, CLEAR_ALPHA>(pixels),
++    }
++}
++
++fn scorch_scalar_transform<const MULTIPLY: u8, const SWAP_RB: bool, const CLEAR_ALPHA: bool>(
++    pixels: &mut [u8],
+ ) {
+     let (chunks, remainder) = pixels.as_chunks_mut::<4>();
+diff --git a/components/script/css/stylesheet_loader.rs b/components/script/css/stylesheet_loader.rs
+--- a/components/script/css/stylesheet_loader.rs
++++ b/components/script/css/stylesheet_loader.rs
+@@ -180,4 +180,13 @@ impl StylesheetContext {
+ 
+         let _span = profile_traits::trace_span!("ParseStylesheet").entered();
++        if metadata.charset.is_none() &&
++            let Some(css) = servo_base::scorch_scan::ascii_css(&self.data)
++        {
++            return Arc::new(Stylesheet::from_str(
++                css, UrlExtraData(metadata.final_url.get_arc()), Origin::Author,
++                self.media.clone(), shared_lock, Some(&loader), Some(css_error_reporter),
++                quirks_mode, style::stylesheets::AllowImportRules::Yes,
++            ));
++        }
+         Arc::new(Stylesheet::from_bytes(
+             &self.data,
+@@ -446,5 +455,6 @@ impl FetchResponseListener for StylesheetContext {
+ 
+     fn process_content_length(&mut self, _request_id: RequestId, size: usize) {
+-        self.data.reserve(size.saturating_sub(self.data.len()));
++        // A Content-Length is a hint, never an allocation requirement.
++        self.data.reserve(size.min(256 * 1024).saturating_sub(self.data.len()));
+     }
+ }
+diff --git a/components/script/dom/servoparser/encoding.rs b/components/script/dom/servoparser/encoding.rs
+--- a/components/script/dom/servoparser/encoding.rs
++++ b/components/script/dom/servoparser/encoding.rs
+@@ -337,4 +337,10 @@ pub fn prescan_the_byte_stream_to_determine_the_encoding(
+     loop {
+         // Step 3. Loop: If position points to:
++        // All branches of the encoding prescan start at a '<'.
++        // Keep comment, attribute and UTF-16 handling in the original parser.
++        let rest = byte_stream.get(position..)?;
++        if rest.first() != Some(&b'<') {
++            position += servo_base::scorch_scan::find(rest, b'<')?;
++        }
+         let remaining_byte_stream = byte_stream.get(position..)?;
+ 
+@@ -481,7 +487,5 @@ pub fn prescan_the_byte_stream_to_determine_the_encoding(
+         {
+             // Advance the position pointer so that it points at the first 0x3E byte (>) that comes after the 0x3C byte that was found.
+-            position += remaining_byte_stream
+-                .iter()
+-                .position(|byte| *byte == b'>')?;
++            position += servo_base::scorch_scan::find(remaining_byte_stream, b'>')?;
+         }
+         // Any other byte
+diff --git a/components/script/dom/servoparser/prefetch.rs b/components/script/dom/servoparser/prefetch.rs
+--- a/components/script/dom/servoparser/prefetch.rs
++++ b/components/script/dom/servoparser/prefetch.rs
+@@ -157,4 +157,12 @@ impl TokenSink for PrefetchSink {
+             },
+             (TagKind::StartTag, &local_name!("img")) if self.prefetching.get() => {
++                if tag.attrs.iter().any(|attr| {
++                    let name: &str = attr.name.local.as_ref();
++                    (name == "loading" && attr.value.eq_ignore_ascii_case("lazy")) ||
++                        (name == "srcset" && !attr.value.trim().is_empty()) ||
++                        (name == "src" && attr.value.trim().is_empty())
++                }) {
++                    return TokenSinkResult::Continue;
++                }
+                 if let Some(url) = self.get_url(tag, local_name!("src")) {
+                     debug!("Prefetch {} {}", tag.name, url);
+diff --git a/components/shared/base/Cargo.toml b/components/shared/base/Cargo.toml
+--- a/components/shared/base/Cargo.toml
++++ b/components/shared/base/Cargo.toml
+@@ -20,4 +20,5 @@ multiprocess = []
+ 
+ [dependencies]
++ignite-native = { path = "../../../@SCORCH_CRATES@/ignite-native", features = ["native-asm"] }
+ accesskit = { workspace = true }
+ crossbeam-channel = { workspace = true }
+diff --git a/components/shared/base/lib.rs b/components/shared/base/lib.rs
+--- a/components/shared/base/lib.rs
++++ b/components/shared/base/lib.rs
+@@ -17,4 +17,5 @@ pub mod print_tree;
+ mod rope;
+ pub mod text;
++pub use ignite_native::scan as scorch_scan;
+ pub mod threadboost;
+ pub mod threadpool;
+diff --git a/components/shared/base/text.rs b/components/shared/base/text.rs
+--- a/components/shared/base/text.rs
++++ b/components/shared/base/text.rs
+@@ -311,11 +311,8 @@ impl Utf16CodeUnits {
+     /// Returns the length of `string` in UTF-16 code units
+     pub fn length_of(_: AssumeUnder4GB, string: &str) -> Self {
++        if let Some(units) = ignite_native::utf16_len_accelerated(string) {
++            return Self(units as u32);
++        }
+         Self(string.bytes().map(len_utf16_for_utf8_byte).sum())
+-
+-        // TODO: after upgrading to a Rust version (1.99?) that includes that PR,
+-        // replace the above with:
+-
+-        // // `EncodeUtf16::count` is optimized in https://github.com/rust-lang/rust/pull/159467
+-        // Self(string.encode_utf16().count())
+     }
+ 
+@@ -509,4 +506,11 @@ mod test {
+     #[test]
+     fn test_utf16_length() {
++        for seed in ["a", "é", "漢", "😀", "aé漢😀"] {
++            let text = seed.repeat(4097);
++            assert_eq!(
++                Utf16CodeUnits::length_of(AssumeUnder4GB, &text),
++                Utf16CodeUnits(text.encode_utf16().count() as u32)
++            );
++        }
+         assert_eq!(
+             Utf16CodeUnits::length_of(AssumeUnder4GB, ""),
+diff --git a/ports/servoshell/Cargo.toml b/ports/servoshell/Cargo.toml
+--- a/ports/servoshell/Cargo.toml
++++ b/ports/servoshell/Cargo.toml
+@@ -28,8 +28,8 @@ winresource = { workspace = true }
+ 
+ [package.metadata.winresource]
+-FileDescription = "ServoShell"
++FileDescription = "Scorch (experimental Servo desktop baseline)"
+ LegalCopyright = "© The Servo Project Developers"
+ OriginalFilename = "servoshell.exe"
+-ProductName = "ServoShell"
++ProductName = "Scorch"
+ 
+ [features]
+diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
+--- a/ports/servoshell/desktop/gui.rs
++++ b/ports/servoshell/desktop/gui.rs
+@@ -958,6 +958,12 @@ fn load_pending_favicons(
+     texture_cache: &mut HashMap<WebViewId, (egui::TextureHandle, egui::load::SizedTexture)>,
+ ) {
+-    for id in window.take_pending_favicon_loads() {
++    let mut pending = window.take_pending_favicon_loads();
++    if pending.len() > 1 {
++        pending.sort_unstable();
++        pending.dedup();
++    }
++    for id in pending {
+         let Some(webview) = window.webview_by_id(id) else {
++            texture_cache.remove(&id);
+             continue;
+         };
+diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/desktop/headed_window.rs
+--- a/ports/servoshell/desktop/headed_window.rs
++++ b/ports/servoshell/desktop/headed_window.rs
+@@ -61,5 +61,5 @@ use crate::window::{
+ };
+ 
+-pub(crate) const INITIAL_WINDOW_TITLE: &str = "Servo";
++pub(crate) const INITIAL_WINDOW_TITLE: &str = "Scorch";
+ 
+ pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
+@@ -929,4 +929,5 @@ impl PlatformWindow for HeadedWindow {
+                     .or_else(|| webview.url().map(|url| url.to_string()))
+             })
++            .map(|title| format!("{title} | Scorch"))
+             .unwrap_or_else(|| INITIAL_WINDOW_TITLE.to_string());
+         if title != *self.last_title.borrow() {
+diff --git a/ports/servoshell/window.rs b/ports/servoshell/window.rs
+--- a/ports/servoshell/window.rs
++++ b/ports/servoshell/window.rs
+@@ -242,7 +242,7 @@ impl ServoShellWindow {
+     pub(crate) fn get_active_webview_index(&self) -> Option<usize> {
+         let active_id = self.webview_collection.borrow().active_id()?;
+-        self.webviews()
++        self.webview_collection.borrow().creation_order
+             .iter()
+-            .position(|webview| webview.0 == active_id)
++            .position(|id| *id == active_id)
+     }
+ 
+@@ -269,4 +269,5 @@ impl ServoShellWindow {
+             return;
+         }
++        self.pending_favicon_loads.borrow_mut().push(webview_id);
+         self.platform_window
+             .dismiss_embedder_controls_for_webview(webview_id);
