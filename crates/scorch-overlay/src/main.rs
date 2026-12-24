@@ -15,7 +15,10 @@ const COPIES: &[(&str, &str)] = &[
         "engine/ignite_flow_tests.rs",
         "components/net/tests/ignite_flow.rs",
     ),
-    ("engine/ignite_runtime.rs", "components/net/ignite_runtime.rs"),
+    (
+        "engine/ignite_runtime.rs",
+        "components/net/ignite_runtime.rs",
+    ),
     (
         "engine/ignite_texture.rs",
         "components/paint/ignite_texture.rs",
@@ -84,7 +87,9 @@ fn prepare(root: &Path, checkout: &Path) -> Result<()> {
         copies.push((fs::read(root.join(src))?, dest));
     }
     let path = crates_path(checkout, &root.join("crates"))?;
-    let patch = PATCH.replace("\r\n", "\n").replace("@SCORCH_CRATES@", &path);
+    let patch = PATCH
+        .replace("\r\n", "\n")
+        .replace("@SCORCH_CRATES@", &path);
     let applied = git_apply(checkout, &patch, &["--reverse", "--check"])?;
     if !applied.status.success() {
         let result = git_apply(checkout, &patch, &[])?;
