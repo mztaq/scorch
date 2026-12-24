@@ -10,6 +10,7 @@ size_t scorch_count_cpp(const unsigned char *data, size_t size, unsigned char ne
 void scorch_histogram(const unsigned char *data, size_t size, size_t *bins);
 size_t scorch_common_prefix(const unsigned char *a, const unsigned char *b, size_t size);
 void scorch_swap_rb(unsigned char *rgba, size_t blocks);
+void scorch_expand_rgb(const unsigned char *src, unsigned char *dst, size_t blocks);
 void scorch_duplicate_rgba(const unsigned char *src, unsigned char *dst, size_t blocks);
 #ifdef SCORCH_X86_64_ASM
 int scorch_premultiply_avx2(unsigned char *rgba, size_t blocks);

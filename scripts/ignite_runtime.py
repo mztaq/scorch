@@ -50,6 +50,30 @@ def stanza_before_image(source, stanza):
 def integrate_render(checkout, replace):
     pixels = checkout / "components/pixels"
     wire_crates(checkout, pixels, "servo-pixels", ["ignite-render"], replace)
+    marker = "pub(crate) fn decode_static_image("
+    replace(pixels / "decoding.rs", marker, """#[test]
+fn scorch_rgb_decode_preserves_pixels() {
+    use image::ImageEncoder;
+    let rgb: Vec<u8> = (0..67 * 5 * 3).map(|i| (i * 53) as u8).collect();
+    let mut encoded = Vec::new();
+    png::PngEncoder::new(&mut encoded)
+        .write_image(&rgb, 67, 5, image::ExtendedColorType::Rgb8).unwrap();
+    let decoder = png::PngDecoder::new(Cursor::new(encoded)).unwrap();
+    let raster = decode_static_image(CorsStatus::Safe, decoder).unwrap();
+    assert!(raster.is_opaque);
+    assert_eq!((raster.metadata.width, raster.metadata.height), (67, 5));
+    let expected: Vec<u8> = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+    assert_eq!(raster.bytes.as_slice(), expected.as_slice());
+}
+
+""" + marker)
+    replace(pixels / "decoding.rs", "    let mut rgba = dynamic_image.into_rgba8();",
+            """    let expanded = match &dynamic_image {
+        DynamicImage::ImageRgb8(rgb) => ignite_render::convert::expand_rgb(rgb.as_raw())
+            .and_then(|bytes| image::RgbaImage::from_raw(rgb.width(), rgb.height(), bytes)),
+        _ => None,
+    };
+    let mut rgba = expanded.unwrap_or_else(|| dynamic_image.into_rgba8());""")
     # Both static and animated image decoders pass their RGBA8 frames here.
     marker = "pub fn rgba8_premultiply_inplace(pixels: &mut [u8]) -> bool {"
     replace(pixels / "lib.rs", marker, marker + """
@@ -125,9 +149,12 @@ fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {""")
         let Some(pipeline_id) = pipeline else {""")
     replace(painter, "EmbedderToConstellationMessage::RefreshCursor(hit_test_result.pipeline_id)",
             "EmbedderToConstellationMessage::RefreshCursor(pipeline_id)")
+    replace(painter, "        let worker_threads = std::thread::available_parallelism()",
+            """        let parallelism = std::thread::available_parallelism();
+        let worker_threads = parallelism.as_ref()""")
     replace(painter, "        let workers = Some(Arc::new(",
             """        let worker_threads = if std::env::var_os("SCORCH_EXPERIMENTAL_CORE").is_some_and(|v| v == "1") {
-            let cpus = std::thread::available_parallelism().map_or(worker_threads, |n| n.get());
+            let cpus = parallelism.map_or(worker_threads, |n| n.get());
             ignite_core::render_workers(worker_threads, cpus)
         } else {
             worker_threads
@@ -214,7 +241,7 @@ fn scorch_scalar_swap(pixels: &mut [u8]) {""")
 def integrate_resources(checkout, replace):
     net = checkout / "components/net"
     wire_crates(checkout, net, "servo-net",
-                ["ignite-graph", "ignite-cache", "ignite-memory", "scorch-shields"], replace)
+                ["ignite-graph", "ignite-predict", "ignite-cache", "ignite-memory", "scorch-shields"], replace)
     replace(net / "lib.rs", "pub mod resource_thread;", "pub mod resource_thread;\npub mod ignite_runtime;")
     shutil.copyfile(ROOT / "engine/ignite_runtime.rs", net / "ignite_runtime.rs")
     loader = net / "http_loader.rs"
@@ -227,6 +254,10 @@ def integrate_resources(checkout, replace):
 
 """ + marker)
     cache = net / "http_cache.rs"
+    # Only unsafe successful methods need the key again for related-URL invalidation.
+    replace(loader, ".get_or_guard(request_key.clone())", ".get_or_guard(request_key)")
+    replace(loader, ".invalidate_related_urls(http_request, &forward_response, &request_key)",
+            ".invalidate_related_urls(http_request, &forward_response, &CacheKey::new(http_request))")
     replace(cache, "pub struct CacheKey {\n    url: ServoUrl,",
             "pub struct CacheKey {\n    url: ServoUrl,\n    partition: net_traits::request::NetworkPartitionKey,")
     replace(cache, """        CacheKey {

@@ -154,6 +154,31 @@ impl Scheduler {
         Ok(id)
     }
 
+    /// Grant only when no older work is waiting. On failure the caller keeps
+    /// the original scope and must use ordinary priority and aging rules.
+    pub fn try_admit(&mut self, scope: Scope) -> Result<RequestId, Scope> {
+        if !self.pending.is_empty() || self.active.len() >= self.config.max_in_flight {
+            return Err(scope);
+        }
+        let Some(next) = self.next_id.checked_add(1) else {
+            return Err(scope);
+        };
+        let state = self.scopes.entry(scope.clone()).or_insert(ScopeState {
+            limit: self.config.initial_per_scope,
+            queued: 0,
+            active: 0,
+            successes: 0,
+        });
+        if state.active >= state.limit {
+            return Err(scope);
+        }
+        let id = RequestId(self.next_id);
+        self.next_id = next;
+        state.active += 1;
+        self.active.insert(id, scope);
+        Ok(id)
+    }
+
     /// Select the oldest request at the best effective priority whose scope
     /// has capacity. Blocked scopes do not stall independent requests.
     pub fn dispatch(&mut self, now_ms: u64) -> Option<Dispatch> {

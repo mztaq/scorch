@@ -69,3 +69,16 @@ _scorch_duplicate_rgba:
     b.ne 1b
 2:
     ret
+
+.p2align 4
+.globl _scorch_expand_rgb
+_scorch_expand_rgb:
+    cbz x2, 2f
+    movi v3.16b, #255
+1:
+    ld3 {v0.16b, v1.16b, v2.16b}, [x0], #48
+    st4 {v0.16b, v1.16b, v2.16b, v3.16b}, [x1], #64
+    subs x2, x2, #1
+    b.ne 1b
+2:
+    ret

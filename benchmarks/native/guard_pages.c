@@ -84,6 +84,20 @@ int main(void) {
 #endif
 #ifdef PREMULTIPLY
     if (native_pixels) {
+        for (size_t blocks = 0; blocks <= page / 112; ++blocks) {
+            for (int edge = 0; edge < 2; ++edge) {
+                unsigned char *src = edge ? middle : middle + page - blocks * 48;
+                unsigned char *dst = edge ? middle + page - blocks * 64 : middle;
+                memset(middle, 0xcc, page);
+                for (size_t i = 0; i < blocks * 48; ++i) src[i] = (unsigned char)(i * 37);
+                scorch_expand_rgb(src, dst, blocks);
+                for (size_t i = 0; i < blocks * 64; ++i) {
+                    size_t n = (i / 4) * 3 + i % 4;
+                    assert(dst[i] == (i % 4 == 3 ? 255 : (unsigned char)(n * 37)));
+                }
+            }
+        }
+        puts("RGB24 expansion guard pages passed");
         for (size_t blocks = 0; blocks <= page / 32; ++blocks) {
             size_t bytes = blocks * 32;
             unsigned char *edges[] = {middle, middle + page - bytes};

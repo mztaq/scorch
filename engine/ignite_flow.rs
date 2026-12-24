@@ -63,6 +63,7 @@ pub struct FlowGate {
     state: Mutex<State>,
     changed: Notify,
     epoch: Instant,
+    recall: Option<Box<Mutex<ignite_predict::Recall>>>,
 }
 
 impl Default for FlowGate {
@@ -84,6 +85,47 @@ impl Default for FlowGate {
 }
 
 impl FlowGate {
+    /// Private contexts and test defaults never allocate a predictor.
+    pub fn public() -> Self {
+        let mut gate = Self::default();
+        if enabled() && ["SCORCH_EXPERIMENTAL_GRAPH", "SCORCH_EXPERIMENTAL_RECALL"]
+            .iter().all(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
+        {
+            gate.recall = Some(Box::default());
+        }
+        gate
+    }
+
+    pub fn clear_recall(&self) {
+        if let Some(history) = &self.recall {
+            *history.lock() = Default::default();
+        }
+    }
+
+    pub fn classify_for_load(&self, request: &Request) -> Option<(Scope, Priority)> {
+        use net_traits::request::{Initiator, ParserMetadata};
+        let (scope, mut priority) = classify(request)?;
+        if let Some(history) = &self.recall {
+            let url = request.current_url();
+            if request.initiator == Initiator::Prefetch || !url.username().is_empty() ||
+                url.password().is_some() || request.headers.contains_key(http::header::AUTHORIZATION)
+            {
+                return Some((scope, priority));
+            }
+            let (kind, boost, hinted) = match request.destination {
+                Destination::Image => (0, Priority::High, request.preload_id.is_some()),
+                Destination::Font => (1, Priority::Critical, request.preload_id.is_some()),
+                Destination::Script => (2, Priority::Critical,
+                    request.parser_metadata == ParserMetadata::ParserInserted),
+                _ => return Some((scope, priority)),
+            };
+            if history.lock().predict(&scope, kind, url.as_str(), hinted, self.now_ms()) {
+                priority = boost;
+            }
+        }
+        Some((scope, priority))
+    }
+
     pub fn profile_config(legacy: bool) -> Config {
         if legacy {
             Config::default()
@@ -104,6 +146,7 @@ impl FlowGate {
             }),
             changed: Notify::new(),
             epoch: Instant::now(),
+            recall: None,
         }
     }
 
@@ -113,7 +156,8 @@ impl FlowGate {
 
     fn pump(&self, state: &mut State) -> bool {
         let mut changed = false;
-        while let Some(dispatch) = state.scheduler.dispatch(self.now_ms()) {
+        while state.scheduler.queued() != 0 {
+            let Some(dispatch) = state.scheduler.dispatch(self.now_ms()) else { break };
             state.ready.insert(dispatch.id);
             changed = true;
         }
@@ -124,7 +168,15 @@ impl FlowGate {
     /// queue means backpressure; the caller's existing fetch future waits for
     /// space instead of dropping or starting an extra network request.
     pub async fn acquire(self: &Arc<Self>, scope: Scope, priority: Priority) -> Option<Permit> {
-        let started = Instant::now();
+        static BENCHMARK: OnceLock<bool> = OnceLock::new();
+        let started = BENCHMARK.get_or_init(|| {
+            std::env::var_os("SCORCH_BENCH_FLOW").is_some_and(|v| v == "1")
+        }).then(Instant::now);
+        let direct = self.state.lock().scheduler.try_admit(scope);
+        let scope = match direct {
+            Ok(id) => return Some(self.permit(id, started)),
+            Err(scope) => scope,
+        };
         let mut registration = Registration {
             gate: self.clone(),
             id: None,
@@ -151,20 +203,17 @@ impl FlowGate {
                 registration.id.is_some_and(|id| state.ready.remove(&id))
             };
             if granted {
-                static BENCHMARK: OnceLock<bool> = OnceLock::new();
-                if *BENCHMARK.get_or_init(|| {
-                    std::env::var_os("SCORCH_BENCH_FLOW").is_some_and(|v| v == "1")
-                }) {
-                    // No URLs, origin keys, IDs or profile data are logged.
-                    eprintln!("Scorch Flow benchmark: admitted wait_us={}", started.elapsed().as_micros());
-                }
-                return Some(Permit {
-                    gate: self.clone(),
-                    id: registration.id.take(),
-                });
+                return Some(self.permit(registration.id.take().expect("granted request"), started));
             }
             notified.await;
         }
+    }
+
+    fn permit(self: &Arc<Self>, id: RequestId, started: Option<Instant>) -> Permit {
+        if let Some(started) = started {
+            eprintln!("Scorch Flow benchmark: admitted wait_us={}", started.elapsed().as_micros());
+        }
+        Permit { gate: self.clone(), id: Some(id) }
     }
 
     fn release(&self, id: RequestId, outcome: Outcome, waiting: bool) {

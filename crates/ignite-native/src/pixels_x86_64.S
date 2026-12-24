@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0
- * AVX2. Each input block contains eight pixels. No alignment required.
+ * AVX2. Eight pixels per block for RGBA and sixteen for RGB24.
  */
 #ifdef __APPLE__
 #define SYMBOL(name) _##name
@@ -50,6 +50,39 @@ SYMBOL(scorch_duplicate_rgba):
     vmovdqu %ymm1, (DST)
     vmovdqu %ymm2, 32(DST)
     add $32, SRC
+    add $64, DST
+    dec COUNT
+    jnz 1b
+2:
+    vzeroupper
+    ret
+.p2align 5
+.Lrgb_mask:
+    .byte 0,1,2,128,3,4,5,128,6,7,8,128,9,10,11,128
+    .byte 0,1,2,128,3,4,5,128,6,7,8,128,9,10,11,128
+.globl SYMBOL(scorch_expand_rgb)
+SYMBOL(scorch_expand_rgb):
+    test COUNT, COUNT
+    jz 2f
+    vmovdqu .Lrgb_mask(%rip), %ymm4
+    vpcmpeqd %ymm5, %ymm5, %ymm5
+    vpslld $24, %ymm5, %ymm5
+.p2align 4
+1:
+    /* Build four 12-byte lanes. Shift the final load to stay in [0,48). */
+    vmovdqu (SRC), %xmm0
+    vmovdqu 24(SRC), %xmm1
+    vmovdqu 32(SRC), %xmm2
+    vinserti128 $1, 12(SRC), %ymm0, %ymm0
+    vpsrldq $4, %xmm2, %xmm2
+    vinserti128 $1, %xmm2, %ymm1, %ymm1
+    vpshufb %ymm4, %ymm0, %ymm0
+    vpshufb %ymm4, %ymm1, %ymm1
+    vpor %ymm5, %ymm0, %ymm0
+    vpor %ymm5, %ymm1, %ymm1
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    add $48, SRC
     add $64, DST
     dec COUNT
     jnz 1b

@@ -276,3 +276,28 @@ async fn ignite_flow_runtime_partitioned_http_cache() {
     cache.store(&b, &response).await;
     assert!(cache.construct_response(&b, &mut None).await.is_none());
 }
+
+#[test]
+fn ignite_flow_recall_is_partitioned_private_safe_and_clearable() {
+    use net_traits::request::{Initiator, ParserMetadata};
+    let url = "https://cdn.test/app.js";
+    let mut strong = resource("https://a.test", url);
+    strong.parser_metadata = ParserMetadata::ParserInserted;
+    let weak = resource("https://a.test", url);
+    let other = resource("https://b.test", url);
+    let public = FlowGate::public();
+    let private = FlowGate::default();
+    let rank = |gate: &FlowGate, request: &_| gate.classify_for_load(request).unwrap().1;
+    assert_eq!(rank(&public, &strong), Priority::Critical);
+    assert_eq!(rank(&public, &other), Priority::High);
+    assert_eq!(rank(&private, &strong), Priority::Critical);
+    assert_eq!(rank(&private, &weak), Priority::High);
+    let mut speculative = resource("https://a.test", url);
+    speculative.initiator = Initiator::Prefetch;
+    assert_eq!(rank(&public, &speculative), Priority::Background);
+    assert_eq!(rank(&public, &weak), Priority::Critical);
+    assert_eq!(rank(&public, &weak), Priority::High);
+    rank(&public, &strong);
+    public.clear_recall();
+    assert_eq!(rank(&public, &weak), Priority::High);
+}

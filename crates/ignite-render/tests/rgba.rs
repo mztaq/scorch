@@ -108,3 +108,27 @@ fn native_swap_and_double_are_byte_exact() {
     assert!(double_rgba(&[], u32::MAX, u32::MAX).is_none());
     assert!(!ignite_native::pixels::duplicate(&[[0; 32]], &mut []));
 }
+
+#[test]
+fn rgb_expansion_matches_every_channel_and_tail() {
+    use ignite_render::convert::expand_rgb;
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let data: Vec<_> = (0..1024).map(|i| (i * 73) as u8).collect();
+    for offset in 0..32 {
+        for count in 0..=300 {
+            let rgb = &data[offset..offset + count * 3];
+            let output = expand_rgb(rgb);
+            if !native || count < 64 {
+                assert!(output.is_none());
+                continue;
+            }
+            let expected: Vec<_> = rgb
+                .chunks_exact(3)
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect();
+            assert_eq!(output.unwrap(), expected);
+        }
+    }
+    assert!(expand_rgb(&data[..193]).is_none());
+    assert!(expand_rgb(&data[..194]).is_none());
+}
