@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use ignite_native::{
-    count_with, prefix_avx2, prefix_avx512, prefix_cpp, prefix_neon, prefix_rust, Backend,
+    count_with, prefix_asm, prefix_avx2, prefix_avx512, prefix_neon, prefix_rust, Backend,
 };
 use std::hint::black_box;
 use std::time::Instant;
@@ -12,10 +12,9 @@ fn main() {
         let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         let expected = data.iter().filter(|&&byte| byte == 10).count();
         let iterations = (16_777_216 / size).max(128);
-        let mut samples: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::new());
+        let mut samples: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::new());
         let backends = [
             Backend::Rust,
-            Backend::C,
             Backend::Assembly,
             Backend::Avx2,
             Backend::Avx512,
@@ -57,7 +56,7 @@ type PrefixFn = fn(&[u8], &[u8]) -> Option<usize>;
 fn compare_prefix() {
     let implementations: [(&str, PrefixFn); 5] = [
         ("Rust", |a, b| Some(prefix_rust(a, b))),
-        ("Cpp", prefix_cpp),
+        ("Assembly", prefix_asm),
         ("Avx2", prefix_avx2),
         ("Avx512", prefix_avx512),
         ("Neon", prefix_neon),

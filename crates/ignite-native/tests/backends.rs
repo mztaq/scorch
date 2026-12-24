@@ -6,7 +6,6 @@ fn compare(data: &[u8], needle: u8) {
     assert_eq!(count_byte(data, needle), expected);
     for backend in [
         Backend::Rust,
-        Backend::C,
         Backend::Assembly,
         Backend::Avx2,
         Backend::Avx512,
@@ -60,12 +59,7 @@ fn selected_backend_is_available() {
                 Backend::Assembly | Backend::Avx2
             ));
         }
-    }
-    if std::env::var_os("IGNITE_EXPECT_CPP").is_some() {
         assert!(ignite_native::prefix_is_native());
-    }
-    if std::env::var_os("IGNITE_EXPECT_C").is_some() {
-        assert_eq!(selected_backend(), Backend::C);
     }
     if std::env::var_os("IGNITE_EXPECT_RUST").is_some() {
         assert_eq!(selected_backend(), Backend::Rust);
@@ -88,7 +82,7 @@ fn length_policy_uses_supported_backends() {
 
 #[test]
 fn avx2_bulk_counts_and_prefix_masks() {
-    use ignite_native::{avx2_available, prefix_avx2, prefix_cpp, prefix_rust};
+    use ignite_native::{avx2_available, prefix_asm, prefix_avx2, prefix_rust};
     use ignite_native::{avx512_available, neon_available, prefix_avx512, prefix_neon};
     let a: Vec<u8> = (0..513).map(|i| (i % 251) as u8).collect();
     for size in [
@@ -105,7 +99,7 @@ fn avx2_bulk_counts_and_prefix_masks() {
             assert_eq!(prefix_avx2(data, &b), avx2_available().then_some(i));
             assert_eq!(prefix_avx512(data, &b), avx512_available().then_some(i));
             assert_eq!(prefix_neon(data, &b), neon_available().then_some(i));
-            if let Some(n) = prefix_cpp(data, &b) {
+            if let Some(n) = prefix_asm(data, &b) {
                 assert_eq!(n, i);
             }
             b[i] ^= 1;

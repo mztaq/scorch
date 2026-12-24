@@ -9,7 +9,6 @@ pub mod scan;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {
     Rust,
-    C,
     Assembly,
     Avx2,
     Avx512,
@@ -20,7 +19,6 @@ impl Backend {
     pub fn available(self) -> bool {
         match self {
             Self::Rust => true,
-            Self::C => cfg!(ignite_native_c),
             Self::Assembly => cfg!(ignite_native_x86),
             Self::Avx2 => avx2_available(),
             Self::Avx512 => avx512_available(),
@@ -102,13 +100,11 @@ pub fn count_rust(data: &[u8], needle: u8) -> usize {
     total + remainder.iter().filter(|&&byte| byte == needle).count()
 }
 
-#[cfg(ignite_native_c)]
+#[cfg(any(ignite_native_x86, ignite_native_neon))]
 #[allow(unsafe_code)]
 mod ffi {
     unsafe extern "C" {
-        fn scorch_count_c(data: *const u8, size: usize, needle: u8) -> usize;
         fn scorch_histogram(data: *const u8, size: usize, bins: *mut usize);
-        #[cfg(ignite_native_cpp)]
         fn scorch_common_prefix(a: *const u8, b: *const u8, size: usize) -> usize;
         #[cfg(ignite_native_x86)]
         fn scorch_premultiply_avx2(data: *mut u8, blocks: usize) -> i32;
@@ -145,15 +141,6 @@ mod ffi {
         Some(unsafe { scorch_premultiply_avx2(blocks.as_mut_ptr().cast(), blocks.len()) != 0 })
     }
 
-    pub(super) fn c(data: &[u8], needle: u8) -> usize {
-        if data.is_empty() {
-            return 0;
-        }
-        // SAFETY: slice is valid for its exact length and remains alive;
-        // the C routine reads only those bytes and does not retain the pointer.
-        unsafe { scorch_count_c(data.as_ptr(), data.len(), needle) }
-    }
-
     pub(super) fn histogram(data: &[u8]) -> [usize; 256] {
         let mut bins = [0; 256];
         if !data.is_empty() {
@@ -164,14 +151,13 @@ mod ffi {
         bins
     }
 
-    #[cfg(ignite_native_cpp)]
     pub(super) fn prefix(a: &[u8], b: &[u8]) -> usize {
         let size = a.len().min(b.len());
         if size == 0 {
             return 0;
         }
         // SAFETY: both immutable slices are readable for at least size bytes.
-        // The C++ routine reads only that shared range and retains no pointers.
+        // The assembly routine reads only that shared range and retains no pointers.
         unsafe { scorch_common_prefix(a.as_ptr(), b.as_ptr(), size) }
     }
 
@@ -293,8 +279,6 @@ mod ffi {
 pub fn count_with(backend: Backend, data: &[u8], needle: u8) -> Option<usize> {
     match backend {
         Backend::Rust => Some(count_rust(data, needle)),
-        #[cfg(ignite_native_c)]
-        Backend::C => Some(ffi::c(data, needle)),
         #[cfg(ignite_native_x86)]
         Backend::Assembly => Some(ffi::assembly(data, needle)),
         #[cfg(ignite_native_x86)]
@@ -316,8 +300,6 @@ pub fn selected_backend() -> Backend {
         Backend::Assembly
     } else if neon_available() {
         Backend::Neon
-    } else if cfg!(ignite_native_c) {
-        Backend::C
     } else {
         Backend::Rust
     }
@@ -341,24 +323,24 @@ pub fn count_byte(data: &[u8], needle: u8) -> usize {
 }
 
 pub const fn histogram_backend() -> Backend {
-    if cfg!(ignite_native_c) {
-        Backend::C
+    if cfg!(any(ignite_native_x86, ignite_native_neon)) {
+        Backend::Assembly
     } else {
         Backend::Rust
     }
 }
 
 pub const fn prefix_is_native() -> bool {
-    cfg!(ignite_native_cpp)
+    cfg!(any(ignite_native_x86, ignite_native_neon))
 }
 
 /// Exact histogram of all 256 byte values.
 pub fn histogram(data: &[u8]) -> [usize; 256] {
-    #[cfg(ignite_native_c)]
+    #[cfg(any(ignite_native_x86, ignite_native_neon))]
     {
         ffi::histogram(data)
     }
-    #[cfg(not(ignite_native_c))]
+    #[cfg(not(any(ignite_native_x86, ignite_native_neon)))]
     {
         let mut bins = [0; 256];
         for &byte in data {
@@ -376,7 +358,7 @@ pub fn common_prefix(a: &[u8], b: &[u8]) -> usize {
             return size;
         }
     }
-    prefix_cpp(a, b).unwrap_or_else(|| prefix_rust(a, b))
+    prefix_asm(a, b).unwrap_or_else(|| prefix_rust(a, b))
 }
 
 /// Explicit portable prefix comparison for differential tests and benchmarks.
@@ -384,13 +366,13 @@ pub fn prefix_rust(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).take_while(|(a, b)| a == b).count()
 }
 
-/// Explicit C++ backend; None if not built.
-pub fn prefix_cpp(a: &[u8], b: &[u8]) -> Option<usize> {
-    #[cfg(ignite_native_cpp)]
+/// Explicit baseline assembly backend. Returns None if unavailable.
+pub fn prefix_asm(a: &[u8], b: &[u8]) -> Option<usize> {
+    #[cfg(any(ignite_native_x86, ignite_native_neon))]
     {
         Some(ffi::prefix(a, b))
     }
-    #[cfg(not(ignite_native_cpp))]
+    #[cfg(not(any(ignite_native_x86, ignite_native_neon)))]
     {
         let _ = (a, b);
         None

@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Exercise each assembly leaf against inaccessible pages on both sides.
+#![cfg(any(
+    all(target_arch = "x86_64", any(target_os = "linux", target_os = "macos", windows)),
+    all(target_arch = "aarch64", target_os = "macos")
+))]
+
+use ignite_native::{self as native, Backend};
+use region::Protection;
+
+type Expand = unsafe extern "C" fn(*const u8, *mut u8, usize);
+unsafe extern "C" {
+    fn scorch_find_byte(data: *const u8, blocks: usize, needle: u8) -> usize;
+    fn scorch_ascii(data: *const u8, blocks: usize) -> i32;
+    fn scorch_swap_premultiply(data: *mut u8, blocks: usize);
+    fn scorch_force_opaque(data: *mut u8, blocks: usize, swap: usize);
+    #[cfg_attr(target_arch = "x86_64", link_name = "scorch_premultiply_avx2")]
+    #[cfg_attr(target_arch = "aarch64", link_name = "scorch_premultiply_neon")]
+    fn premultiply(data: *mut u8, blocks: usize) -> i32;
+    fn scorch_expand_rgb(src: *const u8, dst: *mut u8, blocks: usize);
+    fn scorch_expand_l8(src: *const u8, dst: *mut u8, blocks: usize);
+    fn scorch_expand_la8(src: *const u8, dst: *mut u8, blocks: usize);
+    fn scorch_expand_l16(src: *const u8, dst: *mut u8, blocks: usize);
+    fn scorch_expand_la16(src: *const u8, dst: *mut u8, blocks: usize);
+    fn scorch_expand_rgb16(src: *const u8, dst: *mut u8, blocks: usize);
+    fn scorch_expand_rgba16(src: *const u8, dst: *mut u8, blocks: usize);
+    #[cfg(target_arch = "x86_64")]
+    fn scorch_utf16_avx2(src: *const u8, len: usize) -> usize;
+    #[cfg(target_arch = "x86_64")]
+    fn scorch_utf16_avx512(src: *const u8, len: usize) -> usize;
+    #[cfg(target_arch = "aarch64")]
+    fn scorch_utf16_neon(src: *const u8, len: usize) -> usize;
+}
+
+fn guarded(fill: impl FnOnce(&mut [u8]), check: impl FnOnce(&[u8])) {
+    let n = region::page::size();
+    let mut map = region::alloc(n * 3, Protection::NONE).unwrap();
+    // SAFETY: only the middle page of this private mapping is accessible.
+    // The mutable borrow ends before the page becomes read-only.
+    unsafe {
+        let p = map.as_mut_ptr::<u8>().add(n);
+        region::protect(p, n, Protection::READ_WRITE).unwrap();
+        std::ptr::write_bytes(p, 0, n);
+        fill(std::slice::from_raw_parts_mut(p, n));
+        region::protect(p, n, Protection::READ).unwrap();
+        check(std::slice::from_raw_parts(p, n));
+    }
+}
+
+fn check_units(data: &[u8], expected: usize) {
+    // SAFETY: these leaves count byte classes even for partial UTF-8.
+    // Never construct an invalid Rust str. All loads stay inside data.
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if native::avx2_available() && std::is_x86_feature_detected!("popcnt") {
+                assert_eq!(scorch_utf16_avx2(data.as_ptr(), data.len()), expected);
+            }
+            if native::avx512_available() {
+                assert_eq!(scorch_utf16_avx512(data.as_ptr(), data.len()), expected);
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        assert_eq!(scorch_utf16_neon(data.as_ptr(), data.len()), expected);
+    }
+}
+
+fn prefix(a: &[u8], b: &[u8], n: usize) {
+    assert_eq!(native::prefix_asm(a, b), Some(n));
+    assert_eq!(native::prefix_avx2(a, b), native::avx2_available().then_some(n));
+    assert_eq!(native::prefix_avx512(a, b), native::avx512_available().then_some(n));
+    assert_eq!(native::prefix_neon(a, b), native::neon_available().then_some(n));
+}
+
+#[test]
+fn readonly_inputs() {
+    assert!(native::prefix_is_native());
+    let kinds = [Backend::Rust, Backend::Assembly, Backend::Avx2, Backend::Avx512, Backend::Neon];
+    guarded(|page| {
+        for (i, b) in page.iter_mut().enumerate() {
+            *b = (i % 251) as u8;
+        }
+    }, |page| {
+        for n in 0..=257 {
+            for data in [&page[..n], &page[page.len() - n..]] {
+                let units = data.iter().map(|b| match *b {
+                    128..=191 => 0,
+                    240..=255 => 2,
+                    _ => 1,
+                }).sum();
+                check_units(data, units);
+                let bins = native::histogram(data);
+                for needle in 0..=255 {
+                    let expected = data.iter().filter(|&&b| b == needle).count();
+                    assert_eq!(bins[needle as usize], expected);
+                    for kind in kinds {
+                        assert_eq!(native::count_with(kind, data, needle), kind.available().then_some(expected));
+                    }
+                }
+                let mut copy = data.to_vec();
+                prefix(data, &copy, n);
+                prefix(&copy, data, n);
+                if n != 0 {
+                    copy[n - 1] ^= 1;
+                    prefix(data, &copy, n - 1);
+                    prefix(&copy, data, n - 1);
+                }
+            }
+        }
+    });
+    for emoji in [false, true] {
+        guarded(|page| {
+            page.fill(b'a');
+            let n = page.len();
+            if emoji {
+                page[n - 4..].copy_from_slice("😀".as_bytes());
+            }
+        }, |page| {
+            for n in 0..=257 {
+                check_units(&page[..n], n);
+                if !emoji || n >= 4 {
+                    check_units(&page[page.len() - n..], if emoji { n - 2 } else { n });
+                }
+            }
+        });
+    }
+    println!("132096 count cases per available backend, histogram, prefix and UTF-16 boundaries passed");
+}
+
+#[test]
+fn document_scans_and_animation() {
+    if !native::pixels::supported() { return; }
+    guarded(|page| {
+        for n in 32..=511 {
+            let (left, b) = page.split_at_mut(page.len() - n);
+            let a = &mut left[..n];
+            a.fill(32);
+            b.fill(32);
+            assert_eq!(native::scan::changed_span(a, b), None);
+            // SAFETY: CPU checked above. Only pass exact 32-byte blocks.
+            if n % 32 == 0 {
+                unsafe {
+                    assert_ne!(scorch_ascii(b.as_ptr(), n / 32), 0);
+                    assert_eq!(scorch_find_byte(b.as_ptr(), n / 32, b'<'), n);
+                }
+            }
+            for i in 0..n {
+                b[i] = 128;
+                assert_eq!(native::scan::changed_span(a, b), Some((i, i + 1)));
+                assert_eq!(native::scan::changed_span(b, a), Some((i, i + 1)));
+                if n % 32 == 0 {
+                    unsafe {
+                        assert_eq!(scorch_ascii(b.as_ptr(), n / 32), 0);
+                        assert_eq!(scorch_find_byte(b.as_ptr(), n / 32, 128), i);
+                    }
+                }
+                b[i] = 32;
+            }
+            b[0] = 1;
+            b[n - 1] = 1;
+            assert_eq!(native::scan::changed_span(a, b), Some((0, n)));
+        }
+    }, |_| {});
+}
+
+#[test]
+fn conversion_boundaries() {
+    if !native::pixels::supported() { return; }
+    let layouts: [(usize, Expand); 7] = [
+        (3, scorch_expand_rgb), (1, scorch_expand_l8), (2, scorch_expand_la8),
+        (2, scorch_expand_l16), (4, scorch_expand_la16), (6, scorch_expand_rgb16),
+        (8, scorch_expand_rgba16),
+    ];
+    guarded(|page| {
+        let size = page.len();
+        for stride in [1, 2, 3, 4, 6, 8, 0] {
+            let step = if stride == 0 { 32 } else { 16 * stride };
+            for blocks in 0..=size / (step + 64) {
+                for reverse in [true, false] {
+                    page.fill(0xcc);
+                    let (src, dst) = if reverse {
+                        let (l, r) = page.split_at_mut(size - blocks * step);
+                        (r, &mut l[..blocks * 64])
+                    } else {
+                        let (l, r) = page.split_at_mut(size - blocks * 64);
+                        (&mut l[..blocks * step], r)
+                    };
+                    for (i, b) in src.iter_mut().enumerate() {
+                        *b = match stride { 0 => i as u8, 3 => (i * 37) as u8, _ => 255 };
+                    }
+                    if stride == 0 {
+                        let (src, _) = src.as_chunks_mut::<32>();
+                        assert!(native::pixels::swap(src));
+                        assert!(native::pixels::duplicate(src, dst.as_chunks_mut::<64>().0));
+                    } else {
+                        for &(_, expand) in layouts.iter().filter(|(s, _)| *s == stride) {
+                            dst.fill(0xcc);
+                            // SAFETY: checked CPU and separate exact-size src and dst.
+                            unsafe { expand(src.as_ptr(), dst.as_mut_ptr(), blocks) };
+                            for (i, &value) in dst.iter().enumerate() {
+                                let expected = if stride == 3 && i % 4 != 3 {
+                                    ((i / 4 * 3 + i % 4) * 37) as u8
+                                } else { 255 };
+                                assert_eq!(value, expected);
+                            }
+                        }
+                        continue;
+                    }
+                    for (i, &v) in dst.iter().enumerate() {
+                        let c = [2, 1, 0, 3][i % 4];
+                        assert_eq!(v, (i / 8 * 4 + c) as u8);
+                    }
+                }
+            }
+        }
+        for blocks in 0..=size / 32 {
+            let n = blocks * 32;
+            for start in [0, size - n] {
+                page.fill(255);
+                let data = &mut page[start..start + n];
+                for (i, p) in data.chunks_exact_mut(4).enumerate() {
+                    p[0] = 0;
+                    p[3] = if i % 2 == 0 { 255 } else { 127 };
+                }
+                // SAFETY: CPU checked above and data is exactly blocks * 32 bytes.
+                unsafe {
+                    scorch_swap_premultiply(data.as_mut_ptr(), blocks);
+                    for (i, p) in data.chunks_exact(4).enumerate() {
+                        let a = if i % 2 == 0 { 255 } else { 127 };
+                        assert_eq!(p, [a, a, 0, a]);
+                    }
+                    scorch_force_opaque(data.as_mut_ptr(), blocks, 1);
+                    scorch_force_opaque(data.as_mut_ptr(), blocks, 0);
+                    for (i, p) in data.chunks_exact(4).enumerate() {
+                        let a = if i % 2 == 0 { 255 } else { 127 };
+                        assert_eq!(p, [0, a, a, 255]);
+                    }
+                    data.fill(255);
+                    assert_eq!(premultiply(data.as_mut_ptr(), blocks), 1);
+                    if n != 0 {
+                        data[n - 1] = 128;
+                        assert_eq!(premultiply(data.as_mut_ptr(), blocks), 0);
+                    }
+                }
+                for (i, &b) in page.iter().enumerate() {
+                    assert_eq!(b, if n > 0 && (start + n - 4..start + n).contains(&i) { 128 } else { 255 });
+                }
+            }
+        }
+    }, |_| {});
+}

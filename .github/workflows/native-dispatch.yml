@@ -62,15 +62,10 @@ jobs:
           IGNITE_EXPECT_RUST: '1'
       - name: Feature-enabled native build
         run: cargo +stable clippy -p ignite-native --all-features --all-targets -- -D warnings
-      - name: C backend
-        run: cargo +stable test -p ignite-native --features native-c --release
-        env:
-          IGNITE_EXPECT_C: '1'
-      - name: Assembly and C++ backends
+      - name: Assembly backends
         run: cargo +stable test -p ignite-native --all-features --release
         env:
           IGNITE_EXPECT_ASM: '1'
-          IGNITE_EXPECT_CPP: '1'
       - name: Ignite Core default native policy
         run: cargo +stable test -p ignite-core --release
         env:
@@ -86,34 +81,8 @@ jobs:
           cargo +stable test -p ignite-render --release --no-default-features --test rgba
           cargo +stable test -p ignite-render --release --test rgba
           cargo +stable run -p ignite-render --release --example rgba | tee render-rgba.txt
-      - name: Buffer guard pages (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          if [ "$(uname -m)" = arm64 ]; then
-            extra=(crates/ignite-native/src/pixels_aarch64.S crates/ignite-native/src/scan_aarch64.S)
-            define=SCORCH_AARCH64_ASM
-            asm=benchmarks/native/count_aarch64.S
-          else
-            extra=(crates/ignite-native/src/premultiply_x86_64.S crates/ignite-native/src/pixels_x86_64.S crates/ignite-native/src/scan_x86_64.S)
-            define=SCORCH_X86_64_ASM
-            asm=benchmarks/native/count_x86_64.S
-          fi
-          c++ -O3 -Wall -Wextra -Werror -std=c++17 -c benchmarks/native/prefix.cpp -o /tmp/ignite-prefix.o
-          cc -O3 -Wall -Wextra -Werror -std=c11 -D"$define" benchmarks/native/guard_pages.c benchmarks/native/count.c "$asm" "${extra[@]}" /tmp/ignite-prefix.o -o /tmp/ignite-guard
-          /tmp/ignite-guard
-      - name: Buffer guard pages (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $clang = Join-Path $env:LLVM_PATH "bin/clang.exe"
-          $cpp = Join-Path $env:LLVM_PATH "bin/clang++.exe"
-          & $cpp --target=x86_64-pc-windows-msvc -O3 -Wall -Wextra -Werror -std=c++17 -c benchmarks/native/prefix.cpp -o ignite-prefix.o
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $clang --target=x86_64-pc-windows-msvc -O3 -Wall -Wextra -Werror -std=c11 -DSCORCH_X86_64_ASM benchmarks/native/guard_pages.c benchmarks/native/count.c benchmarks/native/count_x86_64.S crates/ignite-native/src/premultiply_x86_64.S crates/ignite-native/src/pixels_x86_64.S crates/ignite-native/src/scan_x86_64.S ignite-prefix.o -o ignite-guard.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\ignite-guard.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Buffer guard pages
+        run: cargo +stable test --release --manifest-path benchmarks/native/Cargo.toml --test guard_pages -- --nocapture
       - name: Same-process backend comparison
         shell: bash
         run: |
