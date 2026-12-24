@@ -14,7 +14,7 @@ class RenderTests(unittest.TestCase):
                             ("paced", {pacing: "1"}), ("damage", {damage: "1"})]:
             painter = "reference" if mode == "reference" else "optimized"
             self.assertEqual(trial_env(mode, inherited),
-                             {"PATH": "/bin", "SCORCH_BENCH_RENDER": painter, **flags})
+                             {"PATH": "/bin", "SCORCH_BENCH_RENDER": painter, damage: "0", **flags})
 
     def test_require_timer_and_damage_proofs(self):
         default = b"Scorch software timer: default\n"

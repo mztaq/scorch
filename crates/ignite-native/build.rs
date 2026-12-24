@@ -58,6 +58,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/premultiply_x86_64.S");
     println!("cargo:rerun-if-changed=src/pixels_x86_64.S");
     println!("cargo:rerun-if-changed=src/pixels_aarch64.S");
+    println!("cargo:rerun-if-changed=src/scan_x86_64.S");
+    println!("cargo:rerun-if-changed=src/scan_aarch64.S");
     let target = env::var("TARGET").unwrap();
     let host = env::var("HOST").unwrap();
     let windows = target == "x86_64-pc-windows-msvc";
@@ -141,6 +143,14 @@ fn main() {
         };
         assemble(source.into(), &conversions);
         archive_command.arg(conversions);
+        let scans = out.join("scans.o");
+        let source = if x86 {
+            "src/scan_x86_64.S"
+        } else {
+            "src/scan_aarch64.S"
+        };
+        assemble(source.into(), &scans);
+        archive_command.arg(scans);
         archive_command.arg(&asm);
         let cfg = if x86 {
             "ignite_native_x86"

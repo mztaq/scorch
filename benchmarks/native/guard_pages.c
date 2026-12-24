@@ -84,6 +84,32 @@ int main(void) {
 #endif
 #ifdef PREMULTIPLY
     if (native_pixels) {
+        /* Each input abuts a different protected page. Reverse them as well. */
+        for (size_t len = 32; len <= 511; ++len) {
+            unsigned char *a = middle;
+            unsigned char *b = middle + page - len;
+            memset(a, 0x20, len);
+            memset(b, 0x20, len);
+            assert(scorch_changed_span(a, b, len) == 0);
+            for (size_t i = 0; i < len; ++i) {
+                b[i] = 0x80;
+                uint64_t one = ((uint64_t)(i + 1) << 32) | i;
+                assert(scorch_changed_span(a, b, len) == one);
+                assert(scorch_changed_span(b, a, len) == one);
+                if (len % 32 == 0) {
+                    assert(!scorch_ascii(b, len / 32));
+                    assert(scorch_find_byte(b, len / 32, 0x80) == i);
+                }
+                b[i] = 0x20;
+            }
+            if (len % 32 == 0) {
+                assert(scorch_ascii(b, len / 32));
+                assert(scorch_find_byte(b, len / 32, '<') == len);
+            }
+            b[0] = b[len - 1] = 1;
+            assert(scorch_changed_span(a, b, len) == (uint64_t)len << 32);
+        }
+        puts("HTML, CSS and animation span guard pages passed");
         for (size_t blocks = 0; blocks <= page / 112; ++blocks) {
             for (int edge = 0; edge < 2; ++edge) {
                 unsigned char *src = edge ? middle : middle + page - blocks * 48;

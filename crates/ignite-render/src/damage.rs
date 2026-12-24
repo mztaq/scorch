@@ -72,22 +72,11 @@ fn difference(old: &[u8], new: &[u8], stride: usize) -> Damage {
     let mut bottom = 0;
     let rows = old.chunks_exact(stride).zip(new.chunks_exact(stride));
     for (y, (a, b)) in rows.enumerate() {
-        if a == b {
-            continue;
-        }
-        top = top.min(y);
-        bottom = y + 1;
-        // The middle of an already-dirty row needs no further inspection.
-        if left > 0 {
-            if let Some(x) = a[..left].iter().zip(b).position(|(p, q)| p != q) {
-                left = x;
-            }
-        }
-        if right < stride {
-            let mut suffix = a[right..].iter().zip(&b[right..]);
-            if let Some(x) = suffix.rposition(|(p, q)| p != q) {
-                right += x + 1;
-            }
+        if let Some((start, end)) = ignite_native::scan::changed_span(a, b) {
+            top = top.min(y);
+            bottom = y + 1;
+            left = left.min(start);
+            right = right.max(end);
         }
     }
     if bottom == 0 {
