@@ -62,7 +62,7 @@ jobs:
           enable-cache: false
       - name: Apply overlay to Scorch only
         if: matrix.browser == 'scorch' && steps.package.outputs.cache-hit != 'true'
-        run: python scripts/prepare_servo.py upstream-servo
+        run: cargo run --quiet -p scorch-overlay -- upstream-servo
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         if: steps.package.outputs.cache-hit != 'true'
         id: sccache

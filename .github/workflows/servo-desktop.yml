@@ -8,7 +8,7 @@ on:
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
       - 'engine/ignite_texture.rs'
-      - 'scripts/ignite_runtime.py'
+      - 'engine/servo.patch'
       - 'crates/ignite-graph/**'
       - 'crates/ignite-predict/**'
       - 'crates/ignite-memory/**'
@@ -22,7 +22,7 @@ on:
       - 'benchmarks/test_render.py'
       - 'benchmarks/flow_sites.py'
       - 'crates/ignite-network/**'
-      - 'scripts/prepare_servo.py'
+      - 'crates/scorch-overlay/**'
       - 'crates/ignite-native/Cargo.toml'
       - 'crates/ignite-native/build.rs'
       - 'crates/ignite-native/src/**'
@@ -44,7 +44,7 @@ on:
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
       - 'engine/ignite_texture.rs'
-      - 'scripts/ignite_runtime.py'
+      - 'engine/servo.patch'
       - 'crates/ignite-graph/**'
       - 'crates/ignite-predict/**'
       - 'crates/ignite-memory/**'
@@ -58,7 +58,7 @@ on:
       - 'benchmarks/test_render.py'
       - 'benchmarks/flow_sites.py'
       - 'crates/ignite-network/**'
-      - 'scripts/prepare_servo.py'
+      - 'crates/scorch-overlay/**'
       - 'crates/ignite-native/Cargo.toml'
       - 'crates/ignite-native/build.rs'
       - 'crates/ignite-native/src/**'
@@ -127,7 +127,7 @@ jobs:
             upstream-servo/uv.lock
             upstream-servo/pyproject.toml
       - name: Apply Scorch overlay
-        run: python scripts/prepare_servo.py upstream-servo
+        run: cargo run --quiet -p scorch-overlay -- upstream-servo
       - name: Restore Servo Cargo downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         continue-on-error: true

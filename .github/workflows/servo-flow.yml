@@ -6,7 +6,7 @@ on:
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
-      - 'scripts/ignite_runtime.py'
+      - 'engine/servo.patch'
       - 'crates/ignite-graph/**'
       - 'crates/ignite-predict/**'
       - 'crates/ignite-memory/**'
@@ -14,7 +14,7 @@ on:
       - 'crates/scorch-shields/**'
       - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
-      - 'scripts/prepare_servo.py'
+      - 'crates/scorch-overlay/**'
       - 'crates/ignite-network/**'
       - '.github/workflows/servo-flow.yml'
   push:
@@ -24,7 +24,7 @@ on:
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
-      - 'scripts/ignite_runtime.py'
+      - 'engine/servo.patch'
       - 'crates/ignite-graph/**'
       - 'crates/ignite-predict/**'
       - 'crates/ignite-memory/**'
@@ -32,7 +32,7 @@ on:
       - 'crates/scorch-shields/**'
       - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
-      - 'scripts/prepare_servo.py'
+      - 'crates/scorch-overlay/**'
       - 'crates/ignite-network/**'
       - '.github/workflows/servo-flow.yml'
   workflow_dispatch:
@@ -68,8 +68,18 @@ jobs:
             upstream-servo/pyproject.toml
       - name: Apply Scorch overlay twice (idempotence)
         run: |
-          python scripts/prepare_servo.py upstream-servo
-          python scripts/prepare_servo.py upstream-servo
+          cargo run --quiet -p scorch-overlay -- upstream-servo
+          git -C upstream-servo diff --binary > "$RUNNER_TEMP/overlay-before.patch"
+          cargo run --quiet -p scorch-overlay -- upstream-servo
+          git -C upstream-servo diff --check
+          git -C upstream-servo diff --binary > "$RUNNER_TEMP/overlay-after.patch"
+          cmp "$RUNNER_TEMP/overlay-before.patch" "$RUNNER_TEMP/overlay-after.patch"
+          cmp engine/ignite_flow.rs upstream-servo/components/net/ignite_flow.rs
+          cmp engine/ignite_flow_tests.rs upstream-servo/components/net/tests/ignite_flow.rs
+          cmp engine/ignite_runtime.rs upstream-servo/components/net/ignite_runtime.rs
+          cmp engine/ignite_texture.rs upstream-servo/components/paint/ignite_texture.rs
+          cmp assets/icons/png/scorch-64.png upstream-servo/resources/servo_64.png
+          cmp assets/icons/scorch.ico upstream-servo/resources/servo.ico
       - name: Restore Servo Cargo downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         continue-on-error: true

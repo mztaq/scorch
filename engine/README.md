@@ -11,12 +11,18 @@ From the Scorch root:
 ```sh
 git clone https://github.com/servo/servo.git upstream-servo
 git -C upstream-servo checkout --detach d3c09dcb1e33f1106af961a2bb2e9db953b1edf8
-python scripts/prepare_servo.py upstream-servo
+cargo run --quiet -p scorch-overlay -- upstream-servo
 cd upstream-servo
 ./mach bootstrap --yes --skip-lints --skip-nextest
 ./mach build --locked --profile production
 ./mach package --profile production
 ```
+
+The Rust tool checks the pinned Git revision, resolves local crate paths and applies
+`engine/servo.patch` in one Git operation. A second run recognizes the installed
+patch and refreshes the four Ignite sources and two icons if needed. Use a fresh
+checkout when changing the patch or the pinned revision. Servo's upstream
+`mach` build system still uses Python.
 
 On Windows use PowerShell and .\\mach in place of ./mach. Install LLVM (clang, clang++ and llvm-lib) and put its bin directory on PATH, or set LLVM_PATH to the LLVM installation directory.
 
