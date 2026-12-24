@@ -98,10 +98,48 @@ int main(void) {
             }
         }
         puts("RGB24 expansion guard pages passed");
+        const struct {
+            void (*expand)(const unsigned char *, unsigned char *, size_t);
+            size_t stride;
+        } layouts[] = {
+            {scorch_expand_l8, 1}, {scorch_expand_la8, 2},
+            {scorch_expand_l16, 2}, {scorch_expand_la16, 4},
+            {scorch_expand_rgb16, 6}, {scorch_expand_rgba16, 8}
+        };
+        for (size_t k = 0; k < sizeof(layouts) / sizeof(layouts[0]); ++k) {
+            size_t step = 16 * layouts[k].stride;
+            for (size_t blocks = 0; blocks <= page / (step + 64); ++blocks) {
+                for (int edge = 0; edge < 2; ++edge) {
+                    unsigned char *src = edge ? middle : middle + page - blocks * step;
+                    unsigned char *dst = edge ? middle + page - blocks * 64 : middle;
+                    memset(middle, 0xcc, page);
+                    memset(src, 255, blocks * step);
+                    layouts[k].expand(src, dst, blocks);
+                    for (size_t i = 0; i < blocks * 64; ++i) assert(dst[i] == 255);
+                }
+            }
+        }
+        puts("Grayscale and 16-bit expansion guard pages passed");
         for (size_t blocks = 0; blocks <= page / 32; ++blocks) {
             size_t bytes = blocks * 32;
             unsigned char *edges[] = {middle, middle + page - bytes};
             for (int e = 0; e < 2; ++e) {
+                memset(middle, 255, page);
+                unsigned char *p = edges[e];
+                for (size_t i = 0; i < bytes; i += 4) {
+                    p[i] = 0;
+                    p[i + 3] = i % 8 ? 127 : 255;
+                }
+                scorch_swap_premultiply(p, blocks);
+                for (size_t i = 0; i < bytes; i += 4) {
+                    assert(p[i] == (i % 8 ? 127 : 255));
+                    assert(p[i + 1] == p[i] && p[i + 2] == 0 && p[i + 3] == p[i]);
+                }
+                scorch_force_opaque(p, blocks, 1);
+                scorch_force_opaque(p, blocks, 0);
+                for (size_t i = 0; i < bytes; i += 4) {
+                    assert(p[i] == 0 && p[i + 2] == (i % 8 ? 127 : 255) && p[i + 3] == 255);
+                }
                 memset(middle, 255, page);
                 assert(PREMULTIPLY(edges[e], blocks) == 1);
                 if (!blocks) continue;

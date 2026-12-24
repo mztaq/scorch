@@ -80,13 +80,19 @@ The comparison checks pixel bytes and opacity on every trial. It excludes
 buffer setup, image decompression, GPU uploads and display timing.
 
 The same dispatch handles red/blue swaps and exact 2× nearest-neighbor
-doubling. Other sizes and interpolation filters stay on the original path.
-After image orientation, static RGB8 inputs of at least 64 pixels use
-AVX2 or Apple Silicon NEON to expand 16 pixels at a time from 48 RGB bytes
-to 64 RGBA bytes with opaque alpha. Rust handles partial blocks. Small images,
-other formats, unsupported CPUs and reference mode keep Servo's conversion.
-The Linux integration test decodes a 67 by 5 RGB PNG, verifies the resulting
-bytes and checks the assembly marker on AVX2 runners.
+doubling. Canvas conversion combines swapping with premultiplication or
+forcing opaque alpha in a single pass. Unmultiplication and combinations
+that must premultiply before discarding alpha retain Servo's scalar code.
+
+After orientation, the static decoder converts L8, LA8, RGB8, L16, LA16,
+RGB16 and RGBA16 images of at least 64 pixels to straight RGBA8 in assembly.
+Each block writes 16 pixels. A partial tail reuses the final 16 input pixels
+and overwrites only identical output. The 16-bit paths round each channel
+with the equivalent of `(x + 128) / 257`. Servo still computes opacity and
+premultiplies alpha after conversion. RGBA8 retains the original buffer.
+Small images, other formats, unsupported CPUs and reference mode keep
+Servo's conversion. The Linux test compares eight PNG layouts against the
+original conversion and checks the RGB8 assembly marker on AVX2 runners.
 
 Hidden and zero-area views skip scroll replay. Showing or resizing a view
 rebuilds the root display list. WebRender retains control of element clipping

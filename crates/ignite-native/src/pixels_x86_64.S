@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0
- * AVX2. Eight pixels per block for RGBA and sixteen for RGB24.
+ * AVX2. Eight pixels per block for RGBA and sixteen for decoded images.
  */
 #ifdef __APPLE__
 #define SYMBOL(name) _##name
@@ -83,6 +83,272 @@ SYMBOL(scorch_expand_rgb):
     vmovdqu %ymm0, (DST)
     vmovdqu %ymm1, 32(DST)
     add $48, SRC
+    add $64, DST
+    dec COUNT
+    jnz 1b
+2:
+    vzeroupper
+    ret
+
+/* Convert RGBA to premultiplied BGRA in one pass. Interleave the
+ * red/blue swap with zero-extension. The other word lanes hold G and A.
+ * Use only YMM0..5, which are volatile on Windows as well as SysV. */
+.p2align 5
+.Lblue_red:
+    .byte 2,128,0,128,6,128,4,128,10,128,8,128,14,128,12,128
+    .byte 2,128,0,128,6,128,4,128,10,128,8,128,14,128,12,128
+.Laa:
+    .byte 3,128,3,128,7,128,7,128,11,128,11,128,15,128,15,128
+    .byte 3,128,3,128,7,128,7,128,11,128,11,128,15,128,15,128
+.Lbias:
+    .short 128
+.Lfactor:
+    .short 257
+.p2align 4
+.globl SYMBOL(scorch_swap_premultiply)
+SYMBOL(scorch_swap_premultiply):
+    test DST, DST
+    jz 3f
+    vpcmpeqd %ymm1, %ymm1, %ymm1
+    vpslld $24, %ymm1, %ymm1
+    vpbroadcastw .Lbias(%rip), %ymm4
+    vpbroadcastw .Lfactor(%rip), %ymm5
+1:
+    vmovdqu (SRC), %ymm0
+    vptest %ymm1, %ymm0
+    jc 4f
+    vpshufb .Laa(%rip), %ymm0, %ymm2
+    vpshufb .Lblue_red(%rip), %ymm0, %ymm3
+    vpor %ymm1, %ymm0, %ymm0
+    vpsrlw $8, %ymm0, %ymm0
+    /* The alpha lane becomes round(255 * A / 255), preserving A. */
+    vpmullw %ymm2, %ymm3, %ymm3
+    vpmullw %ymm2, %ymm0, %ymm0
+    vpaddw %ymm4, %ymm3, %ymm3
+    vpaddw %ymm4, %ymm0, %ymm0
+    vpmulhuw %ymm5, %ymm3, %ymm3
+    vpmulhuw %ymm5, %ymm0, %ymm0
+    vpsllw $8, %ymm0, %ymm0
+    vpor %ymm3, %ymm0, %ymm0
+2:
+    vmovdqu %ymm0, (SRC)
+    add $32, SRC
+    dec DST
+    jnz 1b
+3:
+    vzeroupper
+    ret
+4:
+    vpshufb .Lswap_mask(%rip), %ymm0, %ymm0
+    jmp 2b
+
+/* Canvas readback with forced opaque alpha. Choose the permutation
+ * once outside the loop, so BGRA and RGBA share a single store per block. */
+.p2align 4
+.globl SYMBOL(scorch_force_opaque)
+SYMBOL(scorch_force_opaque):
+    test DST, DST
+    jz 4f
+    vpcmpeqd %ymm1, %ymm1, %ymm1
+    vpslld $24, %ymm1, %ymm1
+    test COUNT, COUNT
+    jnz 2f
+1:
+    vpor (SRC), %ymm1, %ymm0
+    vmovdqu %ymm0, (SRC)
+    add $32, SRC
+    dec DST
+    jnz 1b
+    jmp 4f
+2:
+    vmovdqu .Lswap_mask(%rip), %ymm2
+3:
+    vpor (SRC), %ymm1, %ymm0
+    vpshufb %ymm2, %ymm0, %ymm0
+    vmovdqu %ymm0, (SRC)
+    add $32, SRC
+    dec DST
+    jnz 3b
+4:
+    vzeroupper
+    ret
+
+/* L8 and LA8. Expand four or eight source bytes per 128-bit lane.
+ * The grayscale masks copy luma into all three color channels. */
+.p2align 5
+.Lgray:
+    .byte 0,0,0,128,1,1,1,128,2,2,2,128,3,3,3,128
+    .byte 4,4,4,128,5,5,5,128,6,6,6,128,7,7,7,128
+.Lgray_alpha:
+    .byte 0,0,0,1,2,2,2,3,4,4,4,5,6,6,6,7
+    .byte 8,8,8,9,10,10,10,11,12,12,12,13,14,14,14,15
+.globl SYMBOL(scorch_expand_l8)
+SYMBOL(scorch_expand_l8):
+    test COUNT, COUNT
+    jz 2f
+    vmovdqu .Lgray(%rip), %ymm4
+    vpcmpeqd %ymm5, %ymm5, %ymm5
+    vpslld $24, %ymm5, %ymm5
+1:
+    vpbroadcastq (SRC), %ymm0
+    vpbroadcastq 8(SRC), %ymm1
+    vpshufb %ymm4, %ymm0, %ymm0
+    vpshufb %ymm4, %ymm1, %ymm1
+    vpor %ymm5, %ymm0, %ymm0
+    vpor %ymm5, %ymm1, %ymm1
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    add $16, SRC
+    add $64, DST
+    dec COUNT
+    jnz 1b
+2:
+    vzeroupper
+    ret
+
+.p2align 4
+.globl SYMBOL(scorch_expand_la8)
+SYMBOL(scorch_expand_la8):
+    test COUNT, COUNT
+    jz 2f
+    vmovdqu .Lgray_alpha(%rip), %ymm4
+1:
+    vbroadcasti128 (SRC), %ymm0
+    vbroadcasti128 16(SRC), %ymm1
+    vpshufb %ymm4, %ymm0, %ymm0
+    vpshufb %ymm4, %ymm1, %ymm1
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    add $32, SRC
+    add $64, DST
+    dec COUNT
+    jnz 1b
+2:
+    vzeroupper
+    ret
+
+/* The image crate rounds 16-bit channels with (x + 128) / 257.
+ * For t = min(x + 128, 65535), the high byte of t - (t >> 8)
+ * is exactly that quotient. Saturation only affects results already 255.
+ * Keep the result in the high byte for the grayscale shuffles. */
+.macro round16 offset, data, tmp
+    vpaddusw \offset(SRC), %ymm5, \data
+    vpsrlw $8, \data, \tmp
+    vpsubw \tmp, \data, \data
+.endm
+.p2align 5
+.Lgray16:
+    .byte 1,1,1,128,3,3,3,128,5,5,5,128,7,7,7,128
+    .byte 9,9,9,128,11,11,11,128,13,13,13,128,15,15,15,128
+.Lgray_alpha16:
+    .byte 1,1,1,3,5,5,5,7,9,9,9,11,13,13,13,15
+    .byte 1,1,1,3,5,5,5,7,9,9,9,11,13,13,13,15
+.globl SYMBOL(scorch_expand_l16)
+SYMBOL(scorch_expand_l16):
+    test COUNT, COUNT
+    jz 2f
+    vpbroadcastw .Lbias(%rip), %ymm5
+    vmovdqu .Lgray16(%rip), %ymm4
+    vpcmpeqd %ymm3, %ymm3, %ymm3
+    vpslld $24, %ymm3, %ymm3
+1:
+    round16 0, %ymm0, %ymm2
+    vperm2i128 $0x11, %ymm0, %ymm0, %ymm1
+    vperm2i128 $0x00, %ymm0, %ymm0, %ymm0
+    vpshufb %ymm4, %ymm0, %ymm0
+    vpshufb %ymm4, %ymm1, %ymm1
+    vpor %ymm3, %ymm0, %ymm0
+    vpor %ymm3, %ymm1, %ymm1
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    add $32, SRC
+    add $64, DST
+    dec COUNT
+    jnz 1b
+2:
+    vzeroupper
+    ret
+
+.p2align 4
+.globl SYMBOL(scorch_expand_la16)
+SYMBOL(scorch_expand_la16):
+    test COUNT, COUNT
+    jz 2f
+    vpbroadcastw .Lbias(%rip), %ymm5
+    vmovdqu .Lgray_alpha16(%rip), %ymm4
+1:
+    round16 0, %ymm0, %ymm2
+    round16 32, %ymm1, %ymm3
+    vpshufb %ymm4, %ymm0, %ymm0
+    vpshufb %ymm4, %ymm1, %ymm1
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    add $64, SRC
+    add $64, DST
+    dec COUNT
+    jnz 1b
+2:
+    vzeroupper
+    ret
+
+/* Pack 32 consecutive channels. vpackuswb operates lane-wise, so
+ * exchange the two middle 64-bit groups to restore the input order. */
+.macro pack32 first, second, data, tmp
+    round16 \first, \data, %ymm4
+    round16 \second, \tmp, %ymm4
+    vpsrlw $8, \data, \data
+    vpsrlw $8, \tmp, \tmp
+    vpackuswb \tmp, \data, \data
+    vpermq $0xd8, \data, \data
+.endm
+.p2align 4
+.globl SYMBOL(scorch_expand_rgba16)
+SYMBOL(scorch_expand_rgba16):
+    test COUNT, COUNT
+    jz 2f
+    vpbroadcastw .Lbias(%rip), %ymm5
+1:
+    pack32 0, 32, %ymm0, %ymm2
+    pack32 64, 96, %ymm1, %ymm3
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    add $128, SRC
+    add $64, DST
+    dec COUNT
+    jnz 1b
+2:
+    vzeroupper
+    ret
+
+.p2align 4
+.globl SYMBOL(scorch_expand_rgb16)
+SYMBOL(scorch_expand_rgb16):
+    test COUNT, COUNT
+    jz 2f
+    vpbroadcastw .Lbias(%rip), %ymm5
+    vpcmpeqd %ymm3, %ymm3, %ymm3
+    vpslld $24, %ymm3, %ymm3
+1:
+    /* Narrow exactly 96 bytes to three 16-byte groups, then assemble
+     * the four RGB triples per lane at offsets 0, 12, 24 and 36. */
+    pack32 0, 32, %ymm0, %ymm1
+    round16 64, %ymm2, %ymm4
+    vpsrlw $8, %ymm2, %ymm2
+    vextracti128 $1, %ymm2, %xmm4
+    vpackuswb %xmm4, %xmm2, %xmm2
+    vextracti128 $1, %ymm0, %xmm1
+    vpalignr $12, %xmm0, %xmm1, %xmm4
+    vinserti128 $1, %xmm4, %ymm0, %ymm0
+    vpalignr $8, %xmm1, %xmm2, %xmm1
+    vpsrldq $4, %xmm2, %xmm2
+    vinserti128 $1, %xmm2, %ymm1, %ymm1
+    vpshufb .Lrgb_mask(%rip), %ymm0, %ymm0
+    vpshufb .Lrgb_mask(%rip), %ymm1, %ymm1
+    vpor %ymm3, %ymm0, %ymm0
+    vpor %ymm3, %ymm1, %ymm1
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    add $96, SRC
     add $64, DST
     dec COUNT
     jnz 1b

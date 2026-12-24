@@ -10,6 +10,14 @@ size_t scorch_count_cpp(const unsigned char *data, size_t size, unsigned char ne
 void scorch_histogram(const unsigned char *data, size_t size, size_t *bins);
 size_t scorch_common_prefix(const unsigned char *a, const unsigned char *b, size_t size);
 void scorch_swap_rb(unsigned char *rgba, size_t blocks);
+void scorch_swap_premultiply(unsigned char *rgba, size_t blocks);
+void scorch_force_opaque(unsigned char *rgba, size_t blocks, size_t swap);
+void scorch_expand_l8(const unsigned char *src, unsigned char *dst, size_t blocks);
+void scorch_expand_la8(const unsigned char *src, unsigned char *dst, size_t blocks);
+void scorch_expand_l16(const unsigned char *src, unsigned char *dst, size_t blocks);
+void scorch_expand_la16(const unsigned char *src, unsigned char *dst, size_t blocks);
+void scorch_expand_rgb16(const unsigned char *src, unsigned char *dst, size_t blocks);
+void scorch_expand_rgba16(const unsigned char *src, unsigned char *dst, size_t blocks);
 void scorch_expand_rgb(const unsigned char *src, unsigned char *dst, size_t blocks);
 void scorch_duplicate_rgba(const unsigned char *src, unsigned char *dst, size_t blocks);
 #ifdef SCORCH_X86_64_ASM

@@ -53,27 +53,62 @@ def integrate_render(checkout, replace):
     marker = "pub(crate) fn decode_static_image("
     replace(pixels / "decoding.rs", marker, """#[test]
 fn scorch_rgb_decode_preserves_pixels() {
-    use image::ImageEncoder;
-    let rgb: Vec<u8> = (0..67 * 5 * 3).map(|i| (i * 53) as u8).collect();
-    let mut encoded = Vec::new();
-    png::PngEncoder::new(&mut encoded)
-        .write_image(&rgb, 67, 5, image::ExtendedColorType::Rgb8).unwrap();
-    let decoder = png::PngDecoder::new(Cursor::new(encoded)).unwrap();
-    let raster = decode_static_image(CorsStatus::Safe, decoder).unwrap();
-    assert!(raster.is_opaque);
-    assert_eq!((raster.metadata.width, raster.metadata.height), (67, 5));
-    let expected: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
-    assert_eq!(raster.bytes.as_slice(), expected.as_slice());
+    use image::{ExtendedColorType as Color, ImageEncoder};
+    for (layout, stride) in [
+        (Color::Rgb8, 3), (Color::L8, 1), (Color::La8, 2), (Color::Rgba8, 4),
+        (Color::L16, 2), (Color::La16, 4), (Color::Rgb16, 6), (Color::Rgba16, 8),
+    ] {
+        let raw: Vec<u8> = (0..67 * 5 * stride).map(|i| (i * 53) as u8).collect();
+        let mut encoded = Vec::new();
+        png::PngEncoder::new(&mut encoded).write_image(&raw, 67, 5, layout).unwrap();
+        let decoder = || png::PngDecoder::new(Cursor::new(encoded.as_slice())).unwrap();
+        let mut expected = DynamicImage::from_decoder(decoder()).unwrap().into_rgba8();
+        let opaque = crate::scorch_scalar_premultiply(&mut expected);
+        let raster = decode_static_image(CorsStatus::Safe, decoder()).unwrap();
+        assert_eq!(raster.is_opaque, opaque, "{layout:?}");
+        assert_eq!((raster.metadata.width, raster.metadata.height), (67, 5));
+        assert_eq!(raster.bytes.as_slice(), expected.as_raw().as_slice(), "{layout:?}");
+    }
+
+    let input: Vec<u8> = (0..67 * 4).map(|i| (i * 73) as u8).collect();
+    for swap in [false, true] {
+        for clear in [false, true] {
+            let mut expected = input.clone();
+            for pixel in expected.as_chunks_mut::<4>().0 {
+                if swap { pixel.swap(0, 2); }
+                if clear { pixel[3] = 255; }
+            }
+            let mut actual = input.clone();
+            crate::transform_inplace(&mut actual, crate::Multiply::None, swap, clear);
+            assert_eq!(actual, expected);
+        }
+    }
+    let mut expected = input.clone();
+    crate::scorch_scalar_swap_premultiply(&mut expected);
+    let mut actual = input.clone();
+    crate::rgba8_byte_swap_and_premultiply_inplace(&mut actual);
+    assert_eq!(actual, expected);
+    let mut actual = input;
+    crate::transform_inplace(&mut actual, crate::Multiply::PreMultiply, true, false);
+    assert_eq!(actual, expected);
 }
 
 """ + marker)
     replace(pixels / "decoding.rs", "    let mut rgba = dynamic_image.into_rgba8();",
-            """    let expanded = match &dynamic_image {
-        DynamicImage::ImageRgb8(rgb) => ignite_render::convert::expand_rgb(rgb.as_raw())
-            .and_then(|bytes| image::RgbaImage::from_raw(rgb.width(), rgb.height(), bytes)),
+            """    use ignite_render::convert::{Decoded, expand};
+    let expanded = match &dynamic_image {
+        DynamicImage::ImageLuma8(i) => expand(Decoded::L8(i.as_raw())),
+        DynamicImage::ImageLumaA8(i) => expand(Decoded::La8(i.as_raw())),
+        DynamicImage::ImageRgb8(i) => expand(Decoded::Rgb8(i.as_raw())),
+        DynamicImage::ImageLuma16(i) => expand(Decoded::L16(i.as_raw())),
+        DynamicImage::ImageLumaA16(i) => expand(Decoded::La16(i.as_raw())),
+        DynamicImage::ImageRgb16(i) => expand(Decoded::Rgb16(i.as_raw())),
+        DynamicImage::ImageRgba16(i) => expand(Decoded::Rgba16(i.as_raw())),
         _ => None,
     };
-    let mut rgba = expanded.unwrap_or_else(|| dynamic_image.into_rgba8());""")
+    let mut rgba = expanded
+        .and_then(|bytes| image::RgbaImage::from_raw(dynamic_image.width(), dynamic_image.height(), bytes))
+        .unwrap_or_else(|| dynamic_image.into_rgba8());""")
     # Both static and animated image decoders pass their RGBA8 frames here.
     marker = "pub fn rgba8_premultiply_inplace(pixels: &mut [u8]) -> bool {"
     replace(pixels / "lib.rs", marker, marker + """
@@ -165,6 +200,39 @@ fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {""")
 def integrate_frame_updates(checkout, replace):
     paint = checkout / "components/paint"
     pixels = checkout / "components/pixels/lib.rs"
+    marker = "pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {"
+    replace(pixels, marker, marker + """
+    use ignite_render::convert::{transform, Transform};
+    transform(pixels, Transform::SwapPremultiply, scorch_scalar_swap_premultiply)
+}
+
+fn scorch_scalar_swap_premultiply(pixels: &mut [u8]) {""")
+    # Share the same paths with generic canvas conversions. Unmultiplication
+    # and premultiply-then-clear retain Servo's exact ordering and rounding.
+    marker = """    let (chunks, remainder) = pixels.as_chunks_mut::<4>();
+    debug_assert!(remainder.is_empty());
+    for rgba in chunks {
+        match MULTIPLY {"""
+    replace(pixels, marker, """    debug_assert!(pixels.len().is_multiple_of(4));
+    if !pixels.len().is_multiple_of(4) {
+        return scorch_scalar_transform::<MULTIPLY, SWAP_RB, CLEAR_ALPHA>(pixels);
+    }
+    use ignite_render::convert::{transform, Transform};
+    match (MULTIPLY, SWAP_RB, CLEAR_ALPHA) {
+        (0, _, true) => transform(pixels, Transform::Opaque { swap: SWAP_RB },
+            scorch_scalar_transform::<0, SWAP_RB, true>),
+        (0, true, false) => rgba8_byte_swap_colors_inplace(pixels),
+        (0, false, false) => {},
+        (1, true, false) => rgba8_byte_swap_and_premultiply_inplace(pixels),
+        (1, false, false) => { rgba8_premultiply_inplace(pixels); },
+        _ => scorch_scalar_transform::<MULTIPLY, SWAP_RB, CLEAR_ALPHA>(pixels),
+    }
+}
+
+fn scorch_scalar_transform<const MULTIPLY: u8, const SWAP_RB: bool, const CLEAR_ALPHA: bool>(
+    pixels: &mut [u8],
+) {
+""" + marker)
     marker = "pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {"
     replace(pixels, marker, marker + """
     ignite_render::convert::swap_red_blue(pixels, scorch_scalar_swap)
