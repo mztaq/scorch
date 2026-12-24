@@ -32,7 +32,9 @@ pub fn double_rgba(src: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
         if !pixels::duplicate(blocks, dest) {
             return None;
         }
-        for (pixel, twice) in tail.as_chunks::<4>().0.iter().zip(rest.as_chunks_mut::<8>().0) {
+        let tail = tail.as_chunks::<4>().0;
+        let rest = rest.as_chunks_mut::<8>().0;
+        for (pixel, twice) in tail.iter().zip(rest) {
             twice[..4].copy_from_slice(pixel);
             twice[4..].copy_from_slice(pixel);
         }

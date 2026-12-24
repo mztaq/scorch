@@ -70,7 +70,8 @@ fn difference(old: &[u8], new: &[u8], stride: usize) -> Damage {
     let mut right = 0;
     let mut top = usize::MAX;
     let mut bottom = 0;
-    for (y, (a, b)) in old.chunks_exact(stride).zip(new.chunks_exact(stride)).enumerate() {
+    let rows = old.chunks_exact(stride).zip(new.chunks_exact(stride));
+    for (y, (a, b)) in rows.enumerate() {
         if a == b {
             continue;
         }
@@ -83,7 +84,8 @@ fn difference(old: &[u8], new: &[u8], stride: usize) -> Damage {
             }
         }
         if right < stride {
-            if let Some(x) = a[right..].iter().zip(&b[right..]).rposition(|(p, q)| p != q) {
+            let mut suffix = a[right..].iter().zip(&b[right..]);
+            if let Some(x) = suffix.rposition(|(p, q)| p != q) {
                 right += x + 1;
             }
         }
@@ -144,6 +146,26 @@ mod tests {
                 assert_eq!(copy, bytes[len..]);
             }
         }
+    }
+
+    #[test]
+    fn gif_patch_and_reverse_transition_are_exact() {
+        let size = 128 * 128 * 4;
+        let mut bytes = vec![0; 2 * size];
+        for y in 32..48 {
+            let index = size + 4 * (128 * y + 32);
+            bytes[index..index + 64].fill(255);
+        }
+        let rect = Damage::Rect {
+            left: 32,
+            top: 32,
+            right: 48,
+            bottom: 48,
+        };
+        let mut track = Animation::default();
+        assert_eq!(track.advance(&bytes, 128, 128, 0), Damage::Full);
+        assert_eq!(track.advance(&bytes, 128, 128, size as i32), rect);
+        assert_eq!(track.advance(&bytes, 128, 128, 0), rect);
     }
 
     #[test]

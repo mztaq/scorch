@@ -76,16 +76,23 @@ int main(void) {
     assert(mprotect(middle, page, PROT_READ | PROT_WRITE) == 0);
 #endif
 #ifdef SCORCH_X86_64_ASM
-    if (avx2) {
+#define PREMULTIPLY scorch_premultiply_avx2
+    const int native_pixels = avx2;
+#elif defined(SCORCH_AARCH64_ASM)
+#define PREMULTIPLY scorch_premultiply_neon
+    const int native_pixels = 1;
+#endif
+#ifdef PREMULTIPLY
+    if (native_pixels) {
         for (size_t blocks = 0; blocks <= page / 32; ++blocks) {
             size_t bytes = blocks * 32;
             unsigned char *edges[] = {middle, middle + page - bytes};
             for (int e = 0; e < 2; ++e) {
                 memset(middle, 255, page);
-                assert(scorch_premultiply_avx2(edges[e], blocks) == 1);
+                assert(PREMULTIPLY(edges[e], blocks) == 1);
                 if (!blocks) continue;
                 edges[e][bytes - 1] = 128;
-                assert(scorch_premultiply_avx2(edges[e], blocks) == 0);
+                assert(PREMULTIPLY(edges[e], blocks) == 0);
                 for (size_t i = 0; i < page; ++i) {
                     unsigned char *last = edges[e] + bytes - 4;
                     int changed = middle + i >= last && middle + i < last + 4;
@@ -93,7 +100,24 @@ int main(void) {
                 }
             }
         }
-        puts("RGBA8 writable AVX2 guard pages passed");
+        /* Exercise both ends of the writable page as source and destination.
+         * Keep the two disjoint even at the largest block count. */
+        for (size_t blocks = 0; blocks <= page / 96; ++blocks) {
+            for (int e = 0; e < 2; ++e) {
+                unsigned char *src = e ? middle : middle + page - blocks * 32;
+                unsigned char *dst = e ? middle + page - blocks * 64 : middle;
+                memset(middle, 0xcc, page);
+                for (size_t i = 0; i < blocks * 32; ++i) src[i] = (unsigned char)i;
+                scorch_swap_rb(src, blocks);
+                scorch_duplicate_rgba(src, dst, blocks);
+                for (size_t i = 0; i < blocks * 64; ++i) {
+                    size_t channel = i % 4;
+                    size_t swapped = channel % 2 ? channel : 2 - channel;
+                    assert(dst[i] == (unsigned char)((i / 8) * 4 + swapped));
+                }
+            }
+        }
+        puts("RGBA8 premultiply, swap and nearest doubling guard pages passed");
     }
 #endif
     for (size_t i = 0; i < page; ++i) middle[i] = (unsigned char)(i % 251);
