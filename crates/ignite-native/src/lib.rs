@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Optional isolated native byte and UTF-8 text scanning backends.
+//! Optional native byte scanning, text and pixel backends.
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -65,6 +65,20 @@ pub fn neon_available() -> bool {
     }
 }
 
+/// Premultiply complete eight-pixel blocks in place and report full opacity.
+/// None means the buffer is untouched and needs the portable implementation.
+pub fn premultiply_rgba8_blocks(blocks: &mut [[u8; 32]]) -> Option<bool> {
+    #[cfg(ignite_native_x86)]
+    {
+        ffi::premultiply(blocks)
+    }
+    #[cfg(not(ignite_native_x86))]
+    {
+        let _ = blocks;
+        None
+    }
+}
+
 /// Portable word-at-a-time scan. Each byte lane uses its own high bit,
 /// avoiding carries across lanes. No alignment or endian requirement.
 pub fn count_rust(data: &[u8], needle: u8) -> usize {
@@ -90,6 +104,8 @@ mod ffi {
         #[cfg(ignite_native_cpp)]
         fn scorch_common_prefix(a: *const u8, b: *const u8, size: usize) -> usize;
         #[cfg(ignite_native_x86)]
+        fn scorch_premultiply_avx2(data: *mut u8, blocks: usize) -> i32;
+        #[cfg(ignite_native_x86)]
         fn scorch_count_sse2(data: *const u8, size: usize, needle: u8) -> usize;
         #[cfg(ignite_native_x86)]
         fn scorch_count_avx2(data: *const u8, size: usize, needle: u8) -> usize;
@@ -109,6 +125,17 @@ mod ffi {
         fn scorch_prefix_neon(a: *const u8, b: *const u8, size: usize) -> usize;
         #[cfg(ignite_native_neon)]
         fn scorch_utf16_neon(data: *const u8, size: usize) -> usize;
+    }
+
+    #[cfg(ignite_native_x86)]
+    pub(super) fn premultiply(blocks: &mut [[u8; 32]]) -> Option<bool> {
+        if !super::avx2_available() {
+            return None;
+        }
+        // SAFETY: AVX2 is present. Each exclusively borrowed block provides
+        // exactly 32 readable and writable bytes. The leaf uses unaligned
+        // accesses, checks the count before loading, and retains no pointer.
+        Some(unsafe { scorch_premultiply_avx2(blocks.as_mut_ptr().cast(), blocks.len()) != 0 })
     }
 
     pub(super) fn c(data: &[u8], needle: u8) -> usize {

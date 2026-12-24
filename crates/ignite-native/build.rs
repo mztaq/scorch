@@ -55,6 +55,7 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed={}", source.join(file).display());
     }
+    println!("cargo:rerun-if-changed=src/premultiply_x86_64.S");
     let target = env::var("TARGET").unwrap();
     let host = env::var("HOST").unwrap();
     let windows = target == "x86_64-pc-windows-msvc";
@@ -112,19 +113,24 @@ fn main() {
     }
     archive_command.arg(&c);
     if env::var_os("CARGO_FEATURE_NATIVE_ASM").is_some() {
-        let mut compile_asm = Command::new(&cc);
-        compile_asm.arg("-c");
-        if windows {
-            compile_asm.arg("--target=x86_64-pc-windows-msvc");
-        } else {
-            compile_asm.arg("-fPIC");
-        }
-        let file = if x86 {
-            "count_x86_64.S"
-        } else {
-            "count_aarch64.S"
+        let assemble = |input: PathBuf, output: &std::path::Path| {
+            let mut command = Command::new(&cc);
+            command.arg("-c");
+            if windows {
+                command.arg("--target=x86_64-pc-windows-msvc");
+            } else {
+                command.arg("-fPIC");
+            }
+            run(command.arg(input).arg("-o").arg(output));
         };
-        run(compile_asm.arg(source.join(file)).arg("-o").arg(&asm));
+        if x86 {
+            let pixels = out.join("premultiply.o");
+            assemble("src/premultiply_x86_64.S".into(), &pixels);
+            archive_command.arg(pixels);
+            assemble(source.join("count_x86_64.S"), &asm);
+        } else {
+            assemble(source.join("count_aarch64.S"), &asm);
+        }
         archive_command.arg(&asm);
         let cfg = if x86 {
             "ignite_native_x86"

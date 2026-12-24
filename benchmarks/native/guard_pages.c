@@ -75,6 +75,27 @@ int main(void) {
     unsigned char *middle = map + page;
     assert(mprotect(middle, page, PROT_READ | PROT_WRITE) == 0);
 #endif
+#ifdef SCORCH_X86_64_ASM
+    if (avx2) {
+        for (size_t blocks = 0; blocks <= page / 32; ++blocks) {
+            size_t bytes = blocks * 32;
+            unsigned char *edges[] = {middle, middle + page - bytes};
+            for (int e = 0; e < 2; ++e) {
+                memset(middle, 255, page);
+                assert(scorch_premultiply_avx2(edges[e], blocks) == 1);
+                if (!blocks) continue;
+                edges[e][bytes - 1] = 128;
+                assert(scorch_premultiply_avx2(edges[e], blocks) == 0);
+                for (size_t i = 0; i < page; ++i) {
+                    unsigned char *last = edges[e] + bytes - 4;
+                    int changed = middle + i >= last && middle + i < last + 4;
+                    assert(middle[i] == (changed ? 128 : 255));
+                }
+            }
+        }
+        puts("RGBA8 writable AVX2 guard pages passed");
+    }
+#endif
     for (size_t i = 0; i < page; ++i) middle[i] = (unsigned char)(i % 251);
 #ifdef _WIN32
     assert(VirtualProtect(middle, page, PAGE_READONLY, &previous));

@@ -18,7 +18,7 @@ from run import free_port, request, stop, wait_until
 
 FRAMES = 90
 SCENE = """
-const total = arguments[0];
+const total = arguments[0], png = arguments[1];
 document.body.style.cssText = 'margin:0;overflow:hidden;background:#112233';
 const tiles = [];
 for (let i = 0; i < 192; i++) {
@@ -50,12 +50,44 @@ function draw() {
         }));
     }
 }
-requestAnimationFrame(draw);
+// Decode a real RGBA image before timing the animation. A non-multiple
+// of eight pixels exercises both full vector blocks and the Rust tail.
+const image = new Image();
+image.style.cssText = 'position:absolute;left:0;top:0';
+image.onload = () => {
+    if (image.naturalWidth === 127 && image.naturalHeight === 83) {
+        requestAnimationFrame(draw);
+    } else {
+        window.scorchFrames = {error: 'wrong RGBA fixture dimensions'};
+    }
+};
+image.onerror = () => { window.scorchFrames = {error: 'RGBA fixture failed to load'}; };
+document.body.prepend(image);
+image.src = png;
 return true;
 """
 
 
+def rgba_fixture():
+    from PIL import Image
+    image = Image.new("RGBA", (127, 83))
+    image.putdata([((x * 7) % 256, (y * 13) % 256, 173, (x + y * 11) % 256)
+                   for y in range(image.height) for x in range(image.width)])
+    data = io.BytesIO()
+    image.save(data, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(data.getvalue()).decode("ascii")
+
+
+def pixel_backend(log, mode, avx2):
+    expected = "avx2" if mode == "optimized" and avx2 else "scalar"
+    if f"Scorch RGBA8 backend: {expected}".encode() not in log:
+        raise RuntimeError(f"Missing RGBA8 proof for {mode} ({expected})")
+    return expected
+
+
 def frame_stats(result):
+    if "error" in result:
+        raise ValueError(result["error"])
     values = result["intervals"]
     if (result["count"], result["width"], result["left"]) != (192, 18, 8):
         raise ValueError("Incorrect final scene geometry")
@@ -100,7 +132,7 @@ def trial(binary, cwd, output, index, mode):
                 "alwaysMatch": {}, "firstMatch": [{}]}})["sessionId"]
             path = f"/session/{session}"
             request(base, path + "/url", {"url": "data:text/html,%3C!doctype%20html%3E%3Cbody%3E"})
-            request(base, path + "/execute/sync", {"script": SCENE, "args": [FRAMES]})
+            request(base, path + "/execute/sync", {"script": SCENE, "args": [FRAMES, rgba_fixture()]})
             result = wait_until(lambda: request(base, path + "/execute/sync", {
                 "script": "return window.scorchFrames || null;", "args": []}), 60)
             stats = frame_stats(result)
@@ -112,9 +144,17 @@ def trial(binary, cwd, output, index, mode):
                 with contextlib.suppress(Exception):
                     request(base, f"/session/{session}", method="DELETE", timeout=5)
             stop(proc)
-    if f"Scorch Render benchmark: {mode}".encode() not in log.read_bytes():
+    messages = log.read_bytes()
+    if f"Scorch Render benchmark: {mode}".encode() not in messages:
         raise RuntimeError(f"Missing painter proof for {mode}")
+    # On Linux CI require assembly on capable hosts. Elsewhere record the
+    # selected backend without assuming all hosts expose /proc/cpuinfo.
+    info = Path("/proc/cpuinfo")
+    avx2 = ("avx2" in info.read_text().split() if info.exists()
+            else b"Scorch RGBA8 backend: avx2" in messages)
+    backend = pixel_backend(messages, mode, avx2)
     return {"mode": mode, "trial": index, "pixels": digest, "size": size,
+            "rgbaBackend": backend,
             **stats, "intervals": result["intervals"]}
 
 
