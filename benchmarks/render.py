@@ -17,6 +17,7 @@ import tempfile
 from run import free_port, request, stop, wait_until
 
 FRAMES = 90
+MODES = ("reference", "optimized", "paced", "damage")
 SCENE = """
 const total = arguments[0], png = arguments[1];
 document.body.style.cssText = 'margin:0;overflow:hidden;background:#112233';
@@ -222,7 +223,7 @@ def animation_probe(base, path, output, name):
 
 def scroll_summary(rows):
     result = {}
-    for mode in ("reference", "optimized"):
+    for mode in MODES:
         feeds = [row["scroll"] for row in rows if row["mode"] == mode]
         stats = {key: statistics.median(r[key] for r in feeds)
                  for key in ("medianMs", "p95Ms", "over16ms", "over33ms", "callbackHz")}
@@ -233,14 +234,35 @@ def scroll_summary(rows):
     return result
 
 
+def trial_env(mode, environ):
+    if mode not in MODES:
+        raise ValueError(f"Unknown render mode: {mode}")
+    env = {k: v for k, v in environ.items() if not k.startswith("SCORCH_")}
+    env["SCORCH_BENCH_RENDER"] = "reference" if mode == "reference" else "optimized"
+    if mode == "paced":
+        env["SCORCH_EXPERIMENTAL_PACING"] = "1"
+    if mode == "damage":
+        env["SCORCH_EXPERIMENTAL_DAMAGE"] = "1"
+    return env
+
+
+def verify_experiments(messages, mode, index):
+    expected = b"paced" if mode == "paced" else b"default"
+    timers = {line.split(b"Scorch software timer: ")[1] for line in messages.splitlines()
+              if b"Scorch software timer: " in line}
+    if timers != {expected}:
+        raise RuntimeError(f"Missing or unexpected software timer for {mode}")
+    if mode != "damage" and b"Scorch texture damage:" in messages:
+        raise RuntimeError(f"Unexpected animated texture update for {mode}")
+    if index == 0 and mode == "damage" and b"Scorch texture damage: 32,32,48,48" not in messages:
+        raise RuntimeError("No proof of the 16 by 16 animated texture update")
+
+
 def trial(binary, cwd, output, index, mode):
     port = free_port()
     base = f"http://127.0.0.1:{port}"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("SCORCH_")}
-    env["SCORCH_BENCH_RENDER"] = mode
-    if mode == "optimized":
-        env["SCORCH_EXPERIMENTAL_PACING"] = "1"
-        env["SCORCH_EXPERIMENTAL_DAMAGE"] = "1"
+    env = trial_env(mode, os.environ)
+    painter = env["SCORCH_BENCH_RENDER"]
     name = f"{index}-{mode}"
     log = output / (name + ".log")
     with tempfile.TemporaryDirectory(prefix="scorch-render-") as profile, log.open("wb") as stream:
@@ -283,28 +305,27 @@ def trial(binary, cwd, output, index, mode):
                     request(base, f"/session/{session}", method="DELETE", timeout=5)
             stop(proc)
     messages = log.read_bytes()
-    if f"Scorch Render benchmark: {mode}".encode() not in messages:
+    if f"Scorch Render benchmark: {painter}".encode() not in messages:
         raise RuntimeError(f"Missing painter proof for {mode}")
     # On Linux CI require assembly on capable hosts. Elsewhere record the
     # selected backend without assuming all hosts expose /proc/cpuinfo.
     info = Path("/proc/cpuinfo")
     avx2 = ("avx2" in info.read_text().split() if info.exists()
             else b"Scorch RGBA8 backend: avx2" in messages)
-    backend = pixel_backend(messages, mode, avx2)
-    if index == 0 and mode == "optimized" and b"Scorch texture damage: 32,32,48,48" not in messages:
-        raise RuntimeError("No proof of the 16 by 16 animated texture update")
+    backend = pixel_backend(messages, painter, avx2)
+    verify_experiments(messages, mode, index)
     return {"mode": mode, "trial": index, "pixels": digest, "size": size,
             "rgbaBackend": backend, "scroll": feed,
             **stats, "intervals": result["intervals"]}
 
 
-def compare(rows):
+def compare(rows, baseline="reference", candidate="optimized"):
     samples = {(r["trial"], r["mode"]): r for r in rows}
     timings = {"medianMs": [], "p95Ms": []}
     for index in sorted({r["trial"] for r in rows}):
-        a, b = samples[index, "reference"], samples[index, "optimized"]
+        a, b = samples[index, baseline], samples[index, candidate]
         if a["pixels"] != b["pixels"] or a["size"] != b["size"]:
-            raise ValueError(f"Rendered pixels differ in trial {index}")
+            raise ValueError(f"Rendered pixels differ in trial {index}: {baseline} vs {candidate}")
         for metric in timings:
             timings[metric].append(b[metric] / a[metric])
     return {name: statistics.median(values) for name, values in timings.items()}
@@ -318,8 +339,10 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     rows = []
+    # Rotate and reverse to spread cold starts across the four configurations.
     for i in range(5):
-        modes = ["reference", "optimized"]
+        offset = i // 2
+        modes = MODES[offset:] + MODES[:offset]
         for mode in (modes if i % 2 == 0 else reversed(modes)):
             rows.append(trial(args.binary.resolve(), args.cwd.resolve(), args.output, i, mode))
             (args.output / "samples.json").write_text(json.dumps(rows, indent=2))
@@ -327,6 +350,10 @@ def main():
     summary = {"pairedIntervalRatiosOptimizedOverReference": compare(rows),
                "scrollIntervalRatiosOptimizedOverReference": compare(scroll_rows),
                "scroll": scroll_summary(rows)}
+    for experiment in ("paced", "damage"):
+        suffix = experiment.title() + "OverOptimized"
+        summary["pairedIntervalRatios" + suffix] = compare(rows, "optimized", experiment)
+        summary["scrollIntervalRatios" + suffix] = compare(scroll_rows, "optimized", experiment)
     print(json.dumps(summary), flush=True)
     (args.output / "summary.json").write_text(json.dumps(summary, indent=2))
 

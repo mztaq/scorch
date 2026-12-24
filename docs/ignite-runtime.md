@@ -70,8 +70,8 @@ Hidden and zero-area views skip scroll replay. Showing or resizing a view
 rebuilds the root display list. WebRender retains control of element clipping
 and transforms, including pinch zoom.
 
-Two experiments are off by default. The optimized Linux comparison enables
-both. Set either variable to 1 to test it separately.
+Two experiments are off by default. Set either variable to 1 to test it
+separately.
 
 - `SCORCH_EXPERIMENTAL_DAMAGE` compares successive offsets in an immutable
   animated RGBA8/BGRA8 allocation. WebRender keeps the existing texture. It
@@ -80,21 +80,29 @@ both. Set either variable to 1 to test it separately.
   Changes in layout, unsupported strides, large frames (over 1,048,576 pixels)
   and external updates retain full uploads. The framebuffer is still cleared
   in full because Servo passes a buffer age of zero.
-- `SCORCH_EXPERIMENTAL_PACING` aligns software animation callbacks to a
-  120 Hz clock. Deadlines less than a quarter-frame away move forward one
-  tick. It leaves hardware refresh drivers and non-animation timers alone.
+- `SCORCH_EXPERIMENTAL_PACING` aligns software animation callbacks to the
+  driver's frame period. The pinned Servo revision uses integer milliseconds
+  (1000 / 120 rounds down to 8 ms). If the next deadline is less than a
+  quarter period away, the timer waits a quarter period and realigns on the
+  following tick. Hardware refresh and non-animation timers are unchanged.
 
 The full Linux job uses `benchmarks/render.py` with Pillow from Servo's Python
-environment. Five alternating pairs run the original and optimized paint paths
-in fresh profiles. Each decodes a translucent 127 by 83 PNG before timing and
+environment. Each of five rounds uses four fresh browser profiles. The
+`reference` painter and the default `optimized` painter use the same stock
+timer. The `paced` and `damage` profiles each enable one experiment on the
+optimized painter. Logs must confirm the timer used in every trial. Compare
+each experiment against `optimized`. Earlier reports through PR #13 enabled
+both experiments in `optimized`, so their ratios measure different configurations.
+
+Each trial decodes a translucent 127 by 83 PNG before timing and
 checks the selected RGBA8 backend in the logs. Each animates 192 elements over 90 measured animation frame
 intervals after warmup, checks final geometry and compares decoded screenshot
 pixels. Logs must identify the selected path via `SCORCH_BENCH_RENDER`.
 Then the browser scrolls 3,600 CSS pixels through 200 image rows. The test
 checks each scroll offset, compares final screenshots and records callback
 intervals, slow frames, and Linux main-process RSS and high water mark in KiB.
-The first pair also checks both states of an animated GIF and a return to
-the initial state. The optimized log must confirm a 16×16 dirty rectangle
+The first round also checks both states of an animated GIF and a return to
+the initial state. Only the `damage` log must confirm a 16×16 dirty rectangle
 inside the 128×128 image. The test measures requested update area. GPU transfer
 bandwidth is unmeasured. A timing ratio below one means shorter intervals. No timing threshold is used.
 Software rendering and animation callbacks do not measure actual display

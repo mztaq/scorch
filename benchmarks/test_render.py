@@ -1,10 +1,33 @@
 # SPDX-License-Identifier: MPL-2.0
 import unittest
 
-from render import FRAMES, compare, frame_stats, pixel_backend, scroll_stats, scroll_summary
+from render import (FRAMES, MODES, compare, frame_stats, pixel_backend, scroll_stats,
+                    scroll_summary, trial_env, verify_experiments)
 
 
 class RenderTests(unittest.TestCase):
+    def test_modes_isolate_experiments_even_with_inherited_flags(self):
+        pacing = "SCORCH_EXPERIMENTAL_PACING"
+        damage = "SCORCH_EXPERIMENTAL_DAMAGE"
+        inherited = {pacing: "1", damage: "1", "PATH": "/bin"}
+        for mode, flags in [("reference", {}), ("optimized", {}),
+                            ("paced", {pacing: "1"}), ("damage", {damage: "1"})]:
+            painter = "reference" if mode == "reference" else "optimized"
+            self.assertEqual(trial_env(mode, inherited),
+                             {"PATH": "/bin", "SCORCH_BENCH_RENDER": painter, **flags})
+
+    def test_require_timer_and_damage_proofs(self):
+        default = b"Scorch software timer: default\n"
+        paced = b"Scorch software timer: paced\n"
+        damage = default + b"Scorch texture damage: 32,32,48,48\n"
+        verify_experiments(default, "optimized", 0)
+        verify_experiments(paced, "paced", 0)
+        verify_experiments(damage, "damage", 0)
+        for log, mode in [(b"", "reference"), (default, "paced"), (paced, "optimized"),
+                          (default + paced, "paced"), (damage, "optimized"), (default, "damage")]:
+            with self.assertRaises(RuntimeError):
+                verify_experiments(log, mode, 0)
+
     def test_pixel_backend_proof(self):
         scalar = b"Scorch RGBA8 backend: scalar"
         native = b"Scorch RGBA8 backend: avx2"
@@ -24,7 +47,7 @@ class RenderTests(unittest.TestCase):
         result = scroll_stats(sample)
         self.assertEqual(result["callbackHz"], 100)
         result["afterKiB"] = {"VmRSS": 120, "VmHWM": 150}
-        rows = [{"mode": mode, "scroll": result} for mode in ("reference", "optimized")]
+        rows = [{"mode": mode, "scroll": result} for mode in MODES]
         self.assertEqual(scroll_summary(rows)["optimized"]["VmHWMKiB"], 150)
         for change in ({"rows": 0}, {"offsets": [0] * FRAMES}, {"top": 0}, {"intervals": []}):
             with self.assertRaises(ValueError):
@@ -42,6 +65,10 @@ class RenderTests(unittest.TestCase):
              "p95Ms": 32, "pixels": "abc", "size": [800, 600]}
         b = {**a, "mode": "optimized", "p95Ms": 24}
         self.assertEqual(compare([b, a]), {"medianMs": 1, "p95Ms": .75})
+        c = {**b, "mode": "paced", "p95Ms": 12}
+        self.assertEqual(compare([a, c, b], "optimized", "paced")["p95Ms"], .5)
+        with self.assertRaises(ValueError):
+            compare([b, {**c, "pixels": "changed"}], "optimized", "paced")
         with self.assertRaises(ValueError):
             compare([a, {**b, "pixels": "changed"}])
 

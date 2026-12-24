@@ -198,10 +198,15 @@ fn scorch_scalar_swap(pixels: &mut [u8]) {""")
     replace(timer, marker, """        static CLOCK: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new();
         let clock = CLOCK.get_or_init(|| {
             let enabled = std::env::var_os("SCORCH_EXPERIMENTAL_PACING").is_some_and(|v| v == "1");
-            (enabled && !ignite_render::reference()).then(std::time::Instant::now)
+            let paced = enabled && !ignite_render::reference();
+            if std::env::var_os("SCORCH_BENCH_RENDER").is_some() {
+                let mode = if paced { "paced" } else { "default" };
+                eprintln!("Scorch software timer: {mode}");
+            }
+            paced.then(std::time::Instant::now)
         });
         let delay = clock.as_ref().map_or(FRAME_DURATION, |epoch| {
-            ignite_render::pacing::next_delay(epoch.elapsed())
+            ignite_render::pacing::next_delay(epoch.elapsed(), FRAME_DURATION)
         });
         self.queue_timer(delay, new_start_frame_callback);""")
 
