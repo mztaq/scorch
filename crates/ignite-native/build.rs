@@ -56,6 +56,8 @@ fn main() {
         println!("cargo:rerun-if-changed={}", source.join(file).display());
     }
     println!("cargo:rerun-if-changed=src/premultiply_x86_64.S");
+    println!("cargo:rerun-if-changed=src/pixels_x86_64.S");
+    println!("cargo:rerun-if-changed=src/pixels_aarch64.S");
     let target = env::var("TARGET").unwrap();
     let host = env::var("HOST").unwrap();
     let windows = target == "x86_64-pc-windows-msvc";
@@ -131,6 +133,14 @@ fn main() {
         } else {
             assemble(source.join("count_aarch64.S"), &asm);
         }
+        let conversions = out.join("conversions.o");
+        let source = if x86 {
+            "src/pixels_x86_64.S"
+        } else {
+            "src/pixels_aarch64.S"
+        };
+        assemble(source.into(), &conversions);
+        archive_command.arg(conversions);
         archive_command.arg(&asm);
         let cfg = if x86 {
             "ignite_native_x86"

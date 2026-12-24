@@ -38,10 +38,15 @@ fn measure(src: &[u8], work: &mut [u8], native: bool) -> (bool, f64) {
 }
 
 fn main() {
-    if !ignite_native::avx2_available() || ignite_render::reference() {
-        println!("Scalar fallback active. No AVX2 comparison.");
+    if !ignite_native::pixels::supported() || ignite_render::reference() {
+        println!("Scalar fallback active. No SIMD comparison.");
         return;
     }
+    let backend = if ignite_native::neon_available() {
+        "NEON"
+    } else {
+        "AVX2"
+    };
     for kind in ["opaque", "transparent", "mixed", "sparse"] {
         let mut src = vec![0; 1920 * 1080 * 4];
         for (i, pixel) in src.as_chunks_mut::<4>().0.iter_mut().enumerate() {
@@ -57,7 +62,7 @@ fn main() {
         let mut b = src.clone();
         let mut ratios = Vec::new();
         let mut scalar_ms = Vec::new();
-        let mut avx2_ms = Vec::new();
+        let mut native_ms = Vec::new();
         for trial in 0..13 {
             let (reference, optimized) = if trial % 2 == 0 {
                 (measure(&src, &mut a, false), measure(&src, &mut b, true))
@@ -70,14 +75,14 @@ fn main() {
             if trial != 0 {
                 ratios.push(reference.1 / optimized.1);
                 scalar_ms.push(reference.1 * 1000.0);
-                avx2_ms.push(optimized.1 * 1000.0);
+                native_ms.push(optimized.1 * 1000.0);
             }
         }
         let speedup = median(&mut ratios);
         let reference = median(&mut scalar_ms);
-        let avx2 = median(&mut avx2_ms);
+        let simd = median(&mut native_ms);
         println!(
-            "RGBA8 {kind} 1080p, 12 pairs: Rust {reference:.3} ms, AVX2 {avx2:.3} ms, {speedup:.3}x"
+            "RGBA8 {kind} 1080p: Rust {reference:.3} ms, {backend} {simd:.3} ms, {speedup:.3}x"
         );
     }
 }

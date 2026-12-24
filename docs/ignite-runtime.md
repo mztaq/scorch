@@ -52,17 +52,37 @@ policy flags once. Use a disposable profile when comparing experimental modes.
 batching with Servo's original map for one, two and eight painters. Times cover
 50,000 batches per sample. They do not measure browser FPS.
 
-On x86-64 Linux, Intel macOS and Windows, Ignite Render uses AVX2 for
-RGBA8 premultiplication when the CPU and OS support it. Servo calls this path
+Ignite Render uses AVX2 on supported x86-64 Linux, Intel macOS and Windows
+hosts and NEON on Apple Silicon for RGBA8 premultiplication. Servo calls this path
 while decoding static and animated images. It skips stores for opaque blocks,
 preserves alpha, and returns the same whole-image opacity flag. Servo handles
 buffers under 32 pixels, trailing pixels and unsupported targets in Rust.
 Set `SCORCH_BENCH_RENDER=reference` to force the original decoder and painter.
 
 Run `cargo run --release -p ignite-render --example rgba` to compare 12 pairs
-per alpha pattern on 1080p buffers. A scalar/AVX2 ratio above one favors AVX2.
+per alpha pattern on 1080p buffers. A scalar/SIMD ratio above one favors SIMD.
 The comparison checks pixel bytes and opacity on every trial. It excludes
 buffer setup, image decompression, GPU uploads and display timing.
+
+The same dispatch handles red/blue swaps and exact 2× nearest-neighbor
+doubling. Other sizes and interpolation filters stay on the original path.
+Hidden and zero-area views skip scroll replay. Showing or resizing a view
+rebuilds the root display list. WebRender retains control of element clipping
+and transforms, including pinch zoom.
+
+Two experiments are off by default. The optimized Linux comparison enables
+both. Set either variable to 1 to test it separately.
+
+- `SCORCH_EXPERIMENTAL_DAMAGE` compares successive offsets in an immutable
+  animated RGBA8/BGRA8 allocation. WebRender keeps the existing texture. It
+  receives a bounding rectangle for partial changes and no upload for
+  identical frames. A single cached transition supports two-frame loops.
+  Changes in layout, unsupported strides, large frames (over 1,048,576 pixels)
+  and external updates retain full uploads. The framebuffer is still cleared
+  in full because Servo passes a buffer age of zero.
+- `SCORCH_EXPERIMENTAL_PACING` aligns software animation callbacks to a
+  120 Hz clock. Deadlines less than a quarter-frame away move forward one
+  tick. It leaves hardware refresh drivers and non-animation timers alone.
 
 The full Linux job uses `benchmarks/render.py` with Pillow from Servo's Python
 environment. Five alternating pairs run the original and optimized paint paths
@@ -70,7 +90,13 @@ in fresh profiles. Each decodes a translucent 127 by 83 PNG before timing and
 checks the selected RGBA8 backend in the logs. Each animates 192 elements over 90 measured animation frame
 intervals after warmup, checks final geometry and compares decoded screenshot
 pixels. Logs must identify the selected path via `SCORCH_BENCH_RENDER`.
-A timing ratio below one means shorter intervals. No timing threshold is used.
+Then the browser scrolls 3,600 CSS pixels through 200 image rows. The test
+checks each scroll offset, compares final screenshots and records callback
+intervals, slow frames, and Linux main-process RSS and high water mark in KiB.
+The first pair also checks both states of an animated GIF and a return to
+the initial state. The optimized log must confirm a 16×16 dirty rectangle
+inside the 128×128 image. The test measures requested update area. GPU transfer
+bandwidth is unmeasured. A timing ratio below one means shorter intervals. No timing threshold is used.
 Software rendering and animation callbacks do not measure actual display
 presentation or physical GPU performance.
 

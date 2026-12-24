@@ -38,6 +38,7 @@ jobs:
           ${{ fromJSON(
             github.event_name == 'workflow_dispatch' && inputs.platform == 'apple-silicon' && '["macos-15"]' ||
             github.event_name == 'workflow_dispatch' && inputs.platform == 'all' && '["ubuntu-24.04","windows-latest","macos-15-intel","macos-15"]' ||
+            github.event_name == 'pull_request' && '["ubuntu-24.04","windows-latest","macos-15-intel","macos-15"]' ||
             '["ubuntu-24.04","windows-latest","macos-15-intel"]'
           ) }}
     runs-on: ${{ matrix.os }}
@@ -89,12 +90,12 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          extra=()
           if [ "$(uname -m)" = arm64 ]; then
+            extra=(crates/ignite-native/src/pixels_aarch64.S)
             define=SCORCH_AARCH64_ASM
             asm=benchmarks/native/count_aarch64.S
           else
-            extra=(crates/ignite-native/src/premultiply_x86_64.S)
+            extra=(crates/ignite-native/src/premultiply_x86_64.S crates/ignite-native/src/pixels_x86_64.S)
             define=SCORCH_X86_64_ASM
             asm=benchmarks/native/count_x86_64.S
           fi
@@ -109,7 +110,7 @@ jobs:
           $cpp = Join-Path $env:LLVM_PATH "bin/clang++.exe"
           & $cpp --target=x86_64-pc-windows-msvc -O3 -Wall -Wextra -Werror -std=c++17 -c benchmarks/native/prefix.cpp -o ignite-prefix.o
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $clang --target=x86_64-pc-windows-msvc -O3 -Wall -Wextra -Werror -std=c11 -DSCORCH_X86_64_ASM benchmarks/native/guard_pages.c benchmarks/native/count.c benchmarks/native/count_x86_64.S crates/ignite-native/src/premultiply_x86_64.S ignite-prefix.o -o ignite-guard.exe
+          & $clang --target=x86_64-pc-windows-msvc -O3 -Wall -Wextra -Werror -std=c11 -DSCORCH_X86_64_ASM benchmarks/native/guard_pages.c benchmarks/native/count.c benchmarks/native/count_x86_64.S crates/ignite-native/src/premultiply_x86_64.S crates/ignite-native/src/pixels_x86_64.S ignite-prefix.o -o ignite-guard.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\ignite-guard.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

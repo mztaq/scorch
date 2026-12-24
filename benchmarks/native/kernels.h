@@ -9,6 +9,8 @@ size_t scorch_count_c(const unsigned char *data, size_t size, unsigned char need
 size_t scorch_count_cpp(const unsigned char *data, size_t size, unsigned char needle);
 void scorch_histogram(const unsigned char *data, size_t size, size_t *bins);
 size_t scorch_common_prefix(const unsigned char *a, const unsigned char *b, size_t size);
+void scorch_swap_rb(unsigned char *rgba, size_t blocks);
+void scorch_duplicate_rgba(const unsigned char *src, unsigned char *dst, size_t blocks);
 #ifdef SCORCH_X86_64_ASM
 int scorch_premultiply_avx2(unsigned char *rgba, size_t blocks);
 size_t scorch_count_sse2(const unsigned char *data, size_t size, unsigned char needle);
@@ -20,6 +22,7 @@ size_t scorch_utf16_avx2(const unsigned char *data, size_t size);
 size_t scorch_utf16_avx512(const unsigned char *data, size_t size);
 #endif
 #ifdef SCORCH_AARCH64_ASM
+int scorch_premultiply_neon(unsigned char *rgba, size_t blocks);
 size_t scorch_count_neon(const unsigned char *data, size_t size, unsigned char needle);
 size_t scorch_prefix_neon(const unsigned char *a, const unsigned char *b, size_t size);
 size_t scorch_utf16_neon(const unsigned char *data, size_t size);

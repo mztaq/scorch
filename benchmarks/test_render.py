@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
 import unittest
 
-from render import FRAMES, compare, frame_stats, pixel_backend
+from render import FRAMES, compare, frame_stats, pixel_backend, scroll_stats, scroll_summary
 
 
 class RenderTests(unittest.TestCase):
     def test_pixel_backend_proof(self):
         scalar = b"Scorch RGBA8 backend: scalar"
         native = b"Scorch RGBA8 backend: avx2"
+        self.assertEqual(pixel_backend(b"Scorch RGBA8 backend: neon", "optimized", False), "neon")
         self.assertEqual(pixel_backend(scalar, "reference", True), "scalar")
         self.assertEqual(pixel_backend(scalar, "optimized", False), "scalar")
         self.assertEqual(pixel_backend(native, "optimized", True), "avx2")
@@ -16,6 +17,18 @@ class RenderTests(unittest.TestCase):
                 pixel_backend(log, mode, True)
         with self.assertRaises(ValueError):
             frame_stats({"error": "RGBA fixture failed to load"})
+
+    def test_scroll_measurements_require_real_motion(self):
+        sample = {"rows": 200, "height": 20000, "top": FRAMES * 40, "intervals": [10] * FRAMES,
+                  "offsets": [40 * (i + 1) for i in range(FRAMES)]}
+        result = scroll_stats(sample)
+        self.assertEqual(result["callbackHz"], 100)
+        result["afterKiB"] = {"VmRSS": 120, "VmHWM": 150}
+        rows = [{"mode": mode, "scroll": result} for mode in ("reference", "optimized")]
+        self.assertEqual(scroll_summary(rows)["optimized"]["VmHWMKiB"], 150)
+        for change in ({"rows": 0}, {"offsets": [0] * FRAMES}, {"top": 0}, {"intervals": []}):
+            with self.assertRaises(ValueError):
+                scroll_stats({**sample, **change})
 
     def test_frame_statistics_and_missing_samples(self):
         scene = {"width": 18, "left": 8, "count": 192, "intervals": [16] * 85 + [36] * 5}

@@ -135,6 +135,77 @@ fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {""")
         let workers = Some(Arc::new(""")
 
 
+def integrate_frame_updates(checkout, replace):
+    paint = checkout / "components/paint"
+    pixels = checkout / "components/pixels/lib.rs"
+    marker = "pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {"
+    replace(pixels, marker, marker + """
+    ignite_render::convert::swap_red_blue(pixels, scorch_scalar_swap)
+}
+
+fn scorch_scalar_swap(pixels: &mut [u8]) {""")
+    marker = "    let filter = match quality {"
+    replace(pixels, marker, """    if quality == FilterQuality::None &&
+        size.width.checked_mul(2) == Some(required_size.width) &&
+        size.height.checked_mul(2) == Some(required_size.height)
+    {
+        if let Some(scaled) = ignite_render::convert::double_rgba(pixels, size.width, size.height) {
+            return Some(scaled);
+        }
+    }
+""" + marker)
+    # Keep full-frame invalidation for canvas, video and external images.
+    painter = paint / "painter.rs"
+    shutil.copyfile(ROOT / "engine/ignite_texture.rs", paint / "ignite_texture.rs")
+    replace(paint / "lib.rs", "mod painter;", "mod painter;\nmod ignite_texture;")
+    replace(painter, "animation_image_cache: FxHashMap<ImageKey, Arc<Vec<u8>>>",
+            "animation_image_cache: FxHashMap<ImageKey, crate::ignite_texture::AnimatedTexture>")
+    replace(painter, "        is_animated_image: bool,\n    ) -> ImageData {",
+            "        is_animated_image: bool,\n        desc: webrender_api::ImageDescriptor,\n    ) -> ImageData {")
+    replace(painter, "                            is_animated_image,\n                        ),",
+            "                            is_animated_image,\n                            description,\n                        ),")
+    replace(painter, "self.animation_image_cache.insert(key, Arc::clone(&data));",
+            """self.animation_image_cache.insert(key,
+                        crate::ignite_texture::AnimatedTexture::new(Arc::clone(&data), desc));""")
+    marker = "                    txn.update_image(key, desc, data.into(), &DirtyRect::All)"
+    replace(painter, marker, """                    if let Some(entry) = self.animation_image_cache.get_mut(&key) {
+                        entry.invalidate();
+                    }
+""" + marker)
+    replace(painter, "self.animation_image_cache.get(&image_key)", "self.animation_image_cache.get_mut(&image_key)")
+    replace(painter, """                    txn.update_image(
+                        image_key,
+                        desc,
+                        ImageData::new_shared(image.clone()),
+                        &DirtyRect::All,
+                    );""", """                    if let Some(dirty) = image.update(desc) {
+                        txn.update_image(image_key, desc, ImageData::new_shared(image.bytes.clone()), &dirty);
+                    }""")
+    # Hidden roots are absent from the root display list. Servo rebuilds it
+    # (including all offsets) when a webview is shown or its viewport resizes.
+    marker = "            for details in webview_renderer.pipelines.values() {\n                for node in details.scroll_tree.nodes.iter() {"
+    replace(painter, marker, """            if !ignite_render::reference() && (webview_renderer.hidden() || webview_renderer.rect.is_empty()) {
+                continue;
+            }
+""" + marker)
+    marker = "            if webview_renderer.hidden() {\n                continue;\n            }"
+    replace(painter, marker, """            if webview_renderer.hidden() || (!ignite_render::reference() && webview_renderer.rect.is_empty()) {
+                continue;
+            }""")
+    # Leave physical vsync and non-animation timers entirely alone.
+    timer = paint / "refresh_driver.rs"
+    marker = "        self.queue_timer(FRAME_DURATION, new_start_frame_callback);"
+    replace(timer, marker, """        static CLOCK: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new();
+        let clock = CLOCK.get_or_init(|| {
+            let enabled = std::env::var_os("SCORCH_EXPERIMENTAL_PACING").is_some_and(|v| v == "1");
+            (enabled && !ignite_render::reference()).then(std::time::Instant::now)
+        });
+        let delay = clock.as_ref().map_or(FRAME_DURATION, |epoch| {
+            ignite_render::pacing::next_delay(epoch.elapsed())
+        });
+        self.queue_timer(delay, new_start_frame_callback);""")
+
+
 def integrate_resources(checkout, replace):
     net = checkout / "components/net"
     wire_crates(checkout, net, "servo-net",
@@ -244,5 +315,6 @@ def integrate_tabs(checkout, replace):
 
 def integrate(checkout, replace):
     integrate_render(checkout, replace)
+    integrate_frame_updates(checkout, replace)
     integrate_resources(checkout, replace)
     integrate_tabs(checkout, replace)

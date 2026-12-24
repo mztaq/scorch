@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Accelerate decoded image preparation and batch WebRender notifications.
 
+pub mod convert;
+pub mod damage;
+pub mod pacing;
+
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -30,7 +34,12 @@ pub fn premultiply_rgba8(pixels: &mut [u8], scalar: impl FnOnce(&mut [u8]) -> bo
     });
     if !*reference {
         if let Some(opaque) = ignite_native::premultiply_rgba8_blocks(blocks) {
-            report_pixels("avx2");
+            let backend = if ignite_native::neon_available() {
+                "neon"
+            } else {
+                "avx2"
+            };
+            report_pixels(backend);
             // The tail must still be written when the prefix is translucent.
             return scalar(tail) && opaque;
         }
