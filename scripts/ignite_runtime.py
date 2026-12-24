@@ -62,7 +62,7 @@ fn scorch_rgb_decode_preserves_pixels() {
     let raster = decode_static_image(CorsStatus::Safe, decoder).unwrap();
     assert!(raster.is_opaque);
     assert_eq!((raster.metadata.width, raster.metadata.height), (67, 5));
-    let expected: Vec<u8> = rgb.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+    let expected: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
     assert_eq!(raster.bytes.as_slice(), expected.as_slice());
 }
 

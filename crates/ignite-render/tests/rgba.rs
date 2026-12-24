@@ -122,10 +122,11 @@ fn rgb_expansion_matches_every_channel_and_tail() {
                 assert!(output.is_none());
                 continue;
             }
-            let expected: Vec<_> = rgb
-                .chunks_exact(3)
-                .flat_map(|p| [p[0], p[1], p[2], 255])
-                .collect();
+            let mut expected = Vec::new();
+            for pixel in rgb.as_chunks::<3>().0 {
+                expected.extend_from_slice(pixel);
+                expected.push(255);
+            }
             assert_eq!(output.unwrap(), expected);
         }
     }
