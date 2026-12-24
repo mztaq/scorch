@@ -23,6 +23,12 @@ pub fn priority(request: &Request, fallback: Priority) -> Priority {
         Destination::Image => Node::Image,
         _ => return fallback,
     };
+    static PROOF: std::sync::Once = std::sync::Once::new();
+    PROOF.call_once(|| {
+        if flag("SCORCH_BENCH_POLICIES") {
+            eprintln!("Scorch Graph: ranked resource");
+        }
+    });
     match ignite_graph::priority(
         node,
         request.parser_metadata == ParserMetadata::ParserInserted,

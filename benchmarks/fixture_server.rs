@@ -2,14 +2,19 @@
 // A deterministic loopback-only fixture server; no third-party dependencies.
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const HTML: &str = include_str!("fixtures/index.html");
 const JS: &str = include_str!("fixtures/workload.js");
 const CSS: &str = include_str!("fixtures/style.css");
+const ATLAS: &str = include_str!("fixtures/atlas.html");
+static ASSET_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
 fn route(path: &str) -> (u16, &'static str, Vec<u8>, &'static str) {
     match path.split('?').next().unwrap_or("") {
+        "/atlas" => (200, "text/html; charset=utf-8", ATLAS.as_bytes().to_vec(), "no-store"),
+        "/asset-count" => (200, "text/plain", ASSET_REQUESTS.load(Ordering::Relaxed).to_string().into_bytes(), "no-store"),
         "/" | "/index.html" => (200, "text/html; charset=utf-8", HTML.as_bytes().to_vec(), "no-store"),
         "/workload.js" => (200, "text/javascript; charset=utf-8", JS.as_bytes().to_vec(), "public, max-age=3600"),
         "/style.css" => (200, "text/css; charset=utf-8", CSS.as_bytes().to_vec(), "public, max-age=3600"),
@@ -61,6 +66,9 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
     let reason = match status { 200 => "OK", 204 => "No Content", _ => "Not Found" };
     write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n", body.len())?;
     if method == "GET" {
+        if status == 200 && path.starts_with("/asset/") {
+            ASSET_REQUESTS.fetch_add(1, Ordering::Relaxed);
+        }
         if delayed_asset {
             // Hold headers and body apart so early permit release is detectable.
             std::thread::sleep(Duration::from_millis(40));
@@ -103,6 +111,9 @@ mod tests {
     }
     #[test]
     fn cache_policy_is_explicit() {
+        assert_eq!(route("/atlas?visit=1").3, "no-store");
+        assert_eq!(route("/asset-count").3, "no-store");
+        assert_eq!(route("/asset/1").3, "public, max-age=3600");
         assert_eq!(route("/").3, "no-store");
         assert_eq!(route("/style.css").3, "public, max-age=3600");
         assert_eq!(route("/favicon.ico").0, 204);

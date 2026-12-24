@@ -1,0 +1,156 @@
+name: Browser comparison
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/browser-comparison.yml'
+      - 'benchmarks/browser_*.py'
+      - 'benchmarks/test_browser_*.py'
+      - 'benchmarks/flow_sites.py'
+      - 'benchmarks/fixture_server.rs'
+      - 'benchmarks/fixtures/atlas.html'
+      - 'benchmarks/fixtures/style.css'
+      - 'benchmarks/run.py'
+      - 'benchmarks/render.py'
+      - 'engine/servo-revision.txt'
+  workflow_dispatch:
+permissions:
+  contents: read
+# Let an initial production build populate both cache entries on harness edits.
+concurrency:
+  group: comparison-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [servo, scorch]
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.servo-cargo-cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Identify production inputs
+        id: inputs
+        run: |
+          revision=$(cat engine/servo-revision.txt)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          # Harness changes do not change either executable.
+          sources=$(git ls-tree -r HEAD -- Cargo.toml crates engine scripts assets benchmarks/native .github/actions/servo-linux | sha256sum | cut -d' ' -f1)
+          echo "key=compare-v1-$ImageOS-$ImageVersion-${{ runner.arch }}-${{ matrix.browser }}-$revision-$sources" >> "$GITHUB_OUTPUT"
+      - name: Reuse exact production package
+        id: package
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: browser.tar.gz
+          key: ${{ steps.inputs.outputs.key }}
+      - uses: actions/checkout@v4
+        if: steps.package.outputs.cache-hit != 'true'
+        with:
+          repository: servo/servo
+          ref: ${{ steps.inputs.outputs.revision }}
+          path: upstream-servo
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        if: steps.package.outputs.cache-hit != 'true'
+        with:
+          enable-cache: false
+      - name: Apply overlay to Scorch only
+        if: matrix.browser == 'scorch' && steps.package.outputs.cache-hit != 'true'
+        run: python scripts/prepare_servo.py upstream-servo
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
+        if: steps.package.outputs.cache-hit != 'true'
+        id: sccache
+        continue-on-error: true
+        with:
+          version: "v0.22.0"
+      - uses: ./.github/actions/servo-linux
+        if: steps.package.outputs.cache-hit != 'true'
+      - name: Build and package pinned browser
+        if: steps.package.outputs.cache-hit != 'true'
+        working-directory: upstream-servo
+        env:
+          SCCACHE_GHA_ENABLED: 'true'
+          SCCACHE_GHA_VERSION: scorch-servo-v1
+          SCCACHE_IGNORE_SERVER_IO_ERROR: '1'
+          SCCACHE_IDLE_TIMEOUT: '0'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          if [[ '${{ steps.sccache.outcome }}' == success ]]; then export RUSTC_WRAPPER=sccache; fi
+          ./mach build --locked --profile production
+          ./mach package --profile production
+          cp target/production/servo-tech-demo.tar.gz ../browser.tar.gz
+      - name: Verify package layout
+        run: |
+          tar -tzf browser.tar.gz > package-files
+          grep -Fx 'servo/servoshell' package-files
+          sha256sum browser.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparison-${{ matrix.browser }}
+          path: browser.tar.gz
+          retention-days: 3
+          if-no-files-found: error
+
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check fixture and paired analysis
+        run: |
+          rustc --edition=2021 --test benchmarks/fixture_server.rs -o /tmp/check-fixture
+          /tmp/check-fixture
+          python3 -m unittest discover -s benchmarks -p 'test_*.py'
+
+  compare:
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: comparison-*
+          path: packages
+      - name: Install Linux runtime and prepare fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pil xvfb xauth libegl1 libgl1-mesa-dri \
+            libgstreamer-plugins-bad1.0-0 libgstreamer-gl1.0-0 gstreamer1.0-plugins-base \
+            fonts-dejavu-core fonts-noto-core fonts-noto-cjk
+          rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
+          for name in servo scorch; do
+            dir="packages/comparison-$name"
+            tar -xzf "$dir/browser.tar.gz" -C "$dir"
+            "$dir/servo/servoshell" --version
+          done
+      - name: Compare local pages and public sites in fresh profiles
+        env:
+          LIVE: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          args=()
+          if [[ "$LIVE" == true ]]; then args+=(--live); fi
+          xvfb-run -a /usr/bin/python3 -u benchmarks/browser_compare.py \
+            --servo packages/comparison-servo/servo/servoshell \
+            --scorch packages/comparison-scorch/servo/servoshell \
+            --fixture /tmp/scorch-fixture --output results "${args[@]}"
+      - name: Publish comparison on the run summary
+        if: always() && hashFiles('results/report.md') != ''
+        run: cat results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-measurements
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14

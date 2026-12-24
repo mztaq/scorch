@@ -22,7 +22,15 @@ impl Mode {
     pub fn partition<T: Clone>(self, site: Option<&T>) -> Option<T> {
         match self {
             Self::Servo => None,
-            Self::Partitioned => site.cloned(),
+            Self::Partitioned => site.map(|key| {
+                static PROOF: std::sync::Once = std::sync::Once::new();
+                PROOF.call_once(|| {
+                    if std::env::var_os("SCORCH_BENCH_POLICIES").is_some_and(|v| v == "1") {
+                        eprintln!("Scorch Cache: partitioned key");
+                    }
+                });
+                key.clone()
+            }),
         }
     }
 

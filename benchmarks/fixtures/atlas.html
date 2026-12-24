@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Colour atlas</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  * { box-sizing: border-box }
+  body { background: #f3f1ec; color: #112f40; font: 15px sans-serif }
+  main { width: 860px; margin: 52px auto }
+  header, footer { display: flex; align-items: center; justify-content: space-between }
+  header { border-top: 3px solid; padding-top: 14px }
+  b, footer { font: bold 13px monospace; letter-spacing: 1px }
+  h1 { font: 56px serif; margin: 20px 0 24px }
+  section { display: grid; grid-template-columns: repeat(4, 203px); gap: 16px }
+  figure { margin: 0; height: 96px; background: white }
+  img { width: 203px; height: 64px; display: block }
+  figcaption { display: flex; justify-content: space-between; padding: 8px 12px; font: 13px monospace }
+  footer { border-top: 1px solid; padding-top: 14px; margin-top: 24px }
+</style>
+<main>
+<header><b>SCORCH / COLOUR STUDIES</b><b>VOL. 01</b></header>
+<h1>Colour atlas</h1>
+<section></section>
+<footer><span>16 SWATCHES</span><span>RGB / HEX</span></footer>
+</main>
+<script>
+  const grid = document.querySelector("section");
+  for (let n = 0; n < 16; ++n) {
+    const swatch = document.createElement("figure");
+    const image = new Image();
+    image.src = "/asset/" + n;
+    const label = document.createElement("figcaption");
+    const hex = (0x123456 + n * 7919).toString(16).toUpperCase();
+    label.innerHTML = "<span>" + String(n + 1).padStart(2, "0") + "</span><b>#" + hex + "</b>";
+    swatch.append(image, label);
+    grid.append(swatch);
+  }
+</script>
+</html>

@@ -52,3 +52,82 @@ Rust remains the default for Ignite, networking and benchmark infrastructure. C/
 ## Render and public-site checks
 
 See [Ignite runtime validation](../docs/ignite-runtime.md) for the frame-batch microbenchmark, same-binary screenshot and frame interval comparison, and opt-in live-site smoke runs. Flow comparison requires at least five resolved paired image and navigation timings per state and comparison. Optional Navigation Timing load events remain informational.
+
+## Stock Servo and Scorch on one Linux runner
+
+Use the **Browser comparison** workflow. It packages the production build from the pinned
+Servo checkout twice. Only Scorch receives the overlay. The jobs cache packages by runner
+image, source inputs and revision. Bump the cache prefix if compiler options change.
+The measurement job runs the two packages serially on one machine with software GL.
+It rejects identical executables and records their hashes, CPU count and timer resolution.
+
+Each site starts with an extra round in disposable profiles to warm shared runner
+caches. The manifest records this round under `warmups` with trial number -1.
+Warm-up values never enter the timing distributions. The job then runs seven
+measured rounds on a deterministic colour atlas. Each configuration visits
+the page in a fresh process and disposable profile, then repeats in the same session
+with a different document URL and unchanged asset URLs. The Rust server counts image
+GETs. A reduction indicates fewer requests reaching the server. It does not identify
+which cache served a resource. The job checks each image, layout, first paint, first
+contentful paint (FCP), and exact decoded pixels across all fixture screenshots.
+Missing samples or invalid fixture results fail the job.
+
+| Configuration | What it tests | Control |
+| --- | --- | --- |
+| servo | Unmodified upstream binary | Baseline |
+| default | Normal Scorch renderer and text backend | servo |
+| reference | Scorch with original paint paths | Used to isolate individual changes |
+| flow | Reference plus Flow | reference |
+| graph | Reference plus Flow and Graph | flow |
+| cache | Reference plus partitioned HTTP keys | reference |
+| combined | Default plus Flow, Graph and Cache | default and servo |
+
+Compare default with reference to isolate Render. Graph ranks resources during Flow
+admission. A standalone Graph toggle would leave it idle. Combined keeps optional
+pacing and animated texture experiments off. Benchmark logs prove which painter ran,
+Flow admissions, Graph classification and creation of partitioned keys. Logging adds
+some overhead and shows use of a path, without proving any cache hit or queue win.
+
+On same-repository PRs and manual runs the workflow also contacts servo.org and
+www.w3.org for six rounds of servo, default and combined. Forks run the fixture only.
+Every visit starts a new process. Live visits have no repeat navigation. Each mode
+occupies each position equally often across all six permutations. Failed loads, missing documents, blank frames,
+unexpected origins or absent policy evidence are recorded separately. Timing pairs
+exclude changes in viewport, title or image count, added broken images and text
+length differences over 5%. Dynamic screenshot differences are listed for review.
+If an entire site fails in each of the first two rounds, the runner skips the rest
+of that site. Remote errors produce a warning and never count as a passing pair.
+
+### Read the report
+
+Open the run summary, or open `Scorch-comparison.html` from the `browser-measurements`
+artifact for a phone-friendly view with embedded screenshots. Raw JSON records
+per-visit results, missing visits, errors and per-metric pair counts. The PNGs cover
+each sampled viewport. Profiles and raw browser logs stay out of the artifact.
+
+- Startup measures process launch through WebDriver readiness, polled every 5 ms.
+- Navigation measures WebDriver command time. Paint and FCP use browser timing entries.
+  Missing APIs or values never fall back to the navigation time.
+- CPU is the main process user plus system time during navigation, across all threads.
+  RSS samples the same process after navigation. Child processes and GPU memory are
+  excluded. CPU time on several cores may exceed elapsed time.
+- Each metric compares candidate/control in the same round. The median of ratios
+  differs from a ratio of medians. Zero and unresolved times do not enter ratios.
+  At least five usable pairs are needed for an advisory regression warning. The
+  median ratio must reach 1.10, at least 80% of pairs must be slower or larger,
+  and the median difference must reach 5 ms, 20 ms for CPU or 5 MiB for RSS.
+  These are investigation thresholds, not statistical significance tests.
+  Review raw samples before changing defaults.
+
+### Reproduce
+
+On Linux with Python 3.10+, Pillow and the Servo runtime dependencies, extract each
+archive in a separate directory. From the Scorch checkout run the following.
+Append `--live` only for the public-site comparisons.
+
+```sh
+rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
+xvfb-run -a python3 benchmarks/browser_compare.py \
+    --servo stock/servo/servoshell --scorch patched/servo/servoshell \
+    --fixture /tmp/scorch-fixture --output results
+```
