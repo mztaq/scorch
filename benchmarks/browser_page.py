@@ -12,7 +12,7 @@ HEADER = """<!doctype html>
 <style>
 *{box-sizing:border-box}
 body{margin:0 auto;padding:24px 16px 60px;max-width:920px;color:#132f3f;background:#f6f5f1;
-font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+font:16px/1.45 sans-serif;font-variant-numeric:tabular-nums}
 header{border-top:5px solid #e45021;padding-top:16px}
 h1{font:clamp(35px,6vw,56px)/1.1 Georgia,serif;margin:12px 0}
 h2{margin:38px 0 8px;letter-spacing:-.03em}
@@ -33,7 +33,8 @@ footer{margin-top:34px;font-size:14px}p{margin:10px 0}
 </style>
 <header><small>SCORCH / LINUX PRODUCTION</small><h1>Browser comparison</h1>
 <p>Stock Servo and Scorch ran on one Linux host with software rendering.
-Each first visit started with a fresh profile. The atlas also ran a second time in the same session.</p>
+After a warm-up round, each first visit started with a fresh profile.
+The atlas also ran a second time in the same session.</p>
 </header>"""
 
 

@@ -126,7 +126,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-pil xvfb xauth libegl1 libgl1-mesa-dri \
-            libgstreamer-plugins-bad1.0-0 libgstreamer-gl1.0-0 gstreamer1.0-plugins-base fonts-dejavu-core
+            libgstreamer-plugins-bad1.0-0 libgstreamer-gl1.0-0 gstreamer1.0-plugins-base \
+            fonts-dejavu-core fonts-noto-core fonts-noto-cjk
           rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
           for name in servo scorch; do
             dir="packages/comparison-$name"

@@ -61,7 +61,10 @@ image, source inputs and revision. Bump the cache prefix if compiler options cha
 The measurement job runs the two packages serially on one machine with software GL.
 It rejects identical executables and records their hashes, CPU count and timer resolution.
 
-The job runs seven rounds on a deterministic colour atlas. Each configuration visits
+Each site starts with an extra round in disposable profiles to warm shared runner
+caches. The manifest records this round under `warmups` with trial number -1.
+Warm-up values never enter the timing distributions. The job then runs seven
+measured rounds on a deterministic colour atlas. Each configuration visits
 the page in a fresh process and disposable profile, then repeats in the same session
 with a different document URL and unchanged asset URLs. The Rust server counts image
 GETs. A reduction indicates fewer requests reaching the server. It does not identify
@@ -88,7 +91,7 @@ some overhead and shows use of a path, without proving any cache hit or queue wi
 On same-repository PRs and manual runs the workflow also contacts servo.org and
 www.w3.org for six rounds of servo, default and combined. Forks run the fixture only.
 Every visit starts a new process. Live visits have no repeat navigation. Each mode
-occupies each position equally often. Failed loads, missing documents, blank frames,
+occupies each position equally often across all six permutations. Failed loads, missing documents, blank frames,
 unexpected origins or absent policy evidence are recorded separately. Timing pairs
 exclude changes in viewport, title or image count, added broken images and text
 length differences over 5%. Dynamic screenshot differences are listed for review.

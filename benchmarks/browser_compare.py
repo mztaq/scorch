@@ -183,6 +183,9 @@ def visit(browser, output, mode, site, url, trial):
 
 def order(modes, index):
     modes = list(modes)
+    # Across six live rounds, visit all permutations of the three browsers.
+    if (index // len(modes)) % 2:
+        modes.reverse()
     offset = index % len(modes)
     return modes[offset:] + modes[:offset]
 
@@ -202,18 +205,24 @@ def benchmark(args, local_url):
         "commit": os.environ.get("GITHUB_SHA"), "machine": os.uname().machine,
         "runnerImage": os.environ.get("ImageVersion"), "cpuCount": os.cpu_count(),
         "clockTicksPerSecond": os.sysconf("SC_CLK_TCK"), "features": FEATURES,
-        "live": args.live, "softwareGL": True}
+        "live": args.live, "softwareGL": True, "warmups": []}
     cases = [("atlas", local_url, tuple(FEATURES), 7)]
     if args.live:
         cases += [(urlsplit(url).hostname, url, LIVE, 6) for url in SITES]
     groups, rows, errors = [], [], []
     for site, url, modes, rounds in cases:
-        for index in range(rounds):
-            for mode in order(modes, index):
+        # The first visit on a runner pays shared font, DNS and OS cache costs.
+        # Exercise each configuration once in a disposable profile. Keep this
+        # round visible in the manifest, outside every measured distribution.
+        for index in range(-1, rounds):
+            for mode in (modes if index == -1 else order(modes, index)):
                 binary = programs["servo" if mode == "servo" else "scorch"]
                 try:
                     batch = visit(binary, output, mode, site, url, index)
-                    rows.extend(batch)
+                    if index == -1:
+                        manifest["warmups"].extend(batch)
+                    else:
+                        rows.extend(batch)
                     print(site, index, mode, round(batch[0]["navigationMs"], 2), flush=True)
                 except (OSError, ValueError, RuntimeError, KeyError, subprocess.TimeoutExpired) as exc:
                     # Do not print arbitrary error pages or untrusted WebDriver bodies.
@@ -221,7 +230,12 @@ def benchmark(args, local_url):
                     if isinstance(exc, (ValueError, RuntimeError)) and str(exc).startswith(
                             ("Missing ", "Incorrect ", "Unexpected ", "Browser failed", "Requested ")):
                         reason = str(exc)[:120]
-                    errors.append({"site": site, "trial": index, "mode": mode, "reason": reason})
+                    failure = {"site": site, "trial": index, "mode": mode, "reason": reason}
+                    if index == -1:
+                        manifest["warmups"].append(failure)
+                        print(f"::warning::Warm-up failed for {site} {mode}")
+                    else:
+                        errors.append(failure)
                     print(site, index, mode, reason, flush=True)
                 save(output, groups, rows, errors, manifest)
             if index >= 1 and not any(r["site"] == site for r in rows):

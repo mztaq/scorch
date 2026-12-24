@@ -31,6 +31,8 @@ class ConfigurationTests(unittest.TestCase):
             rows = [runner.order(modes, i) for i in range(len(modes))]
             for column in zip(*rows):
                 self.assertCountEqual(column, modes)
+        orders = {tuple(runner.order(runner.LIVE, i)) for i in range(6)}
+        self.assertEqual(len(orders), 6)
 
     def test_policy_proof(self):
         render = b"Scorch Render benchmark: optimized\n"
@@ -68,6 +70,29 @@ def row(i, mode, site="atlas"):
 
 
 class ReportTests(unittest.TestCase):
+    def test_warmup_is_recorded_but_excluded_from_every_median(self):
+        from argparse import Namespace
+
+        def sample(binary, output, mode, site, url, index):
+            return [{**row(index, mode, site), "navigationMs": 9999 if index < 0 else 100,
+                     "state": state, "screenshot": "sample.png"} for state in ("first", "repeat")]
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(runner, "visit", sample), \
+                patch("builtins.print"):
+            root = Path(folder)
+            args = Namespace(output=root, servo=root / "servo", scorch=root / "scorch", live=False)
+            args.servo.write_bytes(b"stock")
+            args.scorch.write_bytes(b"candidate")
+            (root / "sample.png").write_bytes(b"png")
+            runner.benchmark(args, "http://localhost/atlas")
+            warmups = json.loads((root / "manifest.json").read_text())["warmups"]
+            self.assertEqual(len(warmups), 14)
+            self.assertTrue(all(r["trial"] == -1 for r in warmups))
+            rows = json.loads((root / "samples.json").read_text())
+            self.assertEqual(len(rows), 98)
+            self.assertTrue(all(r["navigationMs"] == 100 for r in rows))
+            self.assertNotIn("9999", (root / "summary.json").read_text())
+
     def test_noise_and_insufficient_samples(self):
         def compare(values):
             return paired([({"cpuMs": 100}, {"cpuMs": x}) for x in values], "cpuMs")
