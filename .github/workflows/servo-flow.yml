@@ -133,4 +133,5 @@ jobs:
           SCORCH_GUARD_BLOCK: ads.test
           SCORCH_GUARD_ALLOW_SITES: news.test
         working-directory: upstream-servo
-        run: cargo test --locked -p servo-net --test main --release -- ignite_flow_ image_cache::
+        run: |
+          cargo test --locked -p servo-net --test main --release -- ignite_flow_ image_cache::

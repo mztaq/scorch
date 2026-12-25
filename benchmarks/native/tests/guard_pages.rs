@@ -339,7 +339,11 @@ fn fused_decode_and_scale_at_both_page_edges() {
                                 if step == 32 {
                                     scorch_decode_la8(src.as_ptr(), dst.as_mut_ptr(), blocks)
                                 } else {
-                                    scorch_decode_la16(src.as_ptr().cast(), dst.as_mut_ptr(), blocks)
+                                    scorch_decode_la16(
+                                        src.as_ptr().cast(),
+                                        dst.as_mut_ptr(),
+                                        blocks,
+                                    )
                                 }
                             };
                             assert_eq!(flag != 0, blocks == 0 || value == 255);
