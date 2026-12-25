@@ -36,6 +36,26 @@ ENTRY:
     jz .Ldone
     vpcmpeqd %ymm1, %ymm1, %ymm1
     vpslld $24, %ymm1, %ymm1
+    /* Opaque PNGs often still decode as RGBA. Skip complete runs of
+     * 32 opaque pixels before setting up the multiply constants. */
+    cmp $4, COUNT
+    jb .Lmixed
+.p2align 4
+.Lopaque:
+    vmovdqu (PTR), %ymm0
+    vmovdqu 64(PTR), %ymm2
+    vpand 32(PTR), %ymm0, %ymm0
+    vpand 96(PTR), %ymm2, %ymm2
+    vpand %ymm2, %ymm0, %ymm0
+    vptest %ymm1, %ymm0
+    jnc .Lmixed
+    add $128, PTR
+    sub $4, COUNT
+    cmp $4, COUNT
+    jae .Lopaque
+    test COUNT, COUNT
+    jz .Ldone
+.Lmixed:
     vpbroadcastw .Lround(%rip), %ymm4
     vpbroadcastw .Lscale(%rip), %ymm5
 .p2align 4
@@ -44,7 +64,9 @@ ENTRY:
     /* CF is set when every alpha bit is already set. Avoid the store. */
     vptest %ymm1, %ymm0
     jc .Lnext
-    xor %eax, %eax
+    mov $0, %eax
+    /* MOV preserves ZF, which detects transparent blocks with hidden RGB. */
+    jz .Ltransparent
 
     /* Duplicate A into both word lanes. Replace A with 255 before
      * multiplication so the fourth channel becomes the original A. */
@@ -69,6 +91,11 @@ ENTRY:
     add $32, PTR
     dec COUNT
     jnz .Lpixels
+    jmp .Ldone
+.Ltransparent:
+    vpxor %ymm0, %ymm0, %ymm0
+    vmovdqu %ymm0, (PTR)
+    jmp .Lnext
 .Ldone:
     vzeroupper
     ret

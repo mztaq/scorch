@@ -37,32 +37,19 @@ pub fn transform(bytes: &mut [u8], op: Transform, scalar: impl FnOnce(&mut [u8])
     scalar(bytes);
 }
 
-/// Exact nearest-neighbor doubling. A row expansion followed by one copy
-/// avoids the generic resizer's intermediate floating-point image.
+/// The image decoder consumes premultiplied pixels and an opacity flag.
+/// Other callers of expand still get straight RGBA8.
+pub fn decode_luma(input: Decoded<'_>) -> Option<(Vec<u8>, bool)> {
+    if crate::reference() {
+        return None;
+    }
+    pixels::decode_luma(input)
+}
+
+/// Produce both rows directly, without a zero fill or a second row copy.
 pub fn double_rgba(src: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    if width < 8 || height == 0 || !pixels::supported() || crate::reference() {
+    if crate::reference() {
         return None;
     }
-    let row = (width as usize).checked_mul(4)?;
-    let len = row.checked_mul(height as usize)?;
-    if len != src.len() || len > 64 * 1024 * 1024 {
-        return None;
-    }
-    let mut out = vec![0; len * 4];
-    for (input, pair) in src.chunks_exact(row).zip(out.chunks_exact_mut(row * 4)) {
-        let (first, second) = pair.split_at_mut(row * 2);
-        let (blocks, tail) = input.as_chunks::<32>();
-        let (dest, rest) = first.as_chunks_mut::<64>();
-        if !pixels::duplicate(blocks, dest) {
-            return None;
-        }
-        let tail = tail.as_chunks::<4>().0;
-        let rest = rest.as_chunks_mut::<8>().0;
-        for (pixel, twice) in tail.iter().zip(rest) {
-            twice[..4].copy_from_slice(pixel);
-            twice[4..].copy_from_slice(pixel);
-        }
-        second.copy_from_slice(first);
-    }
-    Some(out)
+    pixels::scale2(src, width as usize, height as usize)
 }

@@ -361,7 +361,35 @@ diff --git a/components/net/http_loader.rs b/components/net/http_loader.rs
 diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 --- a/components/net/image_cache.rs
 +++ b/components/net/image_cache.rs
-@@ -295,5 +295,8 @@ impl ImageBytes {
+@@ -194,14 +194,6 @@ impl AllPendingLoads {
+     }
+ 
+-    fn get_cached(
+-        &mut self,
+-        url: ServoUrl,
+-        origin: &ImmutableOrigin,
+-        cors_status: Option<CorsSettings>,
+-    ) -> CacheResult<'_> {
+-        match self
+-            .url_to_load_key
+-            .entry((url.clone(), origin.clone(), cors_status))
+-        {
++    fn get_cached(&mut self, key: ImageKey) -> CacheResult<'_> {
++        match self.url_to_load_key.entry(key) {
+             Occupied(url_entry) => {
+                 let load_key = url_entry.get();
+@@ -210,7 +202,9 @@ impl AllPendingLoads {
+             Vacant(url_entry) => {
+                 let load_key = self.keygen.next();
++                // Only a new load needs a second owner for the full key.
++                let (url, origin, cors_status) = url_entry.key().clone();
+                 url_entry.insert(load_key);
+ 
+-                let pending_load = PendingLoad::new(url, origin.clone(), cors_status);
++                let pending_load = PendingLoad::new(url, origin, cors_status);
+                 match self.loads.entry(load_key) {
+                     Occupied(_) => unreachable!(),
+@@ -295,5 +289,8 @@ impl ImageBytes {
              mem::take(own_bytes)
          };
 -        bytes.shrink_to_fit();
@@ -371,33 +399,50 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +        }
          let bytes = Arc::new(bytes);
          *self = ImageBytes::Complete(bytes.clone());
-@@ -310,5 +313,5 @@ impl ImageBytes {
+@@ -310,5 +307,5 @@ impl ImageBytes {
      fn set_capacity(&mut self, size: usize) {
          match self {
 -            ImageBytes::InProgress(items) => items.reserve(size.saturating_sub(items.len())),
 +            ImageBytes::InProgress(items) => items.reserve(size.min(1024 * 1024).saturating_sub(items.len())),
              ImageBytes::Complete(_) => error!("Want to set capacity on already completed image."),
          }
-@@ -811,6 +814,4 @@ pub struct ImageCacheFactoryImpl {
+@@ -779,12 +776,10 @@ impl ImageCacheStore {
+     fn get_completed_image_if_available(
+         &self,
+-        url: ServoUrl,
+-        origin: ImmutableOrigin,
+-        cors_setting: Option<CorsSettings>,
+-    ) -> Option<Result<(Image, ServoUrl), ()>> {
++        key: &ImageKey,
++    ) -> Option<Result<(&Image, &ServoUrl), ()>> {
+         self.completed_loads
+-            .get(&(url, origin, cors_setting))
++            .get(key)
+             .map(|completed_load| match &completed_load.image_response {
+-                ImageResponse::Loaded(image, url) => Ok((image.clone(), url.clone())),
++                ImageResponse::Loaded(image, url) => Ok((image, url)),
+                 ImageResponse::FailedToLoadOrDecode | ImageResponse::MetadataLoaded(_) => Err(()),
+             })
+@@ -811,6 +806,4 @@ pub struct ImageCacheFactoryImpl {
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<ResourceBytes>,
 -    /// Thread pool for image decoding
 -    thread_pool: Arc<ThreadPool>,
  }
  
-@@ -821,5 +822,4 @@ impl ImageCacheFactoryImpl {
+@@ -821,5 +814,4 @@ impl ImageCacheFactoryImpl {
          Self {
              broken_image_icon_data: Arc::new(broken_image_icon_data),
 -            thread_pool: ThreadPool::global(),
          }
      }
-@@ -873,5 +873,4 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
+@@ -873,5 +865,4 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
              svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
              broken_image_icon_data: self.broken_image_icon_data.clone(),
 -            thread_pool: self.thread_pool.clone(),
              usvg_options: Arc::new(opt),
              usvg_font_resolver: font_resolver.clone(),
-@@ -887,8 +886,5 @@ pub struct ImageCacheImpl {
+@@ -887,8 +878,5 @@ pub struct ImageCacheImpl {
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<ResourceBytes>,
 -    /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
@@ -407,21 +452,110 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +    /// Options and resolver for SVG rasterization.
      usvg_options: Arc<usvg::Options<'static>>,
      /// A font resolve used for resolving fonts when rasterizing SVGs.
-@@ -1134,5 +1130,5 @@ impl ImageCache for ImageCacheImpl {
+@@ -961,7 +949,7 @@ impl ImageCache for ImageCacheImpl {
+     ) -> Option<Image> {
+         let store = self.store.lock();
+-        let result = store.get_completed_image_if_available(url, origin, cors_setting);
++        let result = store.get_completed_image_if_available(&(url, origin, cors_setting));
+         match result {
+-            Some(Ok((img, _))) => Some(img),
++            Some(Ok((img, _))) => Some(img.clone()),
+             _ => None,
+         }
+@@ -974,18 +962,17 @@ impl ImageCache for ImageCacheImpl {
+         cors_setting: Option<CorsSettings>,
+     ) -> ImageCacheResult {
++        let lookup = (url, origin.clone(), cors_setting);
+         let mut store = self.store.lock();
+-        if let Some(result) =
+-            store.get_completed_image_if_available(url.clone(), origin.clone(), cors_setting)
+-        {
++        if let Some(result) = store.get_completed_image_if_available(&lookup) {
+             match result {
+                 Ok((image, image_url)) => {
+-                    debug!("{} is available", url);
++                    debug!("{} is available", lookup.0);
+                     return ImageCacheResult::Available(ImageOrMetadataAvailable::ImageAvailable {
+-                        image,
+-                        url: image_url,
++                        image: image.clone(),
++                        url: image_url.clone(),
+                     });
+                 },
+                 Err(()) => {
+-                    debug!("{} is not available", url);
++                    debug!("{} is not available", lookup.0);
+                     return ImageCacheResult::FailedToLoadOrDecode;
+                 },
+@@ -993,12 +980,10 @@ impl ImageCache for ImageCacheImpl {
+         }
  
+-        let result = store
+-            .pending_loads
+-            .get_cached(url.clone(), origin, cors_setting);
++        let result = store.pending_loads.get_cached(lookup);
+         match result {
+             CacheResult::Hit(key, pl) => match (&pl.result, &pl.metadata) {
+                 (&Some(Ok(_)), _) => ImageCacheResult::Pending(key),
+                 (&None, Some(meta)) => {
+-                    debug!("Metadata available for {} ({:?})", url, key);
++                    debug!("Metadata available for {} ({:?})", pl.url, key);
+                     ImageCacheResult::Available(ImageOrMetadataAvailable::MetadataAvailable(
+                         *meta, key,
+@@ -1006,14 +991,14 @@ impl ImageCache for ImageCacheImpl {
+                 },
+                 (&Some(Err(_)), _) | (&None, &None) => {
+-                    debug!("{} ({:?}) is still pending", url, key);
++                    debug!("{} ({:?}) is still pending", pl.url, key);
+                     ImageCacheResult::Pending(key)
+                 },
+             },
+-            CacheResult::Miss(Some((key, _pl))) => {
+-                debug!("Should be requesting {} ({:?})", url, key);
++            CacheResult::Miss(Some((key, pl))) => {
++                debug!("Should be requesting {} ({:?})", pl.url, key);
+                 ImageCacheResult::ReadyForRequest(key)
+             },
+             CacheResult::Miss(None) => {
+-                debug!("Couldn't find an entry for {}", url);
++                debug!("No pending image entry");
+                 ImageCacheResult::FailedToLoadOrDecode
+             },
+@@ -1063,6 +1048,7 @@ impl ImageCache for ImageCacheImpl {
+         svg_id: Option<Uuid>,
+     ) -> RasterizationResult {
+-        let mut store = self.store.lock();
+-        let Some(vector_image) = store.vector_images.get(&image_id).cloned() else {
++        let mut guard = self.store.lock();
++        let store = &mut *guard;
++        let Some(vector_image) = store.vector_images.get(&image_id) else {
+             warn!("Unknown image id {image_id:?} requested for rasterization");
+             return RasterizationResult::InvalidSvgParameters;
+@@ -1080,4 +1066,6 @@ impl ImageCache for ImageCacheImpl {
+         }
+ 
++        // Cached results need no additional reference to the SVG tree.
++        let vector_image = vector_image.clone();
+         if let Some(svg_id) = svg_id &&
+             let Some(old_mapped_image_id) =
+@@ -1133,6 +1121,8 @@ impl ImageCache for ImageCacheImpl {
+         }
+ 
++        // The task is registered. Release the cache lock before dispatch.
++        drop(guard);
          let store = self.store.clone();
 -        self.thread_pool.spawn(move || {
 +        ThreadPool::global().spawn(move || {
              let transform = tiny_skia::Transform::from_scale(
                  tinyskia_requested_size.width() as f32 / natural_size.width() as f32,
-@@ -1331,5 +1327,5 @@ impl ImageCache for ImageCacheImpl {
+@@ -1331,5 +1321,5 @@ impl ImageCache for ImageCacheImpl {
                          let local_store = self.store.clone();
                          let usvg_options = self.usvg_options.clone();
 -                        self.thread_pool.spawn(move || {
 +                        ThreadPool::global().spawn(move || {
                              let msg = decode_bytes_sync(
                                  key,
-@@ -1368,5 +1364,5 @@ impl ImageCache for ImageCacheImpl {
+@@ -1368,5 +1358,5 @@ impl ImageCache for ImageCacheImpl {
  
          let store = self.store.clone();
 -        self.thread_pool.spawn(move || {
@@ -822,33 +956,45 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +
  pub(crate) fn decode_static_image(
      cors_status: CorsStatus,
-@@ -271,10 +344,23 @@ pub(crate) fn decode_static_image(
+@@ -271,10 +344,32 @@ pub(crate) fn decode_static_image(
      // Without an alpha channel every pixel is opaque, so premultiplying would change nothing.
      let has_alpha = dynamic_image.color().has_alpha();
 -    let mut rgba = dynamic_image.into_rgba8();
-+    use ignite_render::convert::{Decoded, expand};
-+    let expanded = match &dynamic_image {
-+        DynamicImage::ImageLuma8(i) => expand(Decoded::L8(i.as_raw())),
-+        DynamicImage::ImageLumaA8(i) => expand(Decoded::La8(i.as_raw())),
-+        DynamicImage::ImageRgb8(i) => expand(Decoded::Rgb8(i.as_raw())),
-+        DynamicImage::ImageLuma16(i) => expand(Decoded::L16(i.as_raw())),
-+        DynamicImage::ImageLumaA16(i) => expand(Decoded::La16(i.as_raw())),
-+        DynamicImage::ImageRgb16(i) => expand(Decoded::Rgb16(i.as_raw())),
-+        DynamicImage::ImageRgba16(i) => expand(Decoded::Rgba16(i.as_raw())),
++    use ignite_render::convert::{Decoded, decode_luma, expand};
++    let (width, height) = (dynamic_image.width(), dynamic_image.height());
++    // LA kernels return finished pixels plus opacity. Never multiply them twice.
++    let fused = match &dynamic_image {
++        DynamicImage::ImageLumaA8(i) => decode_luma(Decoded::La8(i.as_raw())),
++        DynamicImage::ImageLumaA16(i) => decode_luma(Decoded::La16(i.as_raw())),
 +        _ => None,
 +    };
-+    let mut rgba = expanded
-+        .and_then(|bytes| image::RgbaImage::from_raw(dynamic_image.width(), dynamic_image.height(), bytes))
-+        .unwrap_or_else(|| dynamic_image.into_rgba8());
++    let (rgba, is_opaque) = if let Some((bytes, opaque)) = fused {
++        #[cfg(test)]
++        eprintln!("Scorch Render: fused {:?}", dynamic_image.color());
++        (image::RgbaImage::from_raw(width, height, bytes)?, opaque)
++    } else {
++        let expanded = match &dynamic_image {
++            DynamicImage::ImageLuma8(i) => expand(Decoded::L8(i.as_raw())),
++            DynamicImage::ImageRgb8(i) => expand(Decoded::Rgb8(i.as_raw())),
++            DynamicImage::ImageLuma16(i) => expand(Decoded::L16(i.as_raw())),
++            DynamicImage::ImageRgb16(i) => expand(Decoded::Rgb16(i.as_raw())),
++            DynamicImage::ImageRgba16(i) => expand(Decoded::Rgba16(i.as_raw())),
++            _ => None,
++        };
++        let mut rgba = expanded
++            .and_then(|bytes| image::RgbaImage::from_raw(width, height, bytes))
++            .unwrap_or_else(|| dynamic_image.into_rgba8());
  
-     // Store pre-multiplied data as that prevents having to do conversions of the data at later
-     // times. This does cause an issue with some canvas APIs. See:
-     // https://github.com/servo/servo/issues/40257
+-    // Store pre-multiplied data as that prevents having to do conversions of the data at later
+-    // times. This does cause an issue with some canvas APIs. See:
+-    // https://github.com/servo/servo/issues/40257
 -    let is_opaque = !has_alpha || rgba8_premultiply_inplace(&mut rgba);
-+    let is_opaque = !has_alpha || scorch_decode_alpha(&mut rgba);
++        let is_opaque = !has_alpha || scorch_decode_alpha(&mut rgba);
++        (rgba, is_opaque)
++    };
  
      let frame = ImageFrame {
-@@ -300,4 +386,20 @@ pub(crate) fn decode_static_image(
+@@ -300,4 +395,20 @@ pub(crate) fn decode_static_image(
  }
  
 +fn scorch_decode_alpha(bytes: &mut [u8]) -> bool {
@@ -869,21 +1015,21 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +
  pub(crate) fn decode_animated_image<'a, T>(
      cors_status: CorsStatus,
-@@ -313,5 +415,5 @@ where
+@@ -313,5 +424,5 @@ where
      // send the frame iterator into an infinite loop. See
      // <https://github.com/image-rs/image/issues/2442>.
 -    let mut frame_data = vec![];
 +    let mut bytes = Vec::new();
      let mut total_number_of_bytes = 0;
      let mut is_opaque = true;
-@@ -334,5 +436,5 @@ where
+@@ -334,5 +445,5 @@ where
              // times. This does cause an issue with some canvas APIs. See:
              // https://github.com/servo/servo/issues/40257
 -            is_opaque = rgba8_premultiply_inplace(animated_frame.buffer_mut()) && is_opaque;
 +            is_opaque = scorch_decode_alpha(animated_frame.buffer_mut()) && is_opaque;
  
              let frame_start = total_number_of_bytes;
-@@ -352,5 +454,10 @@ where
+@@ -352,5 +463,10 @@ where
              };
  
 -            frame_data.push(animated_frame);
@@ -895,7 +1041,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +            }
  
              Some(frame)
-@@ -363,8 +470,7 @@ where
+@@ -363,8 +479,7 @@ where
      }
  
 -    // Coalesce the frame data into one single shared memory region.

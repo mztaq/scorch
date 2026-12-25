@@ -13,6 +13,9 @@ use region::Protection;
 
 type Expand = unsafe extern "C" fn(*const u8, *mut u8, usize);
 unsafe extern "C" {
+    fn scorch_scale2_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
+    fn scorch_decode_la8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
+    fn scorch_decode_la16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
     fn scorch_find_byte(data: *const u8, blocks: usize, needle: u8) -> usize;
     fn scorch_ascii(data: *const u8, blocks: usize) -> i32;
     fn scorch_swap_premultiply(data: *mut u8, blocks: usize);
@@ -301,6 +304,67 @@ fn conversion_boundaries() {
                                 255
                             }
                         );
+                    }
+                }
+            }
+        },
+        |_| {},
+    );
+}
+
+#[test]
+fn fused_decode_and_scale_at_both_page_edges() {
+    if !native::pixels::supported() {
+        return;
+    }
+    guarded(
+        |page| {
+            let (left, right) = page.split_at_mut(page.len() / 2);
+            for reverse in [false, true] {
+                for blocks in 0..=left.len() / 64 {
+                    for step in [32, 64] {
+                        let (src, dst) = if reverse {
+                            let end = right.len() - blocks * step;
+                            (&mut right[end..], &mut left[..blocks * 64])
+                        } else {
+                            let end = right.len() - blocks * 64;
+                            (&mut left[..blocks * step], &mut right[end..])
+                        };
+                        for value in [0, 255] {
+                            src.fill(value);
+                            dst.fill(123);
+                            // SAFETY: exact disjoint spans, u16 input aligned by page
+                            // and 64-byte steps. The CPU was checked above.
+                            let flag = unsafe {
+                                if step == 32 {
+                                    scorch_decode_la8(src.as_ptr(), dst.as_mut_ptr(), blocks)
+                                } else {
+                                    scorch_decode_la16(src.as_ptr().cast(), dst.as_mut_ptr(), blocks)
+                                }
+                            };
+                            assert_eq!(flag != 0, blocks == 0 || value == 255);
+                            assert!(dst.iter().all(|&v| v == value));
+                        }
+                    }
+                }
+                for width in 8..=39 {
+                    let n = width * 3 * 4;
+                    let (src, dst) = if reverse {
+                        let end = right.len() - n;
+                        (&mut right[end..], &mut left[..n * 4])
+                    } else {
+                        let end = right.len() - n * 4;
+                        (&mut left[..n], &mut right[end..])
+                    };
+                    for (i, b) in src.iter_mut().enumerate() {
+                        *b = i as u8;
+                    }
+                    dst.fill(123);
+                    // SAFETY: exactly three input rows and six doubled output rows.
+                    unsafe { scorch_scale2_rgba(src.as_ptr(), dst.as_mut_ptr(), width, 3) };
+                    for (i, &v) in dst.iter().enumerate() {
+                        let pixel = i / (16 * width) * width + i / 8 % width;
+                        assert_eq!(v, src[pixel * 4 + i % 4]);
                     }
                 }
             }

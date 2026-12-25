@@ -66,21 +66,26 @@ impl Animation {
 }
 
 fn difference(old: &[u8], new: &[u8], stride: usize) -> Damage {
-    let mut left = stride;
-    let mut right = 0;
-    let mut top = usize::MAX;
-    let mut bottom = 0;
-    let rows = old.chunks_exact(stride).zip(new.chunks_exact(stride));
-    for (y, (a, b)) in rows.enumerate() {
-        if let Some((start, end)) = ignite_native::scan::changed_span(a, b) {
-            top = top.min(y);
-            bottom = y + 1;
-            left = left.min(start);
-            right = right.max(end);
-        }
-    }
-    if bottom == 0 {
+    // One bounded scan skips equal rows above and below a changed patch.
+    // The exclusive end might be exactly on a row boundary.
+    let Some((start, end)) = ignite_native::scan::changed_span(old, new) else {
         return Damage::Unchanged;
+    };
+    let top = start / stride;
+    let bottom = end.div_ceil(stride);
+    let mut left = start % stride;
+    let mut right = end - (bottom - 1) * stride;
+    if bottom > top + 1 {
+        for y in top..bottom {
+            if left < 4 && right > stride - 4 {
+                break;
+            }
+            let row = y * stride..(y + 1) * stride;
+            if let Some((a, b)) = ignite_native::scan::changed_span(&old[row.clone()], &new[row]) {
+                left = left.min(a);
+                right = right.max(b);
+            }
+        }
     }
     let left = left / 4;
     let right = right.div_ceil(4);
@@ -155,6 +160,31 @@ mod tests {
         assert_eq!(track.advance(&bytes, 128, 128, 0), Damage::Full);
         assert_eq!(track.advance(&bytes, 128, 128, size as i32), rect);
         assert_eq!(track.advance(&bytes, 128, 128, 0), rect);
+    }
+
+    #[test]
+    fn frame_edges_match_exact_pixel_bounds() {
+        for width in [1, 7, 17, 33, 65, 127, 257] {
+            let height = 13;
+            let old = vec![0; width * height * 4];
+            let mut new = old.clone();
+            for x in 0..width {
+                let y = width - x - 1;
+                let a = (3 * width + x) * 4;
+                let b = (8 * width + y) * 4 + 3;
+                new[a] = 1;
+                new[b] = 2;
+                let rect = Damage::Rect {
+                    left: x.min(y) as i32,
+                    right: x.max(y) as i32 + 1,
+                    top: 3,
+                    bottom: 9,
+                };
+                assert_eq!(difference(&old, &new, width * 4), rect);
+                new[a] = 0;
+                new[b] = 0;
+            }
+        }
     }
 
     #[test]

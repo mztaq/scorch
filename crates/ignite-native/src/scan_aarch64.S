@@ -22,7 +22,42 @@ _scorch_find_byte:
     cbnz x4, 3f
     add x3, x3, #16
     subs x1, x1, #1
-    b.ne 1b
+    b.eq 4f
+    cmp x1, #4
+    b.lo 1b
+    /* Probe eight vectors together for long runs between HTML tags.
+     * Keep x0 at the start until the group is known to be empty.
+     * A hit returns to the ordered nibble search, including the tail. */
+.p2align 4
+5:
+    ldp q1, q2, [x0]
+    ldp q3, q4, [x0, #32]
+    ldp q16, q17, [x0, #64]
+    ldp q18, q19, [x0, #96]
+    cmeq v1.16b, v1.16b, v0.16b
+    cmeq v2.16b, v2.16b, v0.16b
+    cmeq v3.16b, v3.16b, v0.16b
+    cmeq v4.16b, v4.16b, v0.16b
+    cmeq v16.16b, v16.16b, v0.16b
+    cmeq v17.16b, v17.16b, v0.16b
+    cmeq v18.16b, v18.16b, v0.16b
+    cmeq v19.16b, v19.16b, v0.16b
+    orr v1.16b, v1.16b, v2.16b
+    orr v3.16b, v3.16b, v4.16b
+    orr v16.16b, v16.16b, v17.16b
+    orr v18.16b, v18.16b, v19.16b
+    orr v1.16b, v1.16b, v3.16b
+    orr v16.16b, v16.16b, v18.16b
+    orr v1.16b, v1.16b, v16.16b
+    umaxv b1, v1.16b
+    umov w4, v1.b[0]
+    cbnz w4, 1b
+    add x0, x0, #128
+    add x3, x3, #128
+    sub x1, x1, #4
+    cmp x1, #4
+    b.hs 5b
+    cbnz x1, 1b
     b 4f
 3:
     rbit x4, x4
@@ -35,6 +70,30 @@ _scorch_find_byte:
 .p2align 4
 .globl _scorch_ascii
 _scorch_ascii:
+    cmp x1, #4
+    b.lo 6f
+    /* Fold 128 bytes before moving a single high-bit test to a GPR. */
+.p2align 4
+5:
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+    ldp q4, q5, [x0, #64]
+    ldp q6, q7, [x0, #96]
+    orr v0.16b, v0.16b, v1.16b
+    orr v2.16b, v2.16b, v3.16b
+    orr v4.16b, v4.16b, v5.16b
+    orr v6.16b, v6.16b, v7.16b
+    orr v0.16b, v0.16b, v2.16b
+    orr v4.16b, v4.16b, v6.16b
+    orr v0.16b, v0.16b, v4.16b
+    umaxv b0, v0.16b
+    umov w3, v0.b[0]
+    tbnz w3, #7, 4f
+    add x0, x0, #128
+    sub x1, x1, #4
+    cmp x1, #4
+    b.hs 5b
+6:
     cmp x1, #2
     b.lo 2f
 1:
@@ -46,8 +105,6 @@ _scorch_ascii:
     umov w3, v4.b[0]
     tbnz w3, #7, 4f
     sub x1, x1, #2
-    cmp x1, #2
-    b.hs 1b
 2:
     cbz x1, 3f
     ld1 {v0.16b, v1.16b}, [x0]
@@ -72,6 +129,29 @@ _scorch_changed_span:
     b.lo 5f
     sub x2, x2, #16
     mov x3, #0
+    /* Leave one vector for the exact search, including unaligned ends. */
+6:
+    sub x6, x2, x3
+    cmp x6, #64
+    b.lo 1f
+    add x6, x0, x3
+    add x7, x1, x3
+    ldp q0, q1, [x6]
+    ldp q2, q3, [x6, #32]
+    ldp q4, q5, [x7]
+    ldp q6, q7, [x7, #32]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v5.16b
+    eor v2.16b, v2.16b, v6.16b
+    eor v3.16b, v3.16b, v7.16b
+    orr v0.16b, v0.16b, v1.16b
+    orr v2.16b, v2.16b, v3.16b
+    orr v0.16b, v0.16b, v2.16b
+    umaxv b0, v0.16b
+    umov w6, v0.b[0]
+    cbnz w6, 1f
+    add x3, x3, #64
+    b 6b
 1:
     ldr q0, [x0, x3]
     ldr q1, [x1, x3]
@@ -92,6 +172,28 @@ _scorch_changed_span:
     add x5, x3, x5, lsr #2
     cmp x3, x2
     b.eq 4f
+7:
+    sub x6, x2, x3
+    cmp x6, #64
+    b.lo 3f
+    add x6, x0, x2
+    add x7, x1, x2
+    ldp q0, q1, [x6, #-48]
+    ldp q2, q3, [x6, #-16]
+    ldp q4, q5, [x7, #-48]
+    ldp q6, q7, [x7, #-16]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v5.16b
+    eor v2.16b, v2.16b, v6.16b
+    eor v3.16b, v3.16b, v7.16b
+    orr v0.16b, v0.16b, v1.16b
+    orr v2.16b, v2.16b, v3.16b
+    orr v0.16b, v0.16b, v2.16b
+    umaxv b0, v0.16b
+    umov w6, v0.b[0]
+    cbnz w6, 3f
+    sub x2, x2, #64
+    b 7b
 3:
     ldr q0, [x0, x2]
     ldr q1, [x1, x2]

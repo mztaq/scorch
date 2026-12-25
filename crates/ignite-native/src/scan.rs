@@ -100,6 +100,21 @@ mod tests {
     }
 
     #[test]
+    fn multiple_matches_preserve_address_order_and_partial_groups() {
+        for n in [159, 160, 161, 255, 256, 287, 288, 289, 1025] {
+            let mut data = vec![b'a'; n];
+            for i in 0..n {
+                data[i] = b'<';
+                data[n - 1] = b'<';
+                assert_eq!(find(&data, b'<'), Some(i));
+                data[i] = b'a';
+                data[n - 1] = b'a';
+            }
+            assert_eq!(find(&data, b'<'), None);
+        }
+    }
+
+    #[test]
     fn css_never_borrows_non_ascii_or_encoding_declarations() {
         let mut data = [b'a'; 319];
         if crate::pixels::supported() {
