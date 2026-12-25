@@ -11,7 +11,7 @@ fn policy() {
             count_backend(),
             Backend::Assembly | Backend::Avx2 | Backend::Neon
         ));
-        assert_eq!(histogram_backend(), Backend::C);
+        assert_eq!(histogram_backend(), Backend::Assembly);
         assert!(prefix_is_native());
     }
     if std::env::var_os("IGNITE_CORE_EXPECT_RUST").is_some() {

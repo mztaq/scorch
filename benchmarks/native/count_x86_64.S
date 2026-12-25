@@ -21,6 +21,73 @@
 #define ARGS3
 #endif
 .text
+/* bins is a separate, zeroed array of 256 machine words. */
+.p2align 4
+.globl SYMBOL(scorch_histogram)
+SYMBOL(scorch_histogram):
+    ARGS3
+    cmp $4, ARG1
+    jb .Lhist_tail
+.Lhist_four:
+    movzbl (ARG0), %eax
+    movzbl 1(ARG0), %ecx
+    incq (%rdx,%rax,8)
+    incq (%rdx,%rcx,8)
+    movzbl 2(ARG0), %eax
+    movzbl 3(ARG0), %ecx
+    incq (%rdx,%rax,8)
+    incq (%rdx,%rcx,8)
+    add $4, ARG0
+    sub $4, ARG1
+    cmp $4, ARG1
+    jae .Lhist_four
+.Lhist_tail:
+    test ARG1, ARG1
+    jz .Lhist_done
+.Lhist_byte:
+    movzbl (ARG0), %eax
+    incq (%rdx,%rax,8)
+    inc ARG0
+    dec ARG1
+    jnz .Lhist_byte
+.Lhist_done:
+    ret
+
+/* Baseline SSE2. Decode only a nonzero mismatch mask. */
+.p2align 4
+.globl SYMBOL(scorch_common_prefix)
+SYMBOL(scorch_common_prefix):
+    ARGS3
+    xor %eax, %eax
+.Lshared_vector:
+    cmp $16, %rdx
+    jb .Lshared_tail
+    movdqu (ARG0,%rax), %xmm0
+    movdqu (ARG1,%rax), %xmm1
+    pcmpeqb %xmm1, %xmm0
+    pmovmskb %xmm0, %ecx
+    xor $65535, %ecx
+    jnz .Lshared_diff
+    add $16, %rax
+    sub $16, %rdx
+    jmp .Lshared_vector
+.Lshared_diff:
+    bsf %ecx, %ecx
+    add %rcx, %rax
+    ret
+.Lshared_tail:
+    test %rdx, %rdx
+    jz .Lshared_done
+.Lshared_byte:
+    movb (ARG0,%rax), %cl
+    cmpb (ARG1,%rax), %cl
+    jne .Lshared_done
+    inc %rax
+    dec %rdx
+    jnz .Lshared_byte
+.Lshared_done:
+    ret
+
 .p2align 4
 .globl SYMBOL(scorch_count_sse2)
 #ifdef __ELF__

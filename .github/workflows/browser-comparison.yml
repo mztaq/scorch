@@ -3,14 +3,12 @@ on:
   pull_request:
     paths:
       - '.github/workflows/browser-comparison.yml'
-      - 'benchmarks/browser_*.py'
-      - 'benchmarks/test_browser_*.py'
-      - 'benchmarks/flow_sites.py'
+      - 'benchmarks/Cargo.toml'
+      - 'benchmarks/Cargo.lock'
+      - 'benchmarks/src/**'
       - 'benchmarks/fixture_server.rs'
       - 'benchmarks/fixtures/atlas.html'
       - 'benchmarks/fixtures/style.css'
-      - 'benchmarks/run.py'
-      - 'benchmarks/render.py'
       - 'engine/servo-revision.txt'
   workflow_dispatch:
 permissions:
@@ -108,7 +106,7 @@ jobs:
         run: |
           rustc --edition=2021 --test benchmarks/fixture_server.rs -o /tmp/check-fixture
           /tmp/check-fixture
-          python3 -m unittest discover -s benchmarks -p 'test_*.py'
+          cargo +stable test --manifest-path benchmarks/Cargo.toml --locked
 
   compare:
     needs: [validate, build]
@@ -125,9 +123,10 @@ jobs:
       - name: Install Linux runtime and prepare fixture
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-pil xvfb xauth libegl1 libgl1-mesa-dri \
+          sudo apt-get install -y --no-install-recommends xvfb xauth libegl1 libgl1-mesa-dri \
             libgstreamer-plugins-bad1.0-0 libgstreamer-gl1.0-0 gstreamer1.0-plugins-base \
             fonts-dejavu-core fonts-noto-core fonts-noto-cjk
+          cargo +stable build --manifest-path benchmarks/Cargo.toml --locked --release --bin browser_compare
           rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
           for name in servo scorch; do
             dir="packages/comparison-$name"
@@ -140,7 +139,7 @@ jobs:
         run: |
           args=()
           if [[ "$LIVE" == true ]]; then args+=(--live); fi
-          xvfb-run -a /usr/bin/python3 -u benchmarks/browser_compare.py \
+          xvfb-run -a benchmarks/target/release/browser_compare \
             --servo packages/comparison-servo/servo/servoshell \
             --scorch packages/comparison-scorch/servo/servoshell \
             --fixture /tmp/scorch-fixture --output results "${args[@]}"

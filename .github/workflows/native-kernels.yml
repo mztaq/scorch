@@ -24,14 +24,18 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Check native harness formatting
+        run: cargo +stable fmt --manifest-path benchmarks/native/Cargo.toml -- --check
       - name: Check the standalone Rust runner
-        run: cargo test --manifest-path benchmarks/native/Cargo.toml
+        run: cargo +stable test --release --locked --manifest-path benchmarks/native/Cargo.toml
       - name: Correctness and timings
-        run: cargo run --quiet --manifest-path benchmarks/native/Cargo.toml -- --output native-results/timings.json
-      - name: Address and undefined behavior sanitizers (Linux)
+        run: cargo +stable run --release --quiet --locked --manifest-path benchmarks/native/Cargo.toml -- --output native-results/timings.json
+      - name: Address sanitizer for the Rust harness (Linux)
         if: runner.os == 'Linux'
-        run: cargo run --quiet --manifest-path benchmarks/native/Cargo.toml -- --verify-only --sanitize --output native-results/sanitizers.json
+        run: |
+          rustup toolchain install nightly --profile minimal
+          RUSTFLAGS="-Zsanitizer=address" cargo +nightly test --target x86_64-unknown-linux-gnu --locked --manifest-path benchmarks/native/Cargo.toml
       - uses: actions/upload-artifact@v4
         if: always()
         with:

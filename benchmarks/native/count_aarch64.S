@@ -9,6 +9,21 @@
 #define SYMBOL(name) name
 #endif
 .text
+/* x2 points to 256 zeroed, disjoint 64-bit counters. */
+.p2align 4
+.globl SYMBOL(scorch_histogram)
+SYMBOL(scorch_histogram):
+    cbz x1, LhistDone
+LhistByte:
+    ldrb w3, [x0], #1
+    ldr x4, [x2, x3, lsl #3]
+    add x4, x4, #1
+    str x4, [x2, x3, lsl #3]
+    subs x1, x1, #1
+    b.ne LhistByte
+LhistDone:
+    ret
+
 .p2align 4
 .globl SYMBOL(scorch_count_neon)
 SYMBOL(scorch_count_neon):
@@ -61,6 +76,8 @@ Lcount_done:
 /* Shared readable length in x2. Not constant-time. */
 .p2align 4
 .globl SYMBOL(scorch_prefix_neon)
+.globl SYMBOL(scorch_common_prefix)
+SYMBOL(scorch_common_prefix):
 SYMBOL(scorch_prefix_neon):
     mov x3, #0
 Lprefix_vector:

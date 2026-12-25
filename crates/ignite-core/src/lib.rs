@@ -18,7 +18,7 @@ pub fn count_backend_for_len(size: usize) -> Backend {
     ignite_native::count_backend_for_len(size)
 }
 
-/// C-backed histogram on supported native builds.
+/// Assembly histogram on supported native builds.
 pub fn histogram(data: &[u8]) -> [usize; 256] {
     ignite_native::histogram(data)
 }
@@ -27,7 +27,7 @@ pub const fn histogram_backend() -> Backend {
     ignite_native::histogram_backend()
 }
 
-/// AVX2 or NEON common-prefix comparison for larger buffers, with C++ or Rust fallback.
+/// AVX2 or NEON common-prefix comparison for larger buffers, with baseline assembly or Rust fallback.
 pub fn common_prefix(a: &[u8], b: &[u8]) -> usize {
     ignite_native::common_prefix(a, b)
 }

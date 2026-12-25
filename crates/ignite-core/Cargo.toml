@@ -9,7 +9,7 @@ ignite-native = { path = "../ignite-native", default-features = false }
 
 [features]
 default = ["native"]
-native = ["ignite-native/native-asm", "ignite-native/native-cpp"]
+native = ["ignite-native/native-asm"]
 
 [lints]
 workspace = true

@@ -7,9 +7,7 @@ publish = false
 
 [features]
 default = []
-native-c = []
-native-asm = ["native-c"]
-native-cpp = ["native-c"]
+native-asm = []
 
 # FFI is isolated by crate-local lints rather than inheriting unsafe_code = forbid.
 [lints.rust]

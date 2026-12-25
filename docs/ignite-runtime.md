@@ -135,8 +135,7 @@ append immediately so an additional list of full frame buffers is unnecessary.
   quarter period away, the timer waits a quarter period and realigns on the
   following tick. Hardware refresh and non-animation timers are unchanged.
 
-The full Linux job uses `benchmarks/render.py` with Pillow from Servo's Python
-environment. Each of five rounds uses four fresh browser profiles. The
+The full Linux job uses the Rust render runner in `benchmarks/src/bin/render.rs`. Each of five rounds uses four fresh browser profiles. The
 `reference` and `optimized` controls disable partial updates and use the
 same stock timer. The `paced` and `damage` profiles each enable one experiment on the
 optimized painter. Logs must confirm the timer used in every trial. Compare
@@ -168,7 +167,8 @@ title, origin, page measurements and Flow admission counts. It excludes
 browser logs from the report. Page or network changes may invalidate pairs.
 
 ```sh
-python3 benchmarks/flow_sites.py --binary upstream-servo/target/production/servoshell \
+cargo +stable build --release --locked --manifest-path benchmarks/Cargo.toml --bin flow_sites
+benchmarks/target/release/flow_sites --binary upstream-servo/target/production/servoshell \
     --cwd upstream-servo --output live-flow
 ```
 
