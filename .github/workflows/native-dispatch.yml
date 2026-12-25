@@ -80,6 +80,7 @@ jobs:
           set -o pipefail
           cargo +stable test -p ignite-render --release --no-default-features --test rgba
           cargo +stable test -p ignite-render --release --test rgba
+          cargo +stable test -p ignite-render --release --lib damage::
           cargo +stable run -p ignite-render --release --example rgba | tee render-rgba.txt
       - name: Buffer guard pages
         run: cargo +stable test --release --locked --manifest-path benchmarks/native/Cargo.toml --test guard_pages -- --nocapture

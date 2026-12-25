@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Bounded native conversions. All counts passed to assembly are in blocks.
+//! Bounded native conversions. Scaling takes dimensions, other kernels take block counts.
 pub fn supported() -> bool {
     crate::avx2_available() || crate::neon_available()
 }
@@ -28,6 +28,9 @@ mod ffi {
     use super::{Decoded, Transform};
 
     unsafe extern "C" {
+        fn scorch_scale2_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
+        fn scorch_decode_la8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
+        fn scorch_decode_la16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
         fn scorch_swap_rb(pixels: *mut u8, blocks: usize);
         fn scorch_duplicate_rgba(src: *const u8, dst: *mut u8, blocks: usize);
         fn scorch_swap_premultiply(pixels: *mut u8, blocks: usize);
@@ -118,6 +121,64 @@ mod ffi {
         }
     }
 
+    // SAFETY: the selected leaf must consume 32 source elements and
+    // initialize 64 output bytes per block, returning 1 for opaque pixels.
+    unsafe fn luma<T>(
+        src: &[T],
+        kernel: unsafe extern "C" fn(*const T, *mut u8, usize) -> i32,
+    ) -> Option<(Vec<u8>, bool)> {
+        if src.len() < 128 || !src.len().is_multiple_of(2) {
+            return None;
+        }
+        let len = src.len().checked_mul(2)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).ok()?;
+        // SAFETY: each call writes within reserved storage. Overlap the last
+        // 16 pixels for tails. Repeated pixels have identical color and alpha.
+        unsafe {
+            let mut opaque = kernel(src.as_ptr(), out.as_mut_ptr(), src.len() / 32) != 0;
+            if !src.len().is_multiple_of(32) {
+                let last = src.as_ptr().add(src.len() - 32);
+                opaque &= kernel(last, out.as_mut_ptr().add(len - 64), 1) != 0;
+            }
+            out.set_len(len);
+            Some((out, opaque))
+        }
+    }
+
+    pub(super) fn decode_luma(input: Decoded<'_>) -> Option<(Vec<u8>, bool)> {
+        if !super::supported() {
+            return None;
+        }
+        // SAFETY: CPU support is verified and both layouts have two channels.
+        unsafe {
+            match input {
+                Decoded::La8(s) => luma(s, scorch_decode_la8),
+                Decoded::La16(s) => luma(s, scorch_decode_la16),
+                _ => None,
+            }
+        }
+    }
+
+    pub(super) fn scale2(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+        let len = width.checked_mul(height)?.checked_mul(4)?;
+        if width < 8 || height == 0 || len != src.len() || len > 64 * 1024 * 1024 {
+            return None;
+        }
+        if !super::supported() {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len * 4).ok()?;
+        // SAFETY: input contains width * height complete RGBA pixels. Each
+        // source pixel initializes four disjoint output pixels, including tails.
+        unsafe {
+            scorch_scale2_rgba(src.as_ptr(), out.as_mut_ptr(), width, height);
+            out.set_len(len * 4);
+        }
+        Some(out)
+    }
+
     pub(super) fn duplicate(src: &[[u8; 32]], dst: &mut [[u8; 64]]) -> bool {
         if src.len() != dst.len() || !super::supported() {
             return false;
@@ -171,4 +232,26 @@ pub fn duplicate(src: &[[u8; 32]], dst: &mut [[u8; 64]]) -> bool {
 #[cfg(ignite_native_neon)]
 pub(crate) fn premultiply(blocks: &mut [[u8; 32]]) -> Option<bool> {
     ffi::premultiply(blocks)
+}
+
+/// Expand and premultiply LA8/LA16, returning the opacity of the entire image.
+pub fn decode_luma(input: Decoded<'_>) -> Option<(Vec<u8>, bool)> {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    return ffi::decode_luma(input);
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    {
+        let _ = input;
+        None
+    }
+}
+
+/// Nearest-neighbor expansion of a complete tightly packed RGBA8 image.
+pub fn scale2(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    return ffi::scale2(src, width, height);
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    {
+        let _ = (src, width, height);
+        None
+    }
 }

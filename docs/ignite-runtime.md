@@ -6,8 +6,8 @@ policy flags once. Use a disposable profile when comparing experimental modes.
 
 ## Document loading
 
-The HTML encoding prescan searches for tag delimiters in 32-byte blocks with
-AVX2 or Apple Silicon NEON. Servo handles comments, attributes and encoding
+The HTML encoding prescan searches for tag delimiters in short blocks, then
+skips 128 bytes at a time with AVX2 or Apple Silicon NEON. Servo handles comments, attributes and encoding
 selection. Unlabelled ASCII stylesheets of at least 128 bytes go directly to
 Stylo's string parser after a high-bit check. A leading @, a non-ASCII byte
 or a charset label keeps the original decoder. Unsupported CPUs use Rust.
@@ -16,7 +16,8 @@ The speculative HTML scanner defers lazy images, empty sources and images
 with a nonempty srcset to normal image selection. CSS and image length hints
 reserve at most 256 KiB and 1 MiB respectively. Buffers still grow with data.
 Image cache construction no longer starts the global worker pool. Decoding
-and SVG tasks acquire that pool on demand.
+and SVG tasks acquire that pool on demand. Completed and pending image lookups
+reuse one URL, origin and CORS key. SVG cache hits avoid copying the source tree.
 
 ## Paint and tabs
 
@@ -94,19 +95,20 @@ The comparison checks pixel bytes and opacity on every trial. It excludes
 buffer setup, image decompression, GPU uploads and display timing.
 
 The same dispatch handles red/blue swaps and exact 2× nearest-neighbor
-doubling. Canvas conversion combines swapping with premultiplication or
+doubling. Each input row produces two output rows directly. Canvas conversion combines swapping with premultiplication or
 forcing opaque alpha in a single pass. Unmultiplication and combinations
 that must premultiply before discarding alpha retain Servo's scalar code.
 
 After orientation, the static decoder converts L8, LA8, RGB8, L16, LA16,
-RGB16 and RGBA16 images of at least 64 pixels to straight RGBA8 in assembly.
+RGB16 and RGBA16 images of at least 64 pixels to RGBA8 in assembly.
 Each block writes 16 pixels. A partial tail reuses the final 16 input pixels
 and overwrites only identical output. The 16-bit paths round each channel
-with the equivalent of `(x + 128) / 257`. Servo still computes opacity and
-premultiplies alpha after conversion. RGBA8 retains the original buffer.
+with the equivalent of `(x + 128) / 257`. LA8 and LA16 combine expansion,
+premultiplication and opacity detection in one pass. Other alpha layouts
+use a separate alpha pass. RGBA8 retains the original buffer.
 Small images, other formats, unsupported CPUs and reference mode keep
 Servo's conversion. The Linux test compares eight PNG layouts against the
-original conversion and checks the RGB8 assembly marker on AVX2 runners.
+original conversion and checks RGB8, LA8 and LA16 assembly markers on AVX2 runners.
 
 Hidden and zero-area views skip scroll replay. Showing or resizing a view
 rebuilds the root display list. WebRender retains control of element clipping
@@ -119,9 +121,10 @@ The first animation frame supplies the output allocation. Subsequent frames
 append immediately so an additional list of full frame buffers is unnecessary.
 
 - Animated texture reuse is enabled by default. Set
-  `SCORCH_EXPERIMENTAL_DAMAGE=0` to disable it. AVX2 or NEON scans each row
-  from both ends for changed bytes. Rust handles short rows and fallback
-  targets. The renderer compares successive offsets in an immutable
+  `SCORCH_EXPERIMENTAL_DAMAGE=0` to disable it. AVX2 or NEON finds the first and last
+  changed bytes across the frame. Only rows between those bounds need
+  inspection, stopping once the rectangle spans the full width. Rust
+  handles short rows and fallback targets. The renderer compares successive offsets in an immutable
   animated RGBA8/BGRA8 allocation. WebRender keeps the existing texture. It
   receives a bounding rectangle for partial changes and no upload for
   identical frames. Empty image transactions are omitted unless canvas work

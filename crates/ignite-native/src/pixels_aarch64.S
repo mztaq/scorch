@@ -9,6 +9,28 @@ _scorch_premultiply_neon:
     mov x2, x0
     mov w0, #1
     cbz x1, 3f
+    /* Opaque runs need no multiplication and no stores. AND four
+     * vectors, then test only the high byte in each little-endian pixel. */
+    cmp x1, #2
+    b.lo 5f
+    movi v6.4s, #255, lsl #24
+.p2align 4
+4:
+    ldp q0, q1, [x2]
+    ldp q2, q3, [x2, #32]
+    and v0.16b, v0.16b, v1.16b
+    and v2.16b, v2.16b, v3.16b
+    and v0.16b, v0.16b, v2.16b
+    bic v5.16b, v6.16b, v0.16b
+    umaxv b5, v5.16b
+    umov w3, v5.b[0]
+    cbnz w3, 5f
+    add x2, x2, #64
+    sub x1, x1, #2
+    cmp x1, #2
+    b.hs 4b
+    cbz x1, 3f
+5:
     movi v4.8h, #128
 1:
     ld4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x2]
@@ -17,6 +39,8 @@ _scorch_premultiply_neon:
     cmp w3, #255
     b.eq 2f
     mov w0, #0
+    fmov x3, d3
+    cbz x3, 6f
     /* For each RGB component compute (n + (n >> 8)) >> 8,
      * where n = component * alpha + 128. Preserve v3 (alpha). */
     umull v5.8h, v0.8b, v3.8b
@@ -38,6 +62,11 @@ _scorch_premultiply_neon:
     b.ne 1b
 3:
     ret
+6:
+    /* Transparent black also clears hidden RGB values. */
+    stp xzr, xzr, [x2]
+    stp xzr, xzr, [x2, #16]
+    b 2b
 
 .p2align 4
 .globl _scorch_swap_rb
@@ -272,4 +301,107 @@ _scorch_expand_rgba16:
     subs x2, x2, #1
     b.ne 1b
 2:
+    ret
+
+/* Fused grayscale + alpha decode. Keep alpha in v3, reduce the
+ * minimum across all lanes only once. Use the same rounded multiply
+ * as RGBA8 premultiplication before replicating luma to R, G, B. */
+.p2align 4
+.globl _scorch_decode_la8
+_scorch_decode_la8:
+    movi v4.8h, #128
+    movi v7.16b, #255
+    cbz x2, 3f
+1:
+    ld2 {v2.16b, v3.16b}, [x0], #32
+    umin v7.16b, v7.16b, v3.16b
+    umull v5.8h, v2.8b, v3.8b
+    umull2 v6.8h, v2.16b, v3.16b
+    add v5.8h, v5.8h, v4.8h
+    add v6.8h, v6.8h, v4.8h
+    ushr v0.8h, v5.8h, #8
+    ushr v1.8h, v6.8h, #8
+    addhn v2.8b, v5.8h, v0.8h
+    addhn2 v2.16b, v6.8h, v1.8h
+    mov v0.16b, v2.16b
+    mov v1.16b, v2.16b
+    st4 {v0.16b, v1.16b, v2.16b, v3.16b}, [x1], #64
+    subs x2, x2, #1
+    b.ne 1b
+3:
+    uminv b7, v7.16b
+    umov w0, v7.b[0]
+    cmp w0, #255
+    cset w0, eq
+    ret
+
+.p2align 4
+.globl _scorch_decode_la16
+_scorch_decode_la16:
+    movi v4.8h, #128
+    movi v7.8b, #255
+    cbz x2, 2f
+    lsl x2, x2, #1
+1:
+    /* Narrow in the same order as the straight-alpha decoder. */
+    ld2 {v2.8h, v3.8h}, [x0], #32
+    uqadd v2.8h, v2.8h, v4.8h
+    uqadd v3.8h, v3.8h, v4.8h
+    ushr v5.8h, v2.8h, #8
+    ushr v6.8h, v3.8h, #8
+    subhn v2.8b, v2.8h, v5.8h
+    subhn v3.8b, v3.8h, v6.8h
+    umin v7.8b, v7.8b, v3.8b
+    umull v5.8h, v2.8b, v3.8b
+    add v5.8h, v5.8h, v4.8h
+    ushr v6.8h, v5.8h, #8
+    addhn v2.8b, v5.8h, v6.8h
+    mov v0.8b, v2.8b
+    mov v1.8b, v2.8b
+    st4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x1], #32
+    subs x2, x2, #1
+    b.ne 1b
+2:
+    uminv b7, v7.8b
+    umov w0, v7.b[0]
+    cmp w0, #255
+    cset w0, eq
+    ret
+
+/* x2 = source width in pixels, x3 = height. Store both destination
+ * rows directly. Independent row pointers keep odd widths tightly packed. */
+.p2align 4
+.globl _scorch_scale2_rgba
+_scorch_scale2_rgba:
+    cbz x3, 5f
+1:
+    add x4, x1, x2, lsl #3
+    mov x5, x2
+    cmp x5, #8
+    b.lo 3f
+2:
+    ldp q0, q1, [x0], #32
+    zip1 v2.4s, v0.4s, v0.4s
+    zip2 v3.4s, v0.4s, v0.4s
+    zip1 v4.4s, v1.4s, v1.4s
+    zip2 v5.4s, v1.4s, v1.4s
+    stp q2, q3, [x1], #32
+    stp q4, q5, [x1], #32
+    stp q2, q3, [x4], #32
+    stp q4, q5, [x4], #32
+    sub x5, x5, #8
+    cmp x5, #8
+    b.hs 2b
+3:
+    cbz x5, 4f
+    ld1r {v0.2s}, [x0], #4
+    str d0, [x1], #8
+    str d0, [x4], #8
+    subs x5, x5, #1
+    b.ne 3b
+4:
+    mov x1, x4
+    subs x3, x3, #1
+    b.ne 1b
+5:
     ret

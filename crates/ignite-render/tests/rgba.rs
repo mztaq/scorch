@@ -225,3 +225,66 @@ fn all_sixteen_bit_values_and_decoded_layouts() {
     assert!(expand(Decoded::Rgb16(&words[..193])).is_none());
     assert!(expand(Decoded::Rgba16(&words[..259])).is_none());
 }
+
+#[test]
+fn fused_luma_matches_expansion_then_scalar_premultiply() {
+    use ignite_render::convert::decode_luma;
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let mut la = Vec::new();
+    let mut words = Vec::new();
+    let mut expected = Vec::new();
+    for alpha in 0..=255u8 {
+        for value in 0..=255u8 {
+            la.extend([value, alpha]);
+            words.extend([u16::from(value) * 257, u16::from(alpha) * 257]);
+            expected.extend([value, value, value, alpha]);
+        }
+    }
+    assert!(!oracle(&mut expected));
+    for input in [Decoded::La8(&la), Decoded::La16(&words)] {
+        let result = decode_luma(input);
+        assert_eq!(result.is_some(), native);
+        if let Some((rgba, opaque)) = result {
+            assert!(!opaque);
+            assert_eq!(rgba, expected);
+        }
+    }
+    assert!(decode_luma(Decoded::La8(&la[..129])).is_none());
+    assert!(decode_luma(Decoded::La16(&words[..127])).is_none());
+    assert!(decode_luma(Decoded::Rgb8(&la)).is_none());
+}
+
+#[test]
+fn fused_luma_rounding_and_unaligned_tails() {
+    use ignite_render::convert::decode_luma;
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    for n in 64..96 {
+        for offset in 0..16 {
+            for transparent in [Some(0), Some(n - 1), None] {
+                let mut data = vec![0u16; offset];
+                let mut expected = Vec::new();
+                for i in 0..n {
+                    let v = (i * 7919 + offset) as u16;
+                    let a = if transparent == Some(i) { 65406 } else { 65407 };
+                    data.extend([v, a]);
+                    let gray = ((u32::from(v) + 128) / 257) as u8;
+                    expected.extend([gray, gray, gray, ((u32::from(a) + 128) / 257) as u8]);
+                }
+                let la: Vec<_> = data
+                    .iter()
+                    .map(|&v| ((u32::from(v) + 128) / 257) as u8)
+                    .collect();
+                let opaque = oracle(&mut expected);
+                assert_eq!(opaque, transparent.is_none());
+                for input in [Decoded::La8(&la[offset..]), Decoded::La16(&data[offset..])] {
+                    let result = decode_luma(input);
+                    assert_eq!(result.is_some(), native);
+                    if let Some((pixels, flag)) = result {
+                        assert_eq!(pixels, expected);
+                        assert_eq!(flag, opaque);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -355,6 +355,118 @@ SYMBOL(scorch_expand_rgb16):
 2:
     vzeroupper
     ret
+/* LA8 and LA16 -> premultiplied RGBA8. One multiplication per
+ * pixel before replicating luma. Keep the AND of all alpha bytes
+ * across blocks to report opacity without rereading the output. */
+.macro store_luma_alpha shift, high, low
+    vpand %ymm0, %ymm3, %ymm3
+    vpsrlw \shift, %ymm0, %ymm1
+    vpsllw \shift, %ymm1, %ymm2
+    vpxor %ymm2, %ymm0, %ymm0
+    vpmullw %ymm1, %ymm0, %ymm0
+    vpaddw %ymm5, %ymm0, %ymm0
+    vpsrlw \shift, %ymm0, %ymm1
+    vpaddw %ymm1, %ymm0, %ymm0
+    vpsrlw \shift, %ymm0, %ymm0
+    vpor %ymm2, %ymm0, %ymm0
+    vperm2i128 \high, %ymm0, %ymm0, %ymm1
+    vperm2i128 \low, %ymm0, %ymm0, %ymm0
+    vpshufb .Lgray_alpha(%rip), %ymm0, %ymm0
+    vpshufb .Lgray_alpha(%rip), %ymm1, %ymm1
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    add $64, DST
+.endm
+
+.p2align 4
+.globl SYMBOL(scorch_decode_la8)
+SYMBOL(scorch_decode_la8):
+    vpcmpeqd %ymm3, %ymm3, %ymm3
+    test COUNT, COUNT
+    jz 3f
+    vpbroadcastw .Lbias(%rip), %ymm5
+1:
+    vmovdqu (SRC), %ymm0
+    store_luma_alpha $8, $0x11, $0x00
+    add $32, SRC
+    dec COUNT
+    jnz 1b
+    jmp 3f
+
+.p2align 4
+.globl SYMBOL(scorch_decode_la16)
+SYMBOL(scorch_decode_la16):
+    vpcmpeqd %ymm3, %ymm3, %ymm3
+    test COUNT, COUNT
+    jz 3f
+    vpbroadcastw .Lbias(%rip), %ymm5
+2:
+    /* Quantize both channels before multiplication, like image::to_rgba8. */
+    pack32 0, 32, %ymm0, %ymm1
+    store_luma_alpha $8, $0x11, $0x00
+    add $64, SRC
+    dec COUNT
+    jnz 2b
+3:
+    xor %eax, %eax
+    vpcmpeqd %ymm0, %ymm0, %ymm0
+    vpsllw $8, %ymm0, %ymm0
+    vptest %ymm0, %ymm3
+    setc %al
+    vzeroupper
+    ret
+
+/* 2x nearest-neighbor RGBA. COUNT is width in pixels. Both destination
+ * rows receive the same registers, with no intermediate row or reread. */
+#ifdef _WIN32
+#define HEIGHT %r9
+#else
+#define HEIGHT %rcx
+#endif
+.p2align 4
+.globl SYMBOL(scorch_scale2_rgba)
+SYMBOL(scorch_scale2_rgba):
+    test HEIGHT, HEIGHT
+    jz 5f
+1:
+    lea (DST,COUNT,8), %r10
+    mov COUNT, %r11
+    cmp $8, %r11
+    jb 3f
+2:
+    vpermq $0xd8, (SRC), %ymm0
+    vpunpckldq %ymm0, %ymm0, %ymm1
+    vpunpckhdq %ymm0, %ymm0, %ymm2
+    vmovdqu %ymm1, (DST)
+    vmovdqu %ymm2, 32(DST)
+    vmovdqu %ymm1, (%r10)
+    vmovdqu %ymm2, 32(%r10)
+    add $32, SRC
+    add $64, DST
+    add $64, %r10
+    sub $8, %r11
+    cmp $8, %r11
+    jae 2b
+3:
+    test %r11, %r11
+    jz 4f
+    /* Exactly four readable bytes even for the last pixel of a page. */
+    vpbroadcastd (SRC), %xmm0
+    vmovq %xmm0, (DST)
+    vmovq %xmm0, (%r10)
+    add $4, SRC
+    add $8, DST
+    add $8, %r10
+    dec %r11
+    jnz 3b
+4:
+    mov %r10, DST
+    dec HEIGHT
+    jnz 1b
+5:
+    vzeroupper
+    ret
+
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif
