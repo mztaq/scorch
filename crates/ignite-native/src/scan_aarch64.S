@@ -27,7 +27,7 @@ _scorch_find_byte:
     b.lo 1b
     /* Probe eight vectors together for long runs between HTML tags.
      * Keep x0 at the start until the group is known to be empty.
-     * A hit returns to the ordered nibble search, including the tail. */
+     * Retain the comparisons to locate a hit without loading it again. */
 .p2align 4
 5:
     ldp q1, q2, [x0]
@@ -42,16 +42,16 @@ _scorch_find_byte:
     cmeq v17.16b, v17.16b, v0.16b
     cmeq v18.16b, v18.16b, v0.16b
     cmeq v19.16b, v19.16b, v0.16b
-    orr v1.16b, v1.16b, v2.16b
-    orr v3.16b, v3.16b, v4.16b
-    orr v16.16b, v16.16b, v17.16b
-    orr v18.16b, v18.16b, v19.16b
-    orr v1.16b, v1.16b, v3.16b
-    orr v16.16b, v16.16b, v18.16b
-    orr v1.16b, v1.16b, v16.16b
-    umaxv b1, v1.16b
-    umov w4, v1.b[0]
-    cbnz w4, 1b
+    orr v20.16b, v1.16b, v2.16b
+    orr v21.16b, v3.16b, v4.16b
+    orr v22.16b, v16.16b, v17.16b
+    orr v23.16b, v18.16b, v19.16b
+    orr v20.16b, v20.16b, v21.16b
+    orr v22.16b, v22.16b, v23.16b
+    orr v20.16b, v20.16b, v22.16b
+    umaxv b20, v20.16b
+    umov w4, v20.b[0]
+    cbnz w4, Lfind_hit
     add x0, x0, #128
     add x3, x3, #128
     sub x1, x1, #4
@@ -66,6 +66,26 @@ _scorch_find_byte:
 4:
     mov x0, x3
     ret
+
+/* A group hit guarantees one nonzero nibble mask. Check the masks
+ * in address order, sharing the scalar index calculation above. */
+.macro first_match lanes
+    shrn v20.8b, \lanes, #4
+    fmov x4, d20
+    cbnz x4, 3b
+    add x3, x3, #16
+.endm
+Lfind_hit:
+    first_match v1.8h
+    first_match v2.8h
+    first_match v3.8h
+    first_match v4.8h
+    first_match v16.8h
+    first_match v17.8h
+    first_match v18.8h
+    shrn v20.8b, v19.8h, #4
+    fmov x4, d20
+    b 3b
 
 .p2align 4
 .globl _scorch_ascii
@@ -217,6 +237,26 @@ _scorch_changed_span:
     mov x0, #0
     ret
 
+/* Compare four vectors from offset x6 in each row. Preserve both
+ * edges, the stride, and x12 (remaining bytes on the current side). */
+.macro strip_probe
+    add x10, x0, x6
+    add x11, x1, x6
+    ldp q0, q1, [x10]
+    ldp q2, q3, [x10, #32]
+    ldp q4, q5, [x11]
+    ldp q6, q7, [x11, #32]
+    eor v0.16b, v0.16b, v4.16b
+    eor v1.16b, v1.16b, v5.16b
+    eor v2.16b, v2.16b, v6.16b
+    eor v3.16b, v3.16b, v7.16b
+    orr v0.16b, v0.16b, v1.16b
+    orr v2.16b, v2.16b, v3.16b
+    orr v0.16b, v0.16b, v2.16b
+    umaxv b0, v0.16b
+    umov w10, v0.b[0]
+.endm
+
 /* Find the outermost mismatching bytes across a strip of rows.
  * Keep x4 = left and x5 = exclusive right throughout. Changes inside
  * that range are already covered by the WebRender upload. */
@@ -246,6 +286,10 @@ _scorch_strip_edges:
     b.hs 7f
     cmp x6, x4
     b.hs 4f
+    sub x12, x4, x6
+    cmp x12, #64
+    b.hs Lstrip_forward
+Lstrip_tail:
     /* Clamp to a complete vector at the right edge. */
     cmp x6, x9
     csel x6, x6, x9, lo
@@ -270,6 +314,10 @@ _scorch_strip_edges:
     cbnz x7, 6f
     cmp x6, x5
     b.ls 7f
+    sub x12, x6, x5
+    cmp x12, #64
+    b.hs Lstrip_backward
+Lstrip_last:
     subs x6, x6, #16
     csel x6, x6, xzr, hs
     b 5b
@@ -295,3 +343,30 @@ _scorch_strip_edges:
 10:
     orr x0, x4, x5, lsl #32
     ret
+
+/* The first 16 bytes on each side use the exact probe above. Only
+ * compare full groups outside the current horizontal bounds. */
+Lstrip_forward:
+    strip_probe
+    cbnz w10, 2b
+    add x6, x6, #64
+    cmp x6, x2
+    b.hs 7b
+    subs x12, x12, #64
+    b.eq 4b
+    cmp x12, #64
+    b.hs Lstrip_forward
+    b Lstrip_tail
+
+Lstrip_backward:
+    sub x6, x6, #64
+    strip_probe
+    cbnz w10, Lstrip_hit
+    subs x12, x12, #64
+    b.eq 7b
+    cmp x12, #64
+    b.hs Lstrip_backward
+    b Lstrip_last
+Lstrip_hit:
+    add x6, x6, #48
+    b 5b

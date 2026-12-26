@@ -72,18 +72,38 @@ _scorch_premultiply_neon:
 .globl _scorch_swap_rb
 _scorch_swap_rb:
     cbz x1, 2f
+    adr x2, Lswap_channels
+    ldr q4, [x2]
+    cmp x1, #2
+    b.lo 1f
+    /* Keep RGBA packed. Four independent byte permutations avoid
+     * deinterleaving and rebuilding the channels on each store. */
+.p2align 4
+3:
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+    tbl v0.16b, {v0.16b}, v4.16b
+    tbl v1.16b, {v1.16b}, v4.16b
+    tbl v2.16b, {v2.16b}, v4.16b
+    tbl v3.16b, {v3.16b}, v4.16b
+    stp q0, q1, [x0]
+    stp q2, q3, [x0, #32]
+    add x0, x0, #64
+    sub x1, x1, #2
+    cmp x1, #2
+    b.hs 3b
+    cbz x1, 2f
 1:
-    ld4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x0]
-    mov v4.8b, v0.8b
-    mov v0.8b, v2.8b
-    mov v2.8b, v4.8b
-    st4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x0], #32
-    subs x1, x1, #1
-    b.ne 1b
+    ldp q0, q1, [x0]
+    tbl v0.16b, {v0.16b}, v4.16b
+    tbl v1.16b, {v1.16b}, v4.16b
+    stp q0, q1, [x0]
 2:
     ret
 
 .p2align 4
+Lswap_channels:
+    .byte 2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15
 .globl _scorch_duplicate_rgba
 _scorch_duplicate_rgba:
     cbz x2, 2f

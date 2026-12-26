@@ -234,6 +234,24 @@ SYMBOL(scorch_changed_span):
 5:
     vzeroupper
     ret
+/* Skip equal 128-byte groups without extracting four separate masks.
+ * A differing group goes to the exact byte search at the same offset.
+ * YMM4 and YMM5 retain the row bound and remaining row count. */
+.macro strip_probe
+    vmovdqu (PTR,%rax), %ymm0
+    vmovdqu 32(PTR,%rax), %ymm1
+    vmovdqu 64(PTR,%rax), %ymm2
+    vmovdqu 96(PTR,%rax), %ymm3
+    vpxor (SECOND,%rax), %ymm0, %ymm0
+    vpxor 32(SECOND,%rax), %ymm1, %ymm1
+    vpxor 64(SECOND,%rax), %ymm2, %ymm2
+    vpxor 96(SECOND,%rax), %ymm3, %ymm3
+    vpor %ymm1, %ymm0, %ymm0
+    vpor %ymm3, %ymm2, %ymm2
+    vpor %ymm2, %ymm0, %ymm0
+    vptest %ymm0, %ymm0
+.endm
+
 /* Horizontal bounds for a strip of RGBA rows. Stride >= 32 bytes.
  * Outside the current [left,right) each row can extend either edge.
  * The interior cannot change the upload rectangle, so never walk it.
@@ -271,6 +289,11 @@ SYMBOL(scorch_strip_edges):
     add $32, %rax
     cmp %r10, %rax
     jae .Lstrip_left_done
+    mov %r10, %r9
+    sub %rax, %r9
+    cmp $128, %r9
+    jae .Lstrip_left_group
+.Lstrip_tail:
     /* A short final window overlaps the last equal bytes. */
     vmovq %xmm4, %r9
     cmp %r9, %rax
@@ -301,8 +324,12 @@ SYMBOL(scorch_strip_edges):
     test %r9d, %r9d
     jnz .Lstrip_extend_right
     cmp %r11, %rax
-    ja .Lstrip_right
-    jmp .Lstrip_next
+    jbe .Lstrip_next
+    mov %rax, %r9
+    sub %r11, %r9
+    cmp $128, %r9
+    jae .Lstrip_right_group
+    jmp .Lstrip_right
 .Lstrip_extend_right:
     bsr %r9d, %r9d
     lea 1(%rax,%r9), %rax
@@ -331,6 +358,32 @@ SYMBOL(scorch_strip_edges):
 .Lstrip_done:
     vzeroupper
     ret
+
+/* Probe the outermost vector first for rows with changes on both
+ * edges. Reach these loops only after seeing 32 unchanged bytes.
+ * r9 counts the bytes still outside the known rectangle. */
+.Lstrip_left_group:
+    strip_probe
+    jnz .Lstrip_left
+    add $128, %rax
+    sub $128, %r9
+    jz .Lstrip_left_done
+    cmp $128, %r9
+    jae .Lstrip_left_group
+    jmp .Lstrip_tail
+
+.Lstrip_right_group:
+    sub $128, %rax
+    strip_probe
+    jnz .Lstrip_right_hit
+    sub $128, %r9
+    jz .Lstrip_next
+    cmp $128, %r9
+    jae .Lstrip_right_group
+    jmp .Lstrip_right
+.Lstrip_right_hit:
+    add $128, %rax
+    jmp .Lstrip_right
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif
