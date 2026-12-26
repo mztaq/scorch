@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* Apple arm64 / AArch64 AAPCS64, handwritten Advanced SIMD.
- * Stackless leaves: x0-x5 and v0-v4 are caller-saved.
+ * Stackless leaves: x0-x5 and v0-v5 are caller-saved.
  * No alignment assumptions; full vector loads are length-guarded.
  */
 #ifdef __APPLE__
@@ -109,27 +109,76 @@ Lprefix_done:
     mov x0, x3
     ret
 
-/* Valid UTF-8 only: bytes minus continuations plus four-byte leads. */
+/* The high nibble of a validated UTF-8 byte determines its UTF-16
+ * contribution. Continuations count zero and four-byte leads count two.
+ * No carry state is needed across vector or page boundaries. */
 .p2align 4
 .globl SYMBOL(scorch_utf16_neon)
 SYMBOL(scorch_utf16_neon):
     mov x3, x1
-    movi v1.16b, #0xc0
-    movi v2.16b, #0xf0
+    cmp x1, #16
+    b.lo Lutf16_tail
+    cmp x1, #64
+    b.lo Lutf16_setup
+.p2align 4
+Lutf16_ascii:
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+    orr v4.16b, v0.16b, v1.16b
+    orr v5.16b, v2.16b, v3.16b
+    orr v4.16b, v4.16b, v5.16b
+    umaxv b4, v4.16b
+    umov w4, v4.b[0]
+    tbnz w4, #7, Lutf16_first_mixed
+    add x0, x0, #64
+    sub x1, x1, #64
+    cmp x1, #64
+    b.hs Lutf16_ascii
+    cmp x1, #16
+    b.lo Lutf16_tail
+Lutf16_setup:
+    adr x4, Lutf16_units
+    ldr q4, [x4]
+    b Lutf16_vector
+Lutf16_first_mixed:
+    /* Keep q0-q3 from the first non-ASCII group. */
+    adr x4, Lutf16_units
+    ldr q4, [x4]
+    b Lutf16_classify
+.p2align 4
+Lutf16_group:
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+Lutf16_classify:
+    ushr v0.16b, v0.16b, #4
+    ushr v1.16b, v1.16b, #4
+    ushr v2.16b, v2.16b, #4
+    ushr v3.16b, v3.16b, #4
+    tbl v0.16b, {v4.16b}, v0.16b
+    tbl v1.16b, {v4.16b}, v1.16b
+    tbl v2.16b, {v4.16b}, v2.16b
+    tbl v3.16b, {v4.16b}, v3.16b
+    /* At most 64 * 2 units, so an 8-bit reduction is sufficient. */
+    add v0.16b, v0.16b, v1.16b
+    add v2.16b, v2.16b, v3.16b
+    add v0.16b, v0.16b, v2.16b
+    addv b0, v0.16b
+    umov w4, v0.b[0]
+    sub x3, x3, #64
+    add x3, x3, x4
+    add x0, x0, #64
+    sub x1, x1, #64
+    cmp x1, #64
+    b.hs Lutf16_group
 Lutf16_vector:
     cmp x1, #16
     b.lo Lutf16_tail
     ldr q0, [x0], #16
-    cmgt v3.16b, v1.16b, v0.16b
-    ushr v3.16b, v3.16b, #7
-    uaddlv h3, v3.16b
-    umov w4, v3.h[0]
-    sub x3, x3, x4
-    and v3.16b, v0.16b, v2.16b
-    cmeq v3.16b, v3.16b, v2.16b
-    ushr v3.16b, v3.16b, #7
-    uaddlv h3, v3.16b
-    umov w4, v3.h[0]
+    ushr v0.16b, v0.16b, #4
+    tbl v0.16b, {v4.16b}, v0.16b
+    addv b0, v0.16b
+    umov w4, v0.b[0]
+    sub x3, x3, #16
     add x3, x3, x4
     sub x1, x1, #16
     b Lutf16_vector
@@ -153,6 +202,9 @@ Lutf16_next:
 Lutf16_done:
     mov x0, x3
     ret
+.p2align 4
+Lutf16_units:
+    .byte 1,1,1,1,1,1,1,1,0,0,0,0,1,1,1,2
 #ifdef __ELF__
 .section .note.GNU-stack,"",%progbits
 #endif
