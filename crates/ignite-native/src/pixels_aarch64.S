@@ -405,3 +405,134 @@ _scorch_scale2_rgba:
     b.ne 1b
 5:
     ret
+
+/* Out-of-place RGBA decoder. v0-v3 contain eight separated pixels.
+ * v16 tracks the minimum alpha for the entire call. Avoid any temporary
+ * row or readback from the destination. Only caller-saved registers. */
+.macro emit_rgba
+    umin v16.8b, v16.8b, v3.8b
+    fmov x4, d3
+    cmn x4, #1
+    b.eq 2f
+    cbz x4, 4f
+    umull v5.8h, v0.8b, v3.8b
+    umull v6.8h, v1.8b, v3.8b
+    umull v7.8h, v2.8b, v3.8b
+    add v5.8h, v5.8h, v4.8h
+    add v6.8h, v6.8h, v4.8h
+    add v7.8h, v7.8h, v4.8h
+    ushr v0.8h, v5.8h, #8
+    ushr v1.8h, v6.8h, #8
+    ushr v2.8h, v7.8h, #8
+    addhn v0.8b, v5.8h, v0.8h
+    addhn v1.8b, v6.8h, v1.8h
+    addhn v2.8b, v7.8h, v2.8h
+2:
+    st4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x1], #32
+    subs x2, x2, #1
+    b.ne 1b
+3:
+    uminv b16, v16.8b
+    umov w0, v16.b[0]
+    cmp w0, #255
+    cset w0, eq
+    ret
+4:
+    movi v0.8b, #0
+    movi v1.8b, #0
+    movi v2.8b, #0
+    b 2b
+.endm
+
+.p2align 4
+.globl _scorch_append_rgba8
+_scorch_append_rgba8:
+    movi v16.8b, #255
+    movi v4.8h, #128
+    cbz x2, 3f
+1:
+    ld4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x0], #32
+    emit_rgba
+
+.p2align 4
+.globl _scorch_decode_rgba16
+_scorch_decode_rgba16:
+    movi v16.8b, #255
+    movi v4.8h, #128
+    cbz x2, 3f
+1:
+    /* Exact (channel + 128) / 257 before applying alpha, including
+     * 65407..65535 where the narrowed channel must be 255. */
+    ld4 {v0.8h, v1.8h, v2.8h, v3.8h}, [x0], #64
+    uqadd v0.8h, v0.8h, v4.8h
+    uqadd v1.8h, v1.8h, v4.8h
+    uqadd v2.8h, v2.8h, v4.8h
+    uqadd v3.8h, v3.8h, v4.8h
+    ushr v5.8h, v0.8h, #8
+    ushr v6.8h, v1.8h, #8
+    ushr v7.8h, v2.8h, #8
+    ushr v17.8h, v3.8h, #8
+    subhn v0.8b, v0.8h, v5.8h
+    subhn v1.8b, v1.8h, v6.8h
+    subhn v2.8b, v2.8h, v7.8h
+    subhn v3.8b, v3.8h, v17.8h
+    emit_rgba
+
+/* In-place RGBA readback flip. Walk the two outer rows forward together.
+ * Each swapped row is touched once. Leave an odd center row unchanged. */
+.p2align 4
+.globl _scorch_flip_rgba8
+_scorch_flip_rgba8:
+    cmp x2, #2
+    b.lo 6f
+    sub x3, x2, #1
+    madd x3, x1, x3, x0
+    lsr x2, x2, #1
+1:
+    mov x4, x1
+    mov x5, x3
+    cmp x4, #64
+    b.lo 3f
+.p2align 4
+2:
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+    ldp q4, q5, [x5]
+    ldp q6, q7, [x5, #32]
+    stp q4, q5, [x0], #32
+    stp q6, q7, [x0], #32
+    stp q0, q1, [x5], #32
+    stp q2, q3, [x5], #32
+    sub x4, x4, #64
+    cmp x4, #64
+    b.hs 2b
+3:
+    tbz x4, #5, 4f
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x5]
+    stp q2, q3, [x0], #32
+    stp q0, q1, [x5], #32
+4:
+    tbz x4, #4, 5f
+    ldr q0, [x0]
+    ldr q1, [x5]
+    str q1, [x0], #16
+    str q0, [x5], #16
+5:
+    tbz x4, #3, 7f
+    ldr d0, [x0]
+    ldr d1, [x5]
+    str d1, [x0], #8
+    str d0, [x5], #8
+7:
+    tbz x4, #2, 8f
+    ldr s0, [x0]
+    ldr s1, [x5]
+    str s1, [x0], #4
+    str s0, [x5]
+8:
+    sub x3, x3, x1
+    subs x2, x2, #1
+    b.ne 1b
+6:
+    ret

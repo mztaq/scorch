@@ -467,6 +467,140 @@ SYMBOL(scorch_scale2_rgba):
     vzeroupper
     ret
 
+/* Out-of-place RGBA for the decoder. Each iteration emits eight pixels
+ * directly into their final allocation. Keep the opacity result in eax
+ * across blocks, including mixed opaque and translucent runs. */
+.macro emit_rgba shift, zero, step
+    vptest %ymm3, %ymm0
+    jc 2f
+    mov \zero, %eax
+    jz 4f
+    /* Separate RB and GA into 16-bit channels. Alpha is scaled from
+     * 255 so it survives the same rounded multiply as the color lanes. */
+    vpshufb .Laa(%rip), %ymm0, %ymm2
+    vpsllw \shift, %ymm0, %ymm1
+    vpor %ymm3, %ymm0, %ymm0
+    vpsrlw \shift, %ymm1, %ymm1
+    vpsrlw \shift, %ymm0, %ymm0
+    vpmullw %ymm2, %ymm1, %ymm1
+    vpmullw %ymm2, %ymm0, %ymm0
+    vpaddw %ymm5, %ymm1, %ymm1
+    vpaddw %ymm5, %ymm0, %ymm0
+    vpbroadcastw .Lfactor(%rip), %ymm4
+    vpmulhuw %ymm4, %ymm1, %ymm1
+    vpmulhuw %ymm4, %ymm0, %ymm0
+    vpsllw \shift, %ymm0, %ymm0
+    vpor %ymm1, %ymm0, %ymm0
+2:
+    vmovdqu %ymm0, (DST)
+    add \step, DST
+    dec COUNT
+    jnz 1b
+3:
+    vzeroupper
+    ret
+4:
+    vpxor %ymm0, %ymm0, %ymm0
+    jmp 2b
+.endm
+
+/* The first animated frame already owns its buffer. Later frames use
+ * this leaf to combine premultiplication with appending to the raster. */
+.p2align 4
+.globl SYMBOL(scorch_append_rgba8)
+SYMBOL(scorch_append_rgba8):
+    mov $1, %eax
+    test COUNT, COUNT
+    jz 3f
+    vpcmpeqd %ymm3, %ymm3, %ymm3
+    vpslld $24, %ymm3, %ymm3
+    vpbroadcastw .Lbias(%rip), %ymm5
+1:
+    vmovdqu (SRC), %ymm0
+    add $32, SRC
+    emit_rgba $8, $0, $32
+
+/* Static RGBA16 must round each channel before premultiplication.
+ * pack32 consumes exactly 64 bytes, restoring channel order across lanes. */
+.p2align 4
+.globl SYMBOL(scorch_decode_rgba16)
+SYMBOL(scorch_decode_rgba16):
+    mov $1, %eax
+    test COUNT, COUNT
+    jz 3f
+    vpcmpeqd %ymm3, %ymm3, %ymm3
+    vpslld $24, %ymm3, %ymm3
+    vpbroadcastw .Lbias(%rip), %ymm5
+1:
+    pack32 0, 32, %ymm0, %ymm1
+    add $64, SRC
+    emit_rgba $8, $0, $32
+
+/* Vertical flip for tightly packed RGBA readback. SRC is the top row,
+ * DST holds the byte stride, COUNT is the image height. Swap disjoint
+ * rows in registers. Unlike conversion, the tail cannot overlap a block
+ * that has already been swapped. */
+.p2align 4
+.globl SYMBOL(scorch_flip_rgba8)
+SYMBOL(scorch_flip_rgba8):
+    cmp $2, COUNT
+    jb 6f
+    lea -1(COUNT), %r10
+    imul DST, %r10
+    add SRC, %r10
+    shr $1, COUNT
+1:
+    xor %eax, %eax
+    mov DST, %r11
+    cmp $64, %r11
+    jb 3f
+.p2align 4
+2:
+    vmovdqu (SRC,%rax), %ymm0
+    vmovdqu 32(SRC,%rax), %ymm1
+    vmovdqu (%r10,%rax), %ymm2
+    vmovdqu 32(%r10,%rax), %ymm3
+    vmovdqu %ymm2, (SRC,%rax)
+    vmovdqu %ymm3, 32(SRC,%rax)
+    vmovdqu %ymm0, (%r10,%rax)
+    vmovdqu %ymm1, 32(%r10,%rax)
+    add $64, %rax
+    sub $64, %r11
+    cmp $64, %r11
+    jae 2b
+3:
+    test $32, %r11
+    jz 4f
+    vmovdqu (SRC,%rax), %ymm0
+    vmovdqu (%r10,%rax), %ymm1
+    vmovdqu %ymm1, (SRC,%rax)
+    vmovdqu %ymm0, (%r10,%rax)
+    add $32, %rax
+4:
+    test $16, %r11
+    jz 5f
+    vmovdqu (SRC,%rax), %xmm0
+    vmovdqu (%r10,%rax), %xmm1
+    vmovdqu %xmm1, (SRC,%rax)
+    vmovdqu %xmm0, (%r10,%rax)
+    add $16, %rax
+5:
+    cmp DST, %rax
+    je 7f
+    vmovd (SRC,%rax), %xmm0
+    vmovd (%r10,%rax), %xmm1
+    vmovd %xmm1, (SRC,%rax)
+    vmovd %xmm0, (%r10,%rax)
+    add $4, %rax
+    jmp 5b
+7:
+    add DST, SRC
+    sub DST, %r10
+    dec COUNT
+    jnz 1b
+6:
+    vzeroupper
+    ret
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif

@@ -234,6 +234,103 @@ SYMBOL(scorch_changed_span):
 5:
     vzeroupper
     ret
+/* Horizontal bounds for a strip of RGBA rows. Stride >= 32 bytes.
+ * Outside the current [left,right) each row can extend either edge.
+ * The interior cannot change the upload rectangle, so never walk it.
+ * Return exclusive right in the high half and left in the low half,
+ * in bytes. No writes, no stack frame, only Win64/SysV scratch registers. */
+.p2align 4
+.globl SYMBOL(scorch_strip_edges)
+SYMBOL(scorch_strip_edges):
+    xor %eax, %eax
+    cmp $32, THIRD
+    jb .Lstrip_done
+#ifdef _WIN32
+    vmovq %r9, %xmm5
+#else
+    vmovq %rcx, %xmm5
+#endif
+    vptest %xmm5, %xmm5
+    jz .Lstrip_done
+    mov THIRD, %r10
+    xor %r11d, %r11d
+    lea -32(THIRD), %r9
+    vmovq %r9, %xmm4
+.p2align 4
+.Lstrip_row:
+    xor %eax, %eax
+    test %r10, %r10
+    jz .Lstrip_from_end
+.Lstrip_left:
+    vmovdqu (PTR,%rax), %ymm0
+    vpcmpeqb (SECOND,%rax), %ymm0, %ymm0
+    vpmovmskb %ymm0, %r9d
+    not %r9d
+    test %r9d, %r9d
+    jnz .Lstrip_extend_left
+    add $32, %rax
+    cmp %r10, %rax
+    jae .Lstrip_left_done
+    /* A short final window overlaps the last equal bytes. */
+    vmovq %xmm4, %r9
+    cmp %r9, %rax
+    cmova %r9, %rax
+    jmp .Lstrip_left
+.Lstrip_left_done:
+    cmp THIRD, %rax
+    jae .Lstrip_next
+    jmp .Lstrip_from_end
+.Lstrip_extend_left:
+    bsf %r9d, %r9d
+    add %rax, %r9
+    cmp %r10, %r9
+    cmovb %r9, %r10
+.Lstrip_from_end:
+    mov THIRD, %rax
+    cmp %r11, %rax
+    je .Lstrip_next
+.Lstrip_right:
+    sub $32, %rax
+    jae .Lstrip_probe
+    xor %eax, %eax
+.Lstrip_probe:
+    vmovdqu (PTR,%rax), %ymm0
+    vpcmpeqb (SECOND,%rax), %ymm0, %ymm0
+    vpmovmskb %ymm0, %r9d
+    not %r9d
+    test %r9d, %r9d
+    jnz .Lstrip_extend_right
+    cmp %r11, %rax
+    ja .Lstrip_right
+    jmp .Lstrip_next
+.Lstrip_extend_right:
+    bsr %r9d, %r9d
+    lea 1(%rax,%r9), %rax
+    cmp %r11, %rax
+    cmova %rax, %r11
+.Lstrip_next:
+    /* Stop immediately once both outermost bytes are dirty. */
+    test %r10, %r10
+    jnz .Lstrip_more
+    cmp THIRD, %r11
+    je .Lstrip_pack
+.Lstrip_more:
+    add THIRD, PTR
+    add THIRD, SECOND
+    vmovq %xmm5, %r9
+    dec %r9
+    vmovq %r9, %xmm5
+    jnz .Lstrip_row
+.Lstrip_pack:
+    xor %eax, %eax
+    test %r11, %r11
+    jz .Lstrip_done
+    mov %r11, %rax
+    shl $32, %rax
+    or %r10, %rax
+.Lstrip_done:
+    vzeroupper
+    ret
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif

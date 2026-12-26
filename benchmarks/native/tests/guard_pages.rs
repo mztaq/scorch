@@ -376,3 +376,38 @@ fn fused_decode_and_scale_at_both_page_edges() {
         |_| {},
     );
 }
+
+#[test]
+fn frame_and_readback_edges() {
+    if !native::pixels::supported() {
+        return;
+    }
+    guarded(
+        |page| {
+            let size = page.len();
+            for width in 11..=71 {
+                let stride = width * 4;
+                let len = stride * 6;
+                for start in [0, size - len] {
+                    let frame = &mut page[start..start + len];
+                    frame.fill(0);
+                    frame[len - 1] = 255;
+                    assert!(native::pixels::flip_rgba8(frame, width as u32, 6));
+                    assert_eq!(frame[stride - 1], 255);
+                    let zeros = vec![0; len];
+                    let bounds = native::scan::strip_edges(frame, &zeros, stride);
+                    assert_eq!(bounds, Some((stride - 1, stride)));
+                    let mut out = Vec::new();
+                    assert_eq!(native::pixels::append_rgba8(frame, &mut out), Some(false));
+                    assert_eq!(out.as_slice(), &*frame);
+                    // SAFETY: page base and length are aligned, all bits
+                    // are valid u16, and no mutation occurs during the read.
+                    let (_, words, _) = unsafe { frame.align_to::<u16>() };
+                    let (_, opaque) = native::pixels::decode_rgba16(words).unwrap();
+                    assert!(!opaque);
+                }
+            }
+        },
+        |_| {},
+    );
+}

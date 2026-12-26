@@ -216,3 +216,82 @@ _scorch_changed_span:
 5:
     mov x0, #0
     ret
+
+/* Find the outermost mismatching bytes across a strip of rows.
+ * Keep x4 = left and x5 = exclusive right throughout. Changes inside
+ * that range are already covered by the WebRender upload. */
+.p2align 4
+.globl _scorch_strip_edges
+_scorch_strip_edges:
+    cmp x2, #32
+    b.lo 9f
+    cbz x3, 9f
+    mov x4, x2
+    mov x5, #0
+    sub x9, x2, #16
+.p2align 4
+1:
+    cbz x4, 4f
+    mov x6, #0
+2:
+    ldr q0, [x0, x6]
+    ldr q1, [x1, x6]
+    cmeq v2.16b, v0.16b, v1.16b
+    mvn v2.16b, v2.16b
+    shrn v2.8b, v2.8h, #4
+    fmov x7, d2
+    cbnz x7, 3f
+    add x6, x6, #16
+    cmp x6, x2
+    b.hs 7f
+    cmp x6, x4
+    b.hs 4f
+    /* Clamp to a complete vector at the right edge. */
+    cmp x6, x9
+    csel x6, x6, x9, lo
+    b 2b
+3:
+    rbit x7, x7
+    clz x7, x7
+    add x7, x6, x7, lsr #2
+    cmp x7, x4
+    csel x4, x7, x4, lo
+4:
+    cmp x5, x2
+    b.eq 7f
+    mov x6, x9
+5:
+    ldr q0, [x0, x6]
+    ldr q1, [x1, x6]
+    cmeq v2.16b, v0.16b, v1.16b
+    mvn v2.16b, v2.16b
+    shrn v2.8b, v2.8h, #4
+    fmov x7, d2
+    cbnz x7, 6f
+    cmp x6, x5
+    b.ls 7f
+    subs x6, x6, #16
+    csel x6, x6, xzr, hs
+    b 5b
+6:
+    clz x7, x7
+    add x6, x6, #16
+    sub x7, x6, x7, lsr #2
+    cmp x7, x5
+    csel x5, x7, x5, hi
+7:
+    cbnz x4, 8f
+    cmp x5, x2
+    b.eq 10f
+8:
+    add x0, x0, x2
+    add x1, x1, x2
+    subs x3, x3, #1
+    b.ne 1b
+    cbnz x5, 10f
+9:
+    mov x0, #0
+    ret
+10:
+    orr x0, x4, x5, lsl #32
+    ret

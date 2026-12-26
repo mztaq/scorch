@@ -99,32 +99,39 @@ doubling. Each input row produces two output rows directly. Canvas conversion co
 forcing opaque alpha in a single pass. Unmultiplication and combinations
 that must premultiply before discarding alpha retain Servo's scalar code.
 
-After orientation, the static decoder converts L8, LA8, RGB8, L16, LA16,
-RGB16 and RGBA16 images of at least 64 pixels to RGBA8 in assembly.
-Each block writes 16 pixels. A partial tail reuses the final 16 input pixels
-and overwrites only identical output. The 16-bit paths round each channel
-with the equivalent of `(x + 128) / 257`. LA8 and LA16 combine expansion,
-premultiplication and opacity detection in one pass. Other alpha layouts
-use a separate alpha pass. RGBA8 retains the original buffer.
+After orientation, the static decoder converts L8, LA8, RGB8, L16, LA16
+and RGB16 images of at least 64 pixels to RGBA8 in blocks of 16 pixels.
+RGBA16 uses eight-pixel blocks for images of at least 32 pixels.
+A partial tail reuses the final block and overwrites only identical output. The 16-bit paths round each channel
+with the equivalent of `(x + 128) / 257`. LA8, LA16 and RGBA16 combine conversion,
+premultiplication and opacity detection in one pass. RGBA8 retains the original buffer.
 Small images, other formats, unsupported CPUs and reference mode keep
 Servo's conversion. The Linux test compares eight PNG layouts against the
-original conversion and checks RGB8, LA8 and LA16 assembly markers on AVX2 runners.
+original conversion and checks native RGB8, LA8, LA16, RGBA16
+and animated RGBA8 on AVX2 runners.
 
+Tightly packed RGBA readback images at least eight pixels wide use AVX2
+or NEON to swap rows in place. Odd heights leave the middle row untouched.
+
+The painter keeps one pending scroll result inline. It replays offsets once
+after installing both display lists when a scale change rebuilds the root.
 Hidden and zero-area views skip scroll replay. Showing or resizing a view
 rebuilds the root display list. WebRender retains control of element clipping
 and transforms, including pinch zoom.
 
-While decoding RGBA images of at least 4 MiB on a multi-worker Rayon pool,
+While premultiplying RGBA8 buffers in place of at least 4 MiB on a multi-worker Rayon pool,
 two disjoint, vector-aligned ranges run the native alpha pass in parallel.
 Compressed streams and animated frames retain their original decode order.
 The first animation frame supplies the output allocation. Subsequent frames
-append immediately so an additional list of full frame buffers is unnecessary.
+of at least 32 pixels use a fused premultiply and append into the final
+raster on supported CPUs. Other frames use the original two steps.
 
 - Animated texture reuse is enabled by default. Set
   `SCORCH_EXPERIMENTAL_DAMAGE=0` to disable it. AVX2 or NEON finds the first and last
   changed bytes across the frame. Only rows between those bounds need
-  inspection, stopping once the rectangle spans the full width. Rust
-  handles short rows and fallback targets. The renderer compares successive offsets in an immutable
+  inspection. The horizontal scan skips the interior of the rectangle
+  already covered by earlier rows. Rust handles short rows and fallback
+  targets. The renderer compares successive offsets in an immutable
   animated RGBA8/BGRA8 allocation. WebRender keeps the existing texture. It
   receives a bounding rectangle for partial changes and no upload for
   identical frames. Empty image transactions are omitted unless canvas work
