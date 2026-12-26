@@ -26,6 +26,30 @@ SYMBOL(scorch_swap_rb):
     test DST, DST
     jz 2f
     vmovdqu .Lswap_mask(%rip), %ymm1
+    cmp $4, DST
+    jb 1f
+    /* Reorder four independent blocks per branch. Never overlap the
+     * tail with a completed block: a second swap would undo the first. */
+.p2align 4
+3:
+    vmovdqu (SRC), %ymm0
+    vmovdqu 32(SRC), %ymm2
+    vmovdqu 64(SRC), %ymm3
+    vmovdqu 96(SRC), %ymm4
+    vpshufb %ymm1, %ymm0, %ymm0
+    vpshufb %ymm1, %ymm2, %ymm2
+    vpshufb %ymm1, %ymm3, %ymm3
+    vpshufb %ymm1, %ymm4, %ymm4
+    vmovdqu %ymm0, (SRC)
+    vmovdqu %ymm2, 32(SRC)
+    vmovdqu %ymm3, 64(SRC)
+    vmovdqu %ymm4, 96(SRC)
+    add $128, SRC
+    sub $4, DST
+    cmp $4, DST
+    jae 3b
+    test DST, DST
+    jz 2f
 1:
     vmovdqu (SRC), %ymm0
     vpshufb %ymm1, %ymm0, %ymm0
@@ -57,6 +81,10 @@ SYMBOL(scorch_duplicate_rgba):
     vzeroupper
     ret
 .p2align 5
+.Lrgb_first:
+    .long 0,1,2,3,3,4,5,6
+.Lrgb_last:
+    .long 2,3,4,5,5,6,7,7
 .Lrgb_mask:
     .byte 0,1,2,128,3,4,5,128,6,7,8,128,9,10,11,128
     .byte 0,1,2,128,3,4,5,128,6,7,8,128,9,10,11,128
@@ -64,18 +92,17 @@ SYMBOL(scorch_duplicate_rgba):
 SYMBOL(scorch_expand_rgb):
     test COUNT, COUNT
     jz 2f
+    vmovdqu .Lrgb_first(%rip), %ymm2
+    vmovdqu .Lrgb_last(%rip), %ymm3
     vmovdqu .Lrgb_mask(%rip), %ymm4
     vpcmpeqd %ymm5, %ymm5, %ymm5
     vpslld $24, %ymm5, %ymm5
 .p2align 4
 1:
-    /* Build four 12-byte lanes. Shift the final load to stay in [0,48). */
-    vmovdqu (SRC), %xmm0
-    vmovdqu 24(SRC), %xmm1
-    vmovdqu 32(SRC), %xmm2
-    vinserti128 $1, 12(SRC), %ymm0, %ymm0
-    vpsrldq $4, %xmm2, %xmm2
-    vinserti128 $1, %xmm2, %ymm1, %ymm1
+    /* Two bounded loads cover [0,32) and [16,48). Align four RGB
+     * groups at 0,12,24,36. The shuffle ignores each fourth dword. */
+    vpermd (SRC), %ymm2, %ymm0
+    vpermd 16(SRC), %ymm3, %ymm1
     vpshufb %ymm4, %ymm0, %ymm0
     vpshufb %ymm4, %ymm1, %ymm1
     vpor %ymm5, %ymm0, %ymm0
