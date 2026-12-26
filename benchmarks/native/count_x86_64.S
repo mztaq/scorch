@@ -390,10 +390,18 @@ SYMBOL(scorch_prefix_avx512):
 .size SYMBOL(scorch_prefix_avx512), .-SYMBOL(scorch_prefix_avx512)
 #endif
 
-/* Valid UTF-8 only: UTF-16 length = byte length - continuation bytes
- * + four-byte leading bytes. Signed byte < -64 identifies continuation.
- * Every load is bounded; AVX2 and POPCNT checked by caller.
- */
+/* UTF-16 length of validated UTF-8. Each input byte contributes one
+ * unit, except continuations (zero) and four-byte leads (two). Using
+ * the high nibble makes the sum independent of vector boundaries. */
+.p2align 5
+.Lutf16_low:
+    .fill 32,1,15
+.Lutf16_suffix:
+    .fill 32,1,0
+    .fill 32,1,255
+.Lutf16_units:
+    .byte 1,1,1,1,1,1,1,1,0,0,0,0,1,1,1,2
+    .byte 1,1,1,1,1,1,1,1,0,0,0,0,1,1,1,2
 .p2align 4
 .globl SYMBOL(scorch_utf16_avx2)
 #ifdef __ELF__
@@ -402,6 +410,9 @@ SYMBOL(scorch_prefix_avx512):
 SYMBOL(scorch_utf16_avx2):
     ARGS2
     mov ARG1, %rax
+    /* Leave inputs up to two blocks on the original mask path. */
+    cmp $64, ARG1
+    ja .Lu16_long
     mov $0xc0, %ecx
     vmovd %ecx, %xmm1
     vpbroadcastb %xmm1, %ymm1
@@ -460,6 +471,106 @@ SYMBOL(scorch_utf16_avx2):
     dec ARG1
     jnz .Lu16avx2_scalar
 .Lu16avx2_done:
+    ret
+
+.p2align 4
+.Lu16_long:
+    cmp $128, ARG1
+    jb .Lu16_short
+    /* One mask per 128 ASCII bytes. A failed probe leaves the
+     * pointer at the first uncounted group. */
+.p2align 4
+.Lu16_ascii:
+    vmovdqu (ARG0), %ymm0
+    vmovdqu 64(ARG0), %ymm1
+    vpor 32(ARG0), %ymm0, %ymm0
+    vpor 96(ARG0), %ymm1, %ymm1
+    vpor %ymm1, %ymm0, %ymm0
+    vpmovmskb %ymm0, %ecx
+    test %ecx, %ecx
+    jnz .Lu16_mixed
+    add $128, ARG0
+    sub $128, ARG1
+    cmp $128, ARG1
+    jae .Lu16_ascii
+    test ARG1, ARG1
+    jz .Lu16_return
+    /* The final probe overlaps the known ASCII prefix and ends
+     * exactly at the string boundary, even for a one-byte tail. */
+    lea -128(ARG0,ARG1), ARG0
+    mov $128, ARG1
+    jmp .Lu16_ascii
+.Lu16_short:
+    /* For 65..127 bytes the first and last vectors cover the
+     * outer 64 bytes. The ASCII probe includes any overlap. */
+    vmovdqu (ARG0), %ymm0
+    vpor -32(ARG0,ARG1), %ymm0, %ymm2
+    vmovdqu 32(ARG0), %ymm1
+    vpor -64(ARG0,ARG1), %ymm1, %ymm1
+    vpor %ymm1, %ymm2, %ymm2
+    vpmovmskb %ymm2, %ecx
+    test %ecx, %ecx
+    jnz .Lu16_mixed
+.Lu16_return:
+    vzeroupper
+    ret
+
+.Lu16_mixed:
+    /* Retain the ASCII bytes preceding this group. Mask the next byte
+     * after each word shift, then sum pairs before widening to u64. */
+    sub ARG1, %rax
+    vmovdqu .Lutf16_units(%rip), %ymm5
+    vmovdqu .Lutf16_low(%rip), %ymm4
+    vpxor %ymm2, %ymm2, %ymm2
+    vpxor %ymm3, %ymm3, %ymm3
+.p2align 4
+.Lu16_pair:
+    vmovdqu (ARG0), %ymm0
+    vmovdqu 32(ARG0), %ymm1
+    vpsrlw $4, %ymm0, %ymm0
+    vpsrlw $4, %ymm1, %ymm1
+    vpand %ymm4, %ymm0, %ymm0
+    vpand %ymm4, %ymm1, %ymm1
+    vpshufb %ymm0, %ymm5, %ymm0
+    vpshufb %ymm1, %ymm5, %ymm1
+    vpaddb %ymm1, %ymm0, %ymm0
+    vpsadbw %ymm3, %ymm0, %ymm0
+    vpaddq %ymm0, %ymm2, %ymm2
+    add $64, ARG0
+    sub $64, ARG1
+    cmp $64, ARG1
+    jae .Lu16_pair
+    test $32, ARG1
+    jz .Lu16_suffix
+    vmovdqu (ARG0), %ymm0
+    vpsrlw $4, %ymm0, %ymm0
+    vpand %ymm4, %ymm0, %ymm0
+    vpshufb %ymm0, %ymm5, %ymm0
+    vpsadbw %ymm3, %ymm0, %ymm0
+    vpaddq %ymm0, %ymm2, %ymm2
+    add $32, ARG0
+    sub $32, ARG1
+.Lu16_suffix:
+    test ARG1, ARG1
+    jz .Lu16_sum
+    /* Reuse the last complete vector. Select its final ARG1 bytes
+     * only. For 1..31 the read of the 64-byte mask stays in bounds. */
+    vmovdqu -32(ARG0,ARG1), %ymm0
+    lea .Lutf16_suffix(%rip), %rcx
+    vpsrlw $4, %ymm0, %ymm0
+    vpand %ymm4, %ymm0, %ymm0
+    vpshufb %ymm0, %ymm5, %ymm0
+    vpand (%rcx,ARG1), %ymm0, %ymm0
+    vpsadbw %ymm3, %ymm0, %ymm0
+    vpaddq %ymm0, %ymm2, %ymm2
+.Lu16_sum:
+    vextracti128 $1, %ymm2, %xmm0
+    vpaddq %xmm2, %xmm0, %xmm0
+    vpsrldq $8, %xmm0, %xmm1
+    vpaddq %xmm1, %xmm0, %xmm0
+    vmovq %xmm0, %rcx
+    add %rcx, %rax
+    vzeroupper
     ret
 #ifdef __ELF__
 .size SYMBOL(scorch_utf16_avx2), .-SYMBOL(scorch_utf16_avx2)

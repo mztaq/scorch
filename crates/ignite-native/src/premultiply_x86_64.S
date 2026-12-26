@@ -63,7 +63,7 @@ ENTRY:
     vmovdqu (PTR), %ymm0
     /* CF is set when every alpha bit is already set. Avoid the store. */
     vptest %ymm1, %ymm0
-    jc .Lnext
+    jc .Lresume
     mov $0, %eax
     /* MOV preserves ZF, which detects transparent blocks with hidden RGB. */
     jz .Ltransparent
@@ -92,6 +92,16 @@ ENTRY:
     dec COUNT
     jnz .Lpixels
     jmp .Ldone
+.Lresume:
+    /* A single translucent icon or border must not force every
+     * following opaque row through the eight-pixel loop. Leave the
+     * accumulated opacity result in eax unchanged on re-entry. */
+    add $32, PTR
+    dec COUNT
+    jz .Ldone
+    cmp $4, COUNT
+    jae .Lopaque
+    jmp .Lpixels
 .Ltransparent:
     vpxor %ymm0, %ymm0, %ymm0
     vmovdqu %ymm0, (PTR)

@@ -144,6 +144,15 @@ SYMBOL(scorch_swap_premultiply):
     vmovdqu (SRC), %ymm0
     vptest %ymm1, %ymm0
     jc 4f
+    jnz .Lswap_mixed
+    /* Transparent black clears any hidden RGB. */
+    vpxor %ymm0, %ymm0, %ymm0
+    vmovdqu %ymm0, (SRC)
+    add $32, SRC
+    dec DST
+    jnz 1b
+    jmp 3f
+.Lswap_mixed:
     vpshufb .Laa(%rip), %ymm0, %ymm2
     vpshufb .Lblue_red(%rip), %ymm0, %ymm3
     vpor %ymm1, %ymm0, %ymm0
@@ -167,7 +176,44 @@ SYMBOL(scorch_swap_premultiply):
     ret
 4:
     vpshufb .Lswap_mask(%rip), %ymm0, %ymm0
-    jmp 2b
+    vmovdqu %ymm0, (SRC)
+    add $32, SRC
+    dec DST
+    jz 3b
+    cmp $4, DST
+    jb 1b
+    /* Probe whole groups after the first opaque block. Reuse
+     * both rounding registers until the next mixed group. */
+.p2align 4
+.Lswap_opaque:
+    vmovdqu (SRC), %ymm0
+    vmovdqu 32(SRC), %ymm2
+    vmovdqu 64(SRC), %ymm3
+    vmovdqu 96(SRC), %ymm4
+    vpand %ymm2, %ymm0, %ymm5
+    vpand %ymm3, %ymm5, %ymm5
+    vpand %ymm4, %ymm5, %ymm5
+    vptest %ymm1, %ymm5
+    jnc .Lswap_restore
+    vmovdqu .Lswap_mask(%rip), %ymm5
+    vpshufb %ymm5, %ymm0, %ymm0
+    vpshufb %ymm5, %ymm3, %ymm3
+    vpshufb %ymm5, %ymm2, %ymm2
+    vpshufb %ymm5, %ymm4, %ymm4
+    vmovdqu %ymm0, (SRC)
+    vmovdqu %ymm2, 32(SRC)
+    vmovdqu %ymm3, 64(SRC)
+    vmovdqu %ymm4, 96(SRC)
+    add $128, SRC
+    sub $4, DST
+    cmp $4, DST
+    jae .Lswap_opaque
+    test DST, DST
+    jz 3b
+.Lswap_restore:
+    vpbroadcastw .Lbias(%rip), %ymm4
+    vpbroadcastw .Lfactor(%rip), %ymm5
+    jmp 1b
 
 /* Canvas readback with forced opaque alpha. Choose the permutation
  * once outside the loop, so BGRA and RGBA share a single store per block. */

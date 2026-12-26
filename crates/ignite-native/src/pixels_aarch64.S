@@ -11,9 +11,9 @@ _scorch_premultiply_neon:
     cbz x1, 3f
     /* Opaque runs need no multiplication and no stores. AND four
      * vectors, then test only the high byte in each little-endian pixel. */
+    movi v16.4s, #255, lsl #24
     cmp x1, #2
     b.lo 5f
-    movi v6.4s, #255, lsl #24
 .p2align 4
 4:
     ldp q0, q1, [x2]
@@ -21,7 +21,7 @@ _scorch_premultiply_neon:
     and v0.16b, v0.16b, v1.16b
     and v2.16b, v2.16b, v3.16b
     and v0.16b, v0.16b, v2.16b
-    bic v5.16b, v6.16b, v0.16b
+    bic v5.16b, v16.16b, v0.16b
     umaxv b5, v5.16b
     umov w3, v5.b[0]
     cbnz w3, 5f
@@ -34,12 +34,10 @@ _scorch_premultiply_neon:
     movi v4.8h, #128
 1:
     ld4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x2]
-    uminv b5, v3.8b
-    umov w3, v5.b[0]
-    cmp w3, #255
-    b.eq 2f
-    mov w0, #0
     fmov x3, d3
+    cmn x3, #1
+    b.eq Lresume_opaque
+    mov w0, #0
     cbz x3, 6f
     /* For each RGB component compute (n + (n >> 8)) >> 8,
      * where n = component * alpha + 128. Preserve v3 (alpha). */
@@ -62,6 +60,14 @@ _scorch_premultiply_neon:
     b.ne 1b
 3:
     ret
+Lresume_opaque:
+    /* v16 survives the mixed path. Never reset the opacity result. */
+    add x2, x2, #32
+    subs x1, x1, #1
+    b.eq 3b
+    cmp x1, #2
+    b.hs 4b
+    b 1b
 6:
     /* Transparent black also clears hidden RGB values. */
     stp xzr, xzr, [x2]
@@ -141,10 +147,10 @@ _scorch_swap_premultiply:
     movi v4.8h, #128
 1:
     ld4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x0]
-    uminv b5, v3.8b
-    umov w2, v5.b[0]
-    cmp w2, #255
+    fmov x2, d3
+    cmn x2, #1
     b.eq 4f
+    cbz x2, Lswap_clear
     umull v5.8h, v2.8b, v3.8b
     umull v6.8h, v1.8b, v3.8b
     umull v7.8h, v0.8b, v3.8b
@@ -168,6 +174,14 @@ _scorch_swap_premultiply:
     mov v0.8b, v2.8b
     mov v2.8b, v5.8b
     b 2b
+
+Lswap_clear:
+    stp xzr, xzr, [x0]
+    stp xzr, xzr, [x0, #16]
+    add x0, x0, #32
+    subs x1, x1, #1
+    b.ne 1b
+    ret
 
 .p2align 4
 .globl _scorch_force_opaque
