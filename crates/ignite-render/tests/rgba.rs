@@ -288,3 +288,66 @@ fn fused_luma_rounding_and_unaligned_tails() {
         }
     }
 }
+
+#[test]
+fn rgba_decode_and_append_match_two_pass_conversion() {
+    use ignite_render::convert::{append_rgba8, decode_rgba16};
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    for n in 32..=80 {
+        for alpha in [0, 65406, 65407, 65535] {
+            let mut words = vec![0u16; 3];
+            for i in 0..n {
+                let v = (i * 7907) as u16;
+                words.extend([v, !v, v.rotate_left(3), alpha]);
+            }
+            let src: Vec<_> = words[3..]
+                .iter()
+                .map(|&v| ((u32::from(v) + 128) / 257) as u8)
+                .collect();
+            let mut expected = src.clone();
+            let opaque = oracle(&mut expected);
+            let result = decode_rgba16(&words[3..]);
+            assert_eq!(result.is_some(), native);
+            if let Some((out, flag)) = result {
+                assert_eq!(out, expected);
+                assert_eq!(flag, opaque);
+            }
+            let mut dst = vec![91; 19];
+            assert_eq!(append_rgba8(&src, &mut dst), native.then_some(opaque));
+            assert_eq!(&dst[..19], &[91; 19]);
+            if native {
+                assert_eq!(&dst[19..], expected);
+            } else {
+                assert_eq!(dst.len(), 19);
+            }
+        }
+    }
+    let mut dst = vec![1, 2, 3];
+    assert_eq!(append_rgba8(&[0; 129], &mut dst), None);
+    assert_eq!(dst, [1, 2, 3]);
+    assert!(decode_rgba16(&[0; 127]).is_none());
+}
+
+#[test]
+fn vertical_readback_preserves_middle_row_and_guards() {
+    use ignite_render::convert::flip_rgba8;
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    for width in 8..=65 {
+        for height in 2..=9 {
+            let len = width * height * 4;
+            let mut data: Vec<_> = (0..len + 7).map(|i| (i * 73) as u8).collect();
+            let mut expected = data.clone();
+            if native {
+                let rows = data[3..3 + len].chunks_exact(width * 4).rev();
+                for (a, b) in expected[3..3 + len].chunks_exact_mut(width * 4).zip(rows) {
+                    a.copy_from_slice(b);
+                }
+            }
+            let ok = flip_rgba8(&mut data[3..3 + len], width as u32, height as u32);
+            assert_eq!(ok, native);
+            assert_eq!(data, expected);
+        }
+    }
+    assert!(!flip_rgba8(&mut [0; 64], u32::MAX, u32::MAX));
+    assert!(!flip_rgba8(&mut [0; 60], 8, 2));
+}

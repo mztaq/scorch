@@ -121,6 +121,8 @@ jobs:
             grep -F 'Scorch Render: native RGB expansion' "$RUNNER_TEMP/rgb.log"
             grep -F 'Scorch Render: fused La8' "$RUNNER_TEMP/rgb.log"
             grep -F 'Scorch Render: fused La16' "$RUNNER_TEMP/rgb.log"
+            grep -F 'Scorch Render: fused Rgba16' "$RUNNER_TEMP/rgb.log"
+            grep -F 'Scorch Render: fused animated RGBA8' "$RUNNER_TEMP/rgb.log"
           fi
       - name: Build real net crate and run Flow, Recall, H2, Guard, Graph and cache tests
         env:

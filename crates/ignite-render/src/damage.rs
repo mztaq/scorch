@@ -75,17 +75,10 @@ fn difference(old: &[u8], new: &[u8], stride: usize) -> Damage {
     let bottom = end.div_ceil(stride);
     let mut left = start % stride;
     let mut right = end - (bottom - 1) * stride;
-    if bottom > top + 1 {
-        for y in top..bottom {
-            if left < 4 && right > stride - 4 {
-                break;
-            }
-            let row = y * stride..(y + 1) * stride;
-            if let Some((a, b)) = ignite_native::scan::changed_span(&old[row.clone()], &new[row]) {
-                left = left.min(a);
-                right = right.max(b);
-            }
-        }
+    if bottom > top + 1 && (left >= 4 || right <= stride - 4) {
+        let rows = top * stride..bottom * stride;
+        (left, right) = ignite_native::scan::strip_edges(&old[rows.clone()], &new[rows], stride)
+            .expect("the outer scan found a change");
     }
     let left = left / 4;
     let right = right.div_ceil(4);

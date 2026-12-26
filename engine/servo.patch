@@ -725,14 +725,42 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        };
          let workers = Some(Arc::new(
              rayon::ThreadPoolBuilder::new()
-@@ -693,5 +700,5 @@ impl Painter {
+@@ -314,5 +321,6 @@ impl Painter {
+     pub(crate) fn perform_updates(&mut self) {
+         let mut need_zoom = false;
+-        let scroll_offset_updates: Vec<_> = self
++        // Most ticks update at most one view. Keep that result inline.
++        let scroll_offset_updates: SmallVec<[ScrollResult; 1]> = self
+             .webview_renderers
+             .values_mut()
+@@ -329,5 +337,5 @@ impl Painter {
+         self.maybe_send_scroll_and_dynamic_property_updates_transaction(
+             dynamic_properties_updated,
+-            scroll_offset_updates,
++            &scroll_offset_updates,
+         );
+     }
+@@ -693,5 +701,5 @@ impl Painter {
          let clip_chain_id = builder.define_clip_chain(None, [root_clip_id]);
          for webview_renderer in self.webview_renderers.values() {
 -            if webview_renderer.hidden() {
 +            if webview_renderer.hidden() || (!ignite_render::reference() && webview_renderer.rect.is_empty()) {
                  continue;
              }
-@@ -762,4 +769,7 @@ impl Painter {
+@@ -738,5 +746,5 @@ impl Painter {
+         // frame even though the epoch hasn't changed.
+         transaction.set_display_list(WebRenderEpoch(0), built_display_list);
+-        self.update_transaction_with_all_scroll_offsets(transaction);
++        // The caller replays offsets once after installing all display lists.
+         self.add_dynamic_properties_to_transaction(transaction);
+     }
+@@ -748,4 +756,5 @@ impl Painter {
+         let mut transaction = Transaction::new();
+         self.send_root_pipeline_display_list_in_transaction(&mut transaction);
++        self.update_transaction_with_all_scroll_offsets(&mut transaction);
+         self.generate_frame(&mut transaction, RenderReasons::SCENE);
+         self.send_transaction(transaction);
+@@ -762,4 +771,7 @@ impl Painter {
      fn update_transaction_with_all_scroll_offsets(&self, transaction: &mut Transaction) {
          for webview_renderer in self.webview_renderers.values() {
 +            if !ignite_render::reference() && (webview_renderer.hidden() || webview_renderer.rect.is_empty()) {
@@ -740,13 +768,27 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            }
              for details in webview_renderer.pipelines.values() {
                  for node in details.scroll_tree.nodes.iter() {
-@@ -1146,4 +1156,5 @@ impl Painter {
+@@ -787,5 +799,5 @@ impl Painter {
+         &mut self,
+         dynamic_properties_updated: bool,
+-        scroll_offset_updates: Vec<ScrollResult>,
++        scroll_offset_updates: &[ScrollResult],
+     ) {
+         if scroll_offset_updates.is_empty() && !dynamic_properties_updated {
+@@ -1007,5 +1019,5 @@ impl Painter {
+         self.maybe_send_scroll_and_dynamic_property_updates_transaction(
+             did_pinch_zoom,
+-            scroll_results,
++            &scroll_results,
+         );
+     }
+@@ -1146,4 +1158,5 @@ impl Painter {
          data: SerializableImageData,
          is_animated_image: bool,
 +        desc: webrender_api::ImageDescriptor,
      ) -> ImageData {
          match data {
-@@ -1151,5 +1162,6 @@ impl Painter {
+@@ -1151,5 +1164,6 @@ impl Painter {
                  let data = shared_memory.into_arc_vec();
                  if is_animated_image {
 -                    self.animation_image_cache.insert(key, Arc::clone(&data));
@@ -754,19 +796,19 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +                        crate::ignite_texture::AnimatedTexture::new(Arc::clone(&data), desc));
                  }
                  ImageData::Raw(data)
-@@ -1160,4 +1172,5 @@ impl Painter {
+@@ -1160,4 +1174,5 @@ impl Painter {
  
      pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
 +        let mut has_updates = false;
          let mut txn = Transaction::new();
          for update in updates {
-@@ -1171,4 +1184,5 @@ impl Painter {
+@@ -1171,4 +1186,5 @@ impl Painter {
                              data,
                              is_animated_image,
 +                            description,
                          ),
                          None,
-@@ -1184,21 +1198,27 @@ impl Painter {
+@@ -1184,21 +1200,27 @@ impl Painter {
                          self.frame_delayer.update_image(key, epoch);
                      }
 +                    if let Some(entry) = self.animation_image_cache.get_mut(&key) {
@@ -801,7 +843,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        }
          if self.frame_delayer.needs_new_frame() {
              self.frame_delayer.set_pending_frame(false);
-@@ -1535,16 +1555,19 @@ impl Painter {
+@@ -1535,16 +1557,19 @@ impl Painter {
          };
  
 -        let Some(hit_test_result) = Self::hit_test_at_point_with_api_and_document(
@@ -829,7 +871,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            EmbedderToConstellationMessage::RefreshCursor(pipeline_id),
          ) {
              warn!("Sending event to constellation failed ({:?}).", error);
-@@ -1570,4 +1593,10 @@ impl Painter {
+@@ -1570,4 +1595,10 @@ impl Painter {
      }
  
 +    pub(crate) fn append_webviews_needing_repaint(&self, dirty: &mut Vec<WebViewId>) {
@@ -956,14 +998,15 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +
  pub(crate) fn decode_static_image(
      cors_status: CorsStatus,
-@@ -271,10 +344,32 @@ pub(crate) fn decode_static_image(
+@@ -271,10 +344,33 @@ pub(crate) fn decode_static_image(
      // Without an alpha channel every pixel is opaque, so premultiplying would change nothing.
      let has_alpha = dynamic_image.color().has_alpha();
 -    let mut rgba = dynamic_image.into_rgba8();
 +    use ignite_render::convert::{Decoded, decode_luma, expand};
 +    let (width, height) = (dynamic_image.width(), dynamic_image.height());
-+    // LA kernels return finished pixels plus opacity. Never multiply them twice.
++    // Fused kernels return finished pixels plus opacity. Never multiply them twice.
 +    let fused = match &dynamic_image {
++        DynamicImage::ImageRgba16(i) => ignite_render::convert::decode_rgba16(i.as_raw()),
 +        DynamicImage::ImageLumaA8(i) => decode_luma(Decoded::La8(i.as_raw())),
 +        DynamicImage::ImageLumaA16(i) => decode_luma(Decoded::La16(i.as_raw())),
 +        _ => None,
@@ -994,7 +1037,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +    };
  
      let frame = ImageFrame {
-@@ -300,4 +395,20 @@ pub(crate) fn decode_static_image(
+@@ -300,4 +396,20 @@ pub(crate) fn decode_static_image(
  }
  
 +fn scorch_decode_alpha(bytes: &mut [u8]) -> bool {
@@ -1015,33 +1058,50 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +
  pub(crate) fn decode_animated_image<'a, T>(
      cors_status: CorsStatus,
-@@ -313,5 +424,5 @@ where
+@@ -313,6 +425,6 @@ where
      // send the frame iterator into an infinite loop. See
      // <https://github.com/image-rs/image/issues/2442>.
 -    let mut frame_data = vec![];
+-    let mut total_number_of_bytes = 0;
 +    let mut bytes = Vec::new();
-     let mut total_number_of_bytes = 0;
++    let mut total_number_of_bytes = 0usize;
      let mut is_opaque = true;
-@@ -334,5 +445,5 @@ where
-             // times. This does cause an issue with some canvas APIs. See:
-             // https://github.com/servo/servo/issues/40257
--            is_opaque = rgba8_premultiply_inplace(animated_frame.buffer_mut()) && is_opaque;
-+            is_opaque = scorch_decode_alpha(animated_frame.buffer_mut()) && is_opaque;
+     let loop_count = match animated_image_decoder.loop_count() {
+@@ -331,11 +443,6 @@ where
+             };
  
+-            // Store pre-multiplied data as that prevents having to do conversions of the data at later
+-            // times. This does cause an issue with some canvas APIs. See:
+-            // https://github.com/servo/servo/issues/40257
+-            is_opaque = rgba8_premultiply_inplace(animated_frame.buffer_mut()) && is_opaque;
+-
              let frame_start = total_number_of_bytes;
-@@ -352,5 +463,10 @@ where
+-            total_number_of_bytes += animated_frame.buffer().len();
++            total_number_of_bytes = frame_start.checked_add(animated_frame.buffer().len())?;
+ 
+             // The image size should be at least as large as the largest frame.
+@@ -352,5 +459,19 @@ where
              };
  
 -            frame_data.push(animated_frame);
-+            // Keep just the current frame alongside the shared output.
++            // Reuse the first allocation. Later frames can be converted
++            // directly into their final range in the shared raster.
 +            if frame_start == 0 {
++                is_opaque &= scorch_decode_alpha(animated_frame.buffer_mut());
 +                bytes = animated_frame.into_buffer().into_raw();
++            } else if let Some(opaque) =
++                ignite_render::convert::append_rgba8(animated_frame.buffer(), &mut bytes)
++            {
++                #[cfg(test)]
++                eprintln!("Scorch Render: fused animated RGBA8");
++                is_opaque &= opaque;
 +            } else {
++                is_opaque &= scorch_decode_alpha(animated_frame.buffer_mut());
 +                bytes.extend_from_slice(animated_frame.buffer());
 +            }
  
              Some(frame)
-@@ -363,8 +479,7 @@ where
+@@ -363,8 +484,7 @@ where
      }
  
 -    // Coalesce the frame data into one single shared memory region.
@@ -1069,7 +1129,15 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +    }
      let filter = match quality {
          FilterQuality::None => FilterType::Nearest,
-@@ -177,4 +185,8 @@ pub fn rgba8_get_rect(pixels: &[u8], size: Size2D<u32>, rect: Rect<u32>) -> Cow<
+@@ -141,4 +149,7 @@ pub fn flip_y_rgba8_image_inplace(size: Size2D<u32>, pixels: &mut [u8]) {
+ 
+     let row_length = size.width as usize * 4;
++    if ignite_render::convert::flip_rgba8(pixels, size.width, size.height) {
++        return;
++    }
+     let half_height = (size.height / 2) as usize;
+ 
+@@ -177,4 +188,8 @@ pub fn rgba8_get_rect(pixels: &[u8], size: Size2D<u32>, rect: Rect<u32>) -> Cow<
  // TODO(pcwalton): Speed up with SIMD, or better yet, find some way to not do this.
  pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
 +    ignite_render::convert::swap_red_blue(pixels, scorch_scalar_swap)
@@ -1078,7 +1146,7 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +fn scorch_scalar_swap(pixels: &mut [u8]) {
      assert!(pixels.len().is_multiple_of(4));
      for rgba in pixels.chunks_mut(4) {
-@@ -184,4 +196,9 @@ pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
+@@ -184,4 +199,9 @@ pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
  
  pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
 +    use ignite_render::convert::{transform, Transform};
@@ -1088,7 +1156,7 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +fn scorch_scalar_swap_premultiply(pixels: &mut [u8]) {
      assert!(pixels.len().is_multiple_of(4));
      for rgba in pixels.chunks_mut(4) {
-@@ -195,4 +212,8 @@ pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
+@@ -195,4 +215,8 @@ pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
  /// Returns true if the pixels were found to be completely opaque.
  pub fn rgba8_premultiply_inplace(pixels: &mut [u8]) -> bool {
 +    ignite_render::premultiply_rgba8(pixels, scorch_scalar_premultiply)
@@ -1097,7 +1165,7 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {
      assert!(pixels.len().is_multiple_of(4));
      let mut is_opaque = true;
-@@ -671,4 +692,23 @@ pub fn generic_transform_inplace<
+@@ -671,4 +695,23 @@ pub fn generic_transform_inplace<
  >(
      pixels: &mut [u8],
 +) {

@@ -7,6 +7,7 @@ mod ffi {
     unsafe extern "C" {
         fn scorch_find_byte(data: *const u8, blocks: usize, needle: u8) -> usize;
         fn scorch_ascii(data: *const u8, blocks: usize) -> i32;
+        fn scorch_strip_edges(a: *const u8, b: *const u8, stride: usize, rows: usize) -> u64;
         fn scorch_changed_span(a: *const u8, b: *const u8, len: usize) -> u64;
     }
 
@@ -24,6 +25,12 @@ mod ffi {
             return Some(unsafe { std::str::from_utf8_unchecked(data) });
         }
         None
+    }
+
+    pub(super) fn edges(a: &[u8], b: &[u8], stride: usize) -> u64 {
+        // SAFETY: matching whole rows of at least 32 bytes. The caller
+        // checks CPU support and the leaf clamps each load to one row.
+        unsafe { scorch_strip_edges(a.as_ptr(), b.as_ptr(), stride, a.len() / stride) }
     }
 
     pub(super) fn span(a: &[u8], b: &[u8]) -> u64 {
@@ -73,9 +80,49 @@ pub fn changed_span(a: &[u8], b: &[u8]) -> Option<(usize, usize)> {
     Some((first, last + 1))
 }
 
+/// Half-open horizontal byte bounds over all changed rows of two strips.
+pub fn strip_edges(a: &[u8], b: &[u8], stride: usize) -> Option<(usize, usize)> {
+    assert_eq!(a.len(), b.len());
+    assert!(stride != 0 && a.len().is_multiple_of(stride));
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    if (32..=u32::MAX as usize).contains(&stride) && crate::pixels::supported() {
+        let packed = ffi::edges(a, b, stride);
+        return (packed != 0).then_some((packed as u32 as usize, (packed >> 32) as usize));
+    }
+    let (mut left, mut right) = (stride, 0);
+    for (old, new) in a.chunks_exact(stride).zip(b.chunks_exact(stride)) {
+        if let Some((start, end)) = changed_span(old, new) {
+            left = left.min(start);
+            right = right.max(end);
+            if left == 0 && right == stride {
+                break;
+            }
+        }
+    }
+    (right != 0).then_some((left, right))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_bounds_match_independent_columns() {
+        for stride in 1..=161 {
+            let old = vec![0; stride * 9];
+            let mut new = old.clone();
+            assert_eq!(strip_edges(&old, &new, stride), None);
+            for x in 0..stride {
+                let y = stride - x - 1;
+                new[stride / 2] = 1;
+                new[stride * 4 + x] = 2;
+                new[stride * 8 + y] = 3;
+                let expected = Some((x.min(y), x.max(y) + 1));
+                assert_eq!(strip_edges(&old, &new, stride), expected);
+                new.fill(0);
+            }
+        }
+    }
 
     #[test]
     fn every_boundary_and_both_edges() {

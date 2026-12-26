@@ -28,6 +28,9 @@ mod ffi {
     use super::{Decoded, Transform};
 
     unsafe extern "C" {
+        fn scorch_flip_rgba8(data: *mut u8, stride: usize, height: usize);
+        fn scorch_append_rgba8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
+        fn scorch_decode_rgba16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
         fn scorch_scale2_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
         fn scorch_decode_la8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
         fn scorch_decode_la16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
@@ -160,6 +163,48 @@ mod ffi {
         }
     }
 
+    // Each leaf consumes 32 channels and initializes 32 bytes per block.
+    unsafe fn append<T>(
+        src: &[T],
+        dst: &mut Vec<u8>,
+        kernel: unsafe extern "C" fn(*const T, *mut u8, usize) -> i32,
+    ) -> Option<bool> {
+        let n = src.len();
+        if n < 128 || !n.is_multiple_of(4) || !super::supported() {
+            return None;
+        }
+        let end = dst.len().checked_add(n)?;
+        dst.try_reserve(n).ok()?;
+        // SAFETY: src is disjoint from dst. The last complete vector may
+        // overlap previous output, but never the existing prefix or end.
+        unsafe {
+            let out = dst.as_mut_ptr().add(dst.len());
+            let mut opaque = kernel(src.as_ptr(), out, n / 32) != 0;
+            if !n.is_multiple_of(32) {
+                opaque &= kernel(src.as_ptr().add(n - 32), out.add(n - 32), 1) != 0;
+            }
+            dst.set_len(end);
+            Some(opaque)
+        }
+    }
+
+    pub(super) fn flip(bytes: &mut [u8], stride: usize, height: usize) {
+        // SAFETY: the caller verified a complete, tightly packed image.
+        unsafe { scorch_flip_rgba8(bytes.as_mut_ptr(), stride, height) }
+    }
+
+    pub(super) fn append_rgba8(src: &[u8], dst: &mut Vec<u8>) -> Option<bool> {
+        // SAFETY: the leaf handles eight RGBA8 pixels per block.
+        unsafe { append(src, dst, scorch_append_rgba8) }
+    }
+
+    pub(super) fn decode_rgba16(src: &[u16]) -> Option<(Vec<u8>, bool)> {
+        let mut out = Vec::new();
+        // SAFETY: the leaf consumes eight RGBA16 pixels per block.
+        let opaque = unsafe { append(src, &mut out, scorch_decode_rgba16)? };
+        Some((out, opaque))
+    }
+
     pub(super) fn scale2(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
         let len = width.checked_mul(height)?.checked_mul(4)?;
         if width < 8 || height == 0 || len != src.len() || len > 64 * 1024 * 1024 {
@@ -254,4 +299,45 @@ pub fn scale2(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
         let _ = (src, width, height);
         None
     }
+}
+
+/// Append premultiplied pixels. On fallback the destination is unchanged.
+pub fn append_rgba8(src: &[u8], dst: &mut Vec<u8>) -> Option<bool> {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    return ffi::append_rgba8(src, dst);
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    {
+        let _ = (src, dst);
+        None
+    }
+}
+
+/// Round to RGBA8 before applying alpha, matching the two-pass conversion.
+pub fn decode_rgba16(src: &[u16]) -> Option<(Vec<u8>, bool)> {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    return ffi::decode_rgba16(src);
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    {
+        let _ = src;
+        None
+    }
+}
+
+/// Swap complete RGBA rows without overlapping a previously swapped tail.
+pub fn flip_rgba8(bytes: &mut [u8], width: u32, height: u32) -> bool {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    {
+        let stride = u64::from(width) * 4;
+        if width >= 8
+            && height >= 2
+            && stride.checked_mul(u64::from(height)) == Some(bytes.len() as u64)
+            && supported()
+        {
+            ffi::flip(bytes, stride as usize, height as usize);
+            return true;
+        }
+    }
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    let _ = (bytes, width, height);
+    false
 }

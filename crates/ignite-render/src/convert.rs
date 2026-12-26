@@ -53,3 +53,24 @@ pub fn double_rgba(src: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     }
     pixels::scale2(src, width as usize, height as usize)
 }
+
+/// Decode straight RGBA16 into premultiplied RGBA8 and report opacity.
+pub fn decode_rgba16(src: &[u16]) -> Option<(Vec<u8>, bool)> {
+    if crate::reference() {
+        return None;
+    }
+    pixels::decode_rgba16(src)
+}
+
+/// Fuse animated frame conversion with the copy into the shared raster.
+pub fn append_rgba8(src: &[u8], dst: &mut Vec<u8>) -> Option<bool> {
+    if crate::reference() {
+        return None;
+    }
+    pixels::append_rgba8(src, dst)
+}
+
+/// Flip tightly packed readback rows when native dispatch is enabled.
+pub fn flip_rgba8(bytes: &mut [u8], width: u32, height: u32) -> bool {
+    !crate::reference() && pixels::flip_rgba8(bytes, width, height)
+}
