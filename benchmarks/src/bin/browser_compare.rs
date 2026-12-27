@@ -14,7 +14,7 @@ use std::{
     process::Command,
 };
 
-const MODES: [&str; 7] = [
+const MODES: [&str; 8] = [
     "servo",
     "reference",
     "flow",
@@ -22,8 +22,9 @@ const MODES: [&str; 7] = [
     "cache",
     "default",
     "combined",
+    "baseline",
 ];
-const LIVE: [&str; 3] = ["servo", "default", "combined"];
+const LIVE: [&str; 4] = ["servo", "default", "combined", "baseline"];
 const SCRIPT: &str = r##"if (!window.scorchSettled) return null;
 if (document.readyState !== 'complete' || !document.body) return null;
 const paint = performance.getEntriesByType('paint');
@@ -38,11 +39,16 @@ return {origin: location.origin, title: document.title,
   swatches: images.filter(i => i.naturalWidth === 32 && i.naturalHeight === 32).length,
   figureWidth: box?.width ?? null,
   firstPaintMs: at('first-paint'), fcpMs: at('first-contentful-paint'),
+  firstByteMs: nav?.responseStart || null,
+  responseMs: nav?.responseStart && nav.responseEnd > nav.responseStart
+    ? nav.responseEnd - nav.responseStart : null,
+  afterResponseMs: nav?.responseEnd && nav.domInteractive > nav.responseEnd
+    ? nav.domInteractive - nav.responseEnd : null,
   loadMs: nav?.loadEventEnd || null};
 "##;
 fn features(m: &str) -> &'static [&'static str] {
     match m {
-        "servo" | "reference" | "default" => &[],
+        "servo" | "reference" | "default" | "baseline" => &[],
         "flow" => &["FLOW"],
         "graph" => &["FLOW", "GRAPH"],
         "cache" => &["CACHE"],
@@ -54,7 +60,7 @@ fn features(m: &str) -> &'static [&'static str] {
 fn environment(m: &str) -> Env {
     let mut env = Env::from([("LIBGL_ALWAYS_SOFTWARE".into(), "1".into())]);
     if m != "servo" {
-        let painter = if matches!(m, "default" | "combined") {
+        let painter = if matches!(m, "default" | "combined" | "baseline") {
             "optimized"
         } else {
             "reference"
@@ -266,6 +272,8 @@ struct Args {
     #[arg(long)]
     scorch: PathBuf,
     #[arg(long)]
+    baseline: Option<PathBuf>,
+    #[arg(long)]
     fixture: PathBuf,
     #[arg(long)]
     output: PathBuf,
@@ -280,11 +288,16 @@ fn benchmark(
 ) -> Result<()> {
     let dir = &a.output;
     fs::create_dir_all(dir)?;
-    let sha = json!({"servo":digest(&fs::read(&a.servo)?),"scorch":digest(&fs::read(&a.scorch)?)});
+    let stock = digest(&fs::read(&a.servo)?);
+    let current = digest(&fs::read(&a.scorch)?);
+    let mut sha = json!({"servo":stock, "scorch":current});
     ensure!(
         sha["servo"] != sha["scorch"],
         "Need distinct browser binaries"
     );
+    if let Some(path) = &a.baseline {
+        sha["baseline"] = json!(digest(&fs::read(path)?));
+    }
     let hz = String::from_utf8(Command::new("getconf").arg("CLK_TCK").output()?.stdout)?
         .trim()
         .parse::<u64>()?;
@@ -292,14 +305,24 @@ fn benchmark(
     let mut manifest = json!({"revision":include_str!("../../../engine/servo-revision.txt").trim(),"sha256":sha,
         "commit":std::env::var("GITHUB_SHA").ok(),"machine":std::env::consts::ARCH,"runnerImage":std::env::var("ImageVersion").ok(),
         "cpuCount":std::thread::available_parallelism()?.get(),"clockTicksPerSecond":hz,"live":a.live,"softwareGL":true,"warmups":[]});
-    for mode in MODES {
+    let mut local_modes = &MODES[..];
+    let mut live_modes = &LIVE[..];
+    if a.baseline.is_none() {
+        local_modes = &MODES[..MODES.len() - 1];
+        live_modes = &LIVE[..LIVE.len() - 1];
+    } else {
+        manifest["baselineCommit"] = json!(std::env::var("SCORCH_BASELINE_SHA").ok());
+    }
+    for &mode in local_modes {
         manifest["features"][mode] = json!(features(mode));
     }
-    let mut cases = vec![("atlas", local, &MODES[..], 7)];
+    let mut cases = vec![("atlas", local, local_modes, local_modes.len() as i32)];
     if a.live {
         for url in SITES {
             let origin = url.trim_end_matches('/');
-            cases.push((origin.trim_start_matches("https://"), origin, &LIVE[..], 6));
+            let rounds = 2 * live_modes.len() as i32;
+            let site = origin.trim_start_matches("https://");
+            cases.push((site, origin, live_modes, rounds));
         }
     }
     let (mut groups, mut rows, mut errors) = (vec![], Vec::<Value>::new(), vec![]);
@@ -312,7 +335,11 @@ fn benchmark(
         };
         for i in -1..rounds {
             for mode in order(modes, i) {
-                let bin = if mode == "servo" { &a.servo } else { &a.scorch };
+                let bin = match mode {
+                    "servo" => &a.servo,
+                    "baseline" => a.baseline.as_ref().context("Missing baseline")?,
+                    _ => &a.scorch,
+                };
                 match visit(&case, bin, mode, i) {
                     Ok(batch) => {
                         println!("{site} {i} {mode} {}", batch[0]["navigationMs"]);
@@ -413,7 +440,7 @@ mod tests {
             } else {
                 assert_eq!(
                     e["SCORCH_BENCH_RENDER"] == "optimized",
-                    matches!(m, "default" | "combined")
+                    matches!(m, "default" | "combined" | "baseline")
                 );
             }
         }
@@ -432,11 +459,11 @@ mod tests {
             }
         }
         assert_eq!(
-            (0..6)
+            (0..8)
                 .map(|i| order(&LIVE, i))
                 .collect::<BTreeSet<_>>()
                 .len(),
-            6
+            8
         );
     }
     #[test]
@@ -448,6 +475,8 @@ mod tests {
         let cache = "Scorch Cache: partitioned key\n";
         let all = format!("{render}{flow}{graph}{cache}");
         assert_eq!(proof("servo", "").unwrap()["render"], "stock");
+        assert_eq!(environment("baseline"), environment("default"));
+        assert_eq!(proof("baseline", render).unwrap()["render"], "optimized");
         assert_eq!(proof("combined", &all).unwrap()["flowProcessAdmissions"], 1);
         for item in [flow, graph, cache, render] {
             assert!(proof("combined", &all.replace(item, "")).is_err());
@@ -490,6 +519,7 @@ mod tests {
         let args = Args {
             servo: root.join("servo"),
             scorch: root.join("scorch"),
+            baseline: None,
             output: root.into(),
             fixture: root.join("unused"),
             live: false,

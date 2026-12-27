@@ -19,6 +19,45 @@
 #define BYTE_ARG %edx
 #endif
 .text
+/* HTML token ends: tab, LF, FF, CR, space and '>'. Each has a distinct
+ * low nibble. Unused slots hold zero, whose own slot contains space.
+ * PSHUFB zeroes non-ASCII indices, so those bytes never compare equal. */
+.p2align 5
+.Lhtml_stops:
+    .byte 32,0,0,0,0,0,0,0,0,9,10,0,12,13,62,0
+    .byte 32,0,0,0,0,0,0,0,0,9,10,0,12,13,62,0
+
+.p2align 4
+.globl SYMBOL(scorch_html_end)
+SYMBOL(scorch_html_end):
+    /* At least 32 bytes. Most HTML tag names end in the first vector. */
+    vmovdqu .Lhtml_stops(%rip), %ymm0
+    xor %eax, %eax
+    sub $32, SECOND
+1:
+    vmovdqu (PTR,%rax), %ymm1
+    vpshufb %ymm1, %ymm0, %ymm2
+    vpcmpeqb %ymm1, %ymm2, %ymm2
+    vpmovmskb %ymm2, %r9d
+    test %r9d, %r9d
+    jnz 3f
+    cmp SECOND, %rax
+    je 2f
+    /* No prior byte matched. Clamp the last load to the slice end. */
+    add $32, %rax
+    cmp SECOND, %rax
+    cmova SECOND, %rax
+    jmp 1b
+2:
+    add $32, %rax
+    vzeroupper
+    ret
+3:
+    bsf %r9d, %r9d
+    add %r9, %rax
+    vzeroupper
+    ret
+
 .p2align 4
 .globl SYMBOL(scorch_find_in_slice)
 SYMBOL(scorch_find_in_slice):

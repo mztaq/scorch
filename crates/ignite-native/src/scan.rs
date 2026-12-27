@@ -5,10 +5,16 @@
 #[allow(unsafe_code)]
 mod ffi {
     unsafe extern "C" {
+        fn scorch_html_end(data: *const u8, len: usize) -> usize;
         fn scorch_find_in_slice(data: *const u8, len: usize, needle: u8) -> usize;
         fn scorch_ascii_slice(data: *const u8, len: usize) -> i32;
         fn scorch_strip_edges(a: *const u8, b: *const u8, stride: usize, rows: usize) -> u64;
         fn scorch_changed_span(a: *const u8, b: *const u8, len: usize) -> u64;
+    }
+
+    pub(super) fn html_end(data: &[u8]) -> usize {
+        // SAFETY: the caller checks CPU support and supplies at least 32 bytes.
+        unsafe { scorch_html_end(data.as_ptr(), data.len()) }
     }
 
     pub(super) fn find(data: &[u8], needle: u8) -> usize {
@@ -48,10 +54,21 @@ pub fn find(data: &[u8], needle: u8) -> Option<usize> {
     data.iter().position(|&b| b == needle)
 }
 
-/// Only unlabelled, plain ASCII CSS with a UTF-8 environment is eligible.
-/// Leave @charset, BOMs, short sheets and other encodings to Stylo.
+/// First HTML space character or '>'. Slash and '=' belong to unquoted values.
+pub fn html_end(data: &[u8]) -> Option<usize> {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    if data.len() >= 32 && crate::pixels::supported() {
+        let n = ffi::html_end(data);
+        return (n < data.len()).then_some(n);
+    }
+    data.iter()
+        .position(|b| b.is_ascii_whitespace() || *b == b'>')
+}
+
+/// Leave encoding declarations, BOMs and non-ASCII sheets to Stylo.
+/// The loader separately checks the transport encoding.
 pub fn ascii_css(data: &[u8]) -> Option<&str> {
-    if data.len() < 128 || data.starts_with(b"@") {
+    if data.len() < 128 || data[..8].eq_ignore_ascii_case(b"@charset") {
         return None;
     }
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
@@ -156,6 +173,21 @@ mod tests {
     }
 
     #[test]
+    fn html_delimiters_are_exact_at_every_lane() {
+        for len in [15, 31, 32, 33, 63, 64, 65, 127, 129] {
+            let mut data = vec![b'a'; len];
+            for i in 0..len {
+                for byte in 0..=u8::MAX {
+                    data[i] = byte;
+                    let stop = matches!(byte, 9 | 10 | 12 | 13 | 32 | 62);
+                    assert_eq!(html_end(&data), stop.then_some(i));
+                }
+                data[i] = b'a';
+            }
+        }
+    }
+
+    #[test]
     fn css_never_borrows_non_ascii_or_encoding_declarations() {
         let mut data = [b'a'; 319];
         if crate::pixels::supported() {
@@ -166,6 +198,10 @@ mod tests {
             assert_eq!(ascii_css(&data), None);
             data[i] = b'a';
         }
+        data[..8].copy_from_slice(b"@media  ");
+        assert_eq!(ascii_css(&data).is_some(), crate::pixels::supported());
+        data[..8].copy_from_slice(b"@ChArSeT");
+        assert_eq!(ascii_css(&data), None);
         data[..8].copy_from_slice(b"@charset");
         assert_eq!(ascii_css(&data), None);
     }

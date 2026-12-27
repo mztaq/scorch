@@ -74,3 +74,11 @@ pub fn append_rgba8(src: &[u8], dst: &mut Vec<u8>) -> Option<bool> {
 pub fn flip_rgba8(bytes: &mut [u8], width: u32, height: u32) -> bool {
     !crate::reference() && pixels::flip_rgba8(bytes, width, height)
 }
+
+/// Borrowed full-width rows stay in Servo. Copy only small strided crops.
+pub fn pack_rows(src: &[u8], row: usize, rows: usize, stride: usize) -> Option<Vec<u8>> {
+    if crate::reference() {
+        return None;
+    }
+    pixels::pack_rows(src, row, rows, stride)
+}
