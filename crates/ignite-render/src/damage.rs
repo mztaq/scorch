@@ -15,11 +15,15 @@ pub enum Damage {
     },
 }
 
+type Transition = (usize, usize, Damage);
+
 #[derive(Default)]
 pub struct Animation {
     previous: Option<usize>,
     // Two-frame loops switch direction on every update. Damage is symmetric.
-    pair: Option<(usize, usize, Damage)>,
+    pair: Option<Transition>,
+    // Only allocate for longer loops. Store rectangles, never pixel buffers.
+    history: Vec<Transition>,
 }
 
 impl Animation {
@@ -55,12 +59,21 @@ impl Animation {
                 return damage;
             }
         }
+        if let Some(&(_, _, damage)) = self.history.iter().find(|&&(a, b, _)| a == lo && b == hi) {
+            return damage;
+        }
         let Some(old) = bytes.get(prev..prev + len) else {
-            self.pair = None;
+            self.reset();
             return Damage::Full;
         };
         let damage = difference(old, frame, stride);
-        self.pair = Some((lo, hi, damage));
+        if let Some(last) = self.pair.replace((lo, hi, damage)) {
+            // Keep at most eight transitions including the inline entry.
+            if self.history.len() == 7 {
+                self.history.remove(0);
+            }
+            self.history.push(last);
+        }
         damage
     }
 }
@@ -178,6 +191,33 @@ mod tests {
                 new[b] = 0;
             }
         }
+    }
+
+    #[test]
+    fn multi_frame_loops_reuse_bounded_damage_and_reset() {
+        let mut bytes = vec![0; 12 * 64];
+        for i in 0..12 {
+            bytes[i * 64 + i * 4] = 255;
+        }
+        let mut track = Animation::default();
+        let mut prev = 0;
+        assert_eq!(track.advance(&bytes, 4, 4, 0), Damage::Full);
+        for i in [1, 0, 1] {
+            track.advance(&bytes, 4, 4, i * 64);
+            assert_eq!(track.history.capacity(), 0);
+            prev = i as usize;
+        }
+        for next in (0..4).cycle().take(20).chain(0..12) {
+            let old = &bytes[prev * 64..][..64];
+            let new = &bytes[next * 64..][..64];
+            let damage = track.advance(&bytes, 4, 4, (next * 64) as i32);
+            assert_eq!(damage, difference(old, new, 16));
+            assert!(track.history.len() <= 7);
+            prev = next;
+        }
+        assert_eq!(track.history.len(), 7);
+        track.reset();
+        assert_eq!(track.history.capacity(), 0);
     }
 
     #[test]

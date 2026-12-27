@@ -14,7 +14,7 @@ use std::{
     process::Command,
 };
 
-const MODES: [&str; 8] = [
+const MODES: [&str; 9] = [
     "servo",
     "reference",
     "flow",
@@ -23,8 +23,57 @@ const MODES: [&str; 8] = [
     "default",
     "combined",
     "baseline",
+    "baseCombined",
 ];
-const LIVE: [&str; 4] = ["servo", "default", "combined", "baseline"];
+const LIVE: [&str; 5] = ["servo", "default", "combined", "baseline", "baseCombined"];
+
+// Measure callback intervals while scrolling a fixed distance on the local
+// fixture. Leave network requests and the earlier RSS snapshots untouched.
+const SCROLL: &str = r##"
+window.scorchScroll = null;
+const strip = document.createElement('div');
+for (let i = 0; i < 64; i++) {
+    const row = document.createElement('div');
+    row.style.cssText = 'height:64px;padding:16px;background:' + (i % 2 ? '#efdca1' : '#cceeff');
+    row.textContent = 'Atlas row ' + i;
+    strip.appendChild(row);
+}
+document.body.appendChild(strip);
+window.scrollTo(0, 0);
+const intervals = [];
+let previous, step = 0, target = 0;
+function tick(now) {
+    if (Math.abs(window.scrollY - target) > 1 || !Number.isFinite(window.scrollY)) {
+        window.scorchScroll = {error: 'offset'};
+        return;
+    }
+    if (step > 0) intervals.push(now - previous);
+    if (step === 48) {
+        window.scorchScroll = {intervals};
+        return;
+    }
+    previous = now;
+    step++;
+    target = 64 * Math.min(step, 48 - step);
+    window.scrollTo(0, target);
+    requestAnimationFrame(tick);
+}
+requestAnimationFrame(() => requestAnimationFrame(tick));
+return true;
+"##;
+
+fn scroll_metrics(row: &Value) -> Result<Value> {
+    let mut times: Vec<f64> = serde_json::from_value(row["intervals"].clone())?;
+    ensure!(
+        times.len() == 48 && times.iter().all(|t| t.is_finite() && *t > 0.0),
+        "Incorrect scroll intervals"
+    );
+    times.sort_by(f64::total_cmp);
+    let median = (times[23] + times[24]) / 2.0;
+    // Nearest rank, ceil(0.95 * 48) = 46.
+    Ok(json!({"scrollMedianMs": median, "scrollP95Ms": times[45]}))
+}
+
 const SCRIPT: &str = r##"if (!window.scorchSettled) return null;
 if (document.readyState !== 'complete' || !document.body) return null;
 const paint = performance.getEntriesByType('paint');
@@ -52,7 +101,7 @@ fn features(m: &str) -> &'static [&'static str] {
         "flow" => &["FLOW"],
         "graph" => &["FLOW", "GRAPH"],
         "cache" => &["CACHE"],
-        "combined" => &["FLOW", "GRAPH", "CACHE"],
+        "combined" | "baseCombined" => &["FLOW", "GRAPH", "CACHE"],
         _ => unreachable!(),
     }
 }
@@ -60,7 +109,7 @@ fn features(m: &str) -> &'static [&'static str] {
 fn environment(m: &str) -> Env {
     let mut env = Env::from([("LIBGL_ALWAYS_SOFTWARE".into(), "1".into())]);
     if m != "servo" {
-        let painter = if matches!(m, "default" | "combined" | "baseline") {
+        let painter = if matches!(m, "default" | "combined" | "baseline" | "baseCombined") {
             "optimized"
         } else {
             "reference"
@@ -163,18 +212,30 @@ impl Case<'_> {
 
     // Run only after the measured first and repeat visits. Extra tabs
     // must never change a timing, screenshot or cache request count.
-    fn three_tabs(&self, browser: &Browser) -> Result<f64> {
+    fn tab_metrics(&self, browser: &Browser, row: &mut Value) -> Result<()> {
         ensure!(browser.tab_count()? == 1, "Unexpected initial tab count");
-        for n in 2..=3 {
+        for n in 2..=10 {
             browser.open_tab()?;
             browser.navigate(&format!("{}/atlas?visit=tab{n}", self.origin), 10)?;
             self.settled(browser, true)?;
             ensure!(browser.tab_count()? == n, "Incorrect tab count");
+            if n == 3 || n == 10 {
+                let key = if n == 3 {
+                    "threeTabRssMiB"
+                } else {
+                    "tenTabRssMiB"
+                };
+                let rss = process_memory(browser.pid())["VmRSS"]
+                    .as_f64()
+                    .context("Missing tab RSS")?;
+                row[key] = json!(rss / 1024.0);
+            }
         }
-        Ok(process_memory(browser.pid())["VmRSS"]
-            .as_f64()
-            .context("Missing tab RSS")?
-            / 1024.0)
+        browser.execute(SCROLL, json!([]))?;
+        let sample = browser.wait("return window.scorchScroll;", 8)?;
+        merge(row, scroll_metrics(&sample)?);
+        row["scrollIntervalsMs"] = sample["intervals"].clone();
+        Ok(())
     }
 
     fn visit(&self, binary: &Path, m: &str, trial: i32) -> Result<Vec<Value>> {
@@ -231,12 +292,8 @@ impl Case<'_> {
         }
         if local && LIVE.contains(&m) {
             let repeat = rows.last_mut().context("Missing repeat visit")?;
-            match self.three_tabs(&browser) {
-                Ok(rss) => repeat["threeTabRssMiB"] = json!(rss),
-                Err(_) => {
-                    repeat["threeTabRssMiB"] = Value::Null;
-                    println!("::warning::Missing three-tab RSS for {m} round {trial}");
-                }
+            if self.tab_metrics(&browser, repeat).is_err() {
+                println!("::warning::Incomplete tab or scroll measurements for {m} round {trial}");
             }
         }
         let evidence = proof(m, &browser.finish()?)?;
@@ -308,8 +365,8 @@ fn benchmark(
     let mut local_modes = &MODES[..];
     let mut live_modes = &LIVE[..];
     if a.baseline.is_none() {
-        local_modes = &MODES[..MODES.len() - 1];
-        live_modes = &LIVE[..LIVE.len() - 1];
+        local_modes = &MODES[..MODES.len() - 2];
+        live_modes = &LIVE[..LIVE.len() - 2];
     } else {
         manifest["baselineCommit"] = json!(std::env::var("SCORCH_BASELINE_SHA").ok());
     }
@@ -337,7 +394,9 @@ fn benchmark(
             for mode in order(modes, i) {
                 let bin = match mode {
                     "servo" => &a.servo,
-                    "baseline" => a.baseline.as_ref().context("Missing baseline")?,
+                    "baseline" | "baseCombined" => {
+                        a.baseline.as_ref().context("Missing baseline")?
+                    }
                     _ => &a.scorch,
                 };
                 match visit(&case, bin, mode, i) {
@@ -429,9 +488,9 @@ mod tests {
                 assert_eq!(
                     e.contains_key(&format!("SCORCH_EXPERIMENTAL_{k}")),
                     match k {
-                        "GRAPH" => matches!(m, "graph" | "combined"),
-                        "FLOW" => matches!(m, "flow" | "graph" | "combined"),
-                        _ => matches!(m, "cache" | "combined"),
+                        "GRAPH" => matches!(m, "graph" | "combined" | "baseCombined"),
+                        "FLOW" => matches!(m, "flow" | "graph" | "combined" | "baseCombined"),
+                        _ => matches!(m, "cache" | "combined" | "baseCombined"),
                     }
                 );
             }
@@ -440,7 +499,7 @@ mod tests {
             } else {
                 assert_eq!(
                     e["SCORCH_BENCH_RENDER"] == "optimized",
-                    matches!(m, "default" | "combined" | "baseline")
+                    matches!(m, "default" | "combined" | "baseline" | "baseCombined")
                 );
             }
         }
@@ -459,11 +518,11 @@ mod tests {
             }
         }
         assert_eq!(
-            (0..8)
+            (0..2 * LIVE.len() as i32)
                 .map(|i| order(&LIVE, i))
                 .collect::<BTreeSet<_>>()
                 .len(),
-            8
+            2 * LIVE.len()
         );
     }
     #[test]
@@ -476,6 +535,7 @@ mod tests {
         let all = format!("{render}{flow}{graph}{cache}");
         assert_eq!(proof("servo", "").unwrap()["render"], "stock");
         assert_eq!(environment("baseline"), environment("default"));
+        assert_eq!(environment("baseCombined"), environment("combined"));
         assert_eq!(proof("baseline", render).unwrap()["render"], "optimized");
         assert_eq!(proof("combined", &all).unwrap()["flowProcessAdmissions"], 1);
         for item in [flow, graph, cache, render] {
@@ -488,6 +548,17 @@ mod tests {
             assert!(proof("default", &format!("{render}{item}")).is_err());
         }
     }
+    #[test]
+    fn scroll_intervals_require_a_complete_trace() {
+        let intervals: Vec<_> = (1..=48).rev().collect();
+        let row = scroll_metrics(&json!({"intervals":intervals})).unwrap();
+        assert_eq!(row["scrollMedianMs"], 24.5);
+        assert_eq!(row["scrollP95Ms"], 46.0);
+        assert!(scroll_metrics(&json!({"intervals":[1, 2]})).is_err());
+        assert!(scroll_metrics(&json!({"intervals":vec![0; 48]})).is_err());
+        assert!(scroll_metrics(&json!({"error":"offset"})).is_err());
+    }
+
     #[test]
     fn linux_cpu_ticks() {
         assert_eq!(

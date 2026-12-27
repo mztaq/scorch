@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The cache entry owns exactly the same immutable bytes as Servo's original.
-//! Only the descriptor and one reversible transition are tracked alongside it.
+//! Track the descriptor and up to eight reversible transitions without pixel copies.
 use std::sync::{Arc, Once, OnceLock};
 
 use euclid::{Box2D, Point2D};
