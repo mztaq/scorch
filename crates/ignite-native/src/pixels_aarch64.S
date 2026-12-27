@@ -122,6 +122,52 @@ _scorch_duplicate_rgba:
     ret
 
 .p2align 4
+/* x0 = allocation, x1 = pixels. Only the RGB prefix is initialized.
+ * Consume the high triples before writing their wider RGBA result.
+ * Both loads precede either store even on the last overlapping block. */
+.globl _scorch_rgb_in_place
+_scorch_rgb_in_place:
+    add x2, x0, x1, lsl #2
+    sub x3, x2, x1
+    movi v3.16b, #255
+    movi v7.16b, #255
+    cmp x1, #32
+    b.lo 2f
+.p2align 4
+1:
+    sub x3, x3, #96
+    sub x2, x2, #128
+    add x4, x3, #48
+    add x5, x2, #64
+    ld3 {v0.16b, v1.16b, v2.16b}, [x3]
+    ld3 {v4.16b, v5.16b, v6.16b}, [x4]
+    st4 {v4.16b, v5.16b, v6.16b, v7.16b}, [x5]
+    st4 {v0.16b, v1.16b, v2.16b, v3.16b}, [x2]
+    sub x1, x1, #32
+    cmp x1, #32
+    b.hs 1b
+2:
+    tbz x1, #4, 3f
+    sub x3, x3, #48
+    sub x2, x2, #64
+    ld3 {v0.16b, v1.16b, v2.16b}, [x3]
+    st4 {v0.16b, v1.16b, v2.16b, v3.16b}, [x2]
+    sub x1, x1, #16
+3:
+    cbz x1, 5f
+4:
+    ldurh w4, [x3, #-3]
+    ldurb w5, [x3, #-1]
+    sub x3, x3, #3
+    orr w4, w4, w5, lsl #16
+    orr w4, w4, #0xff000000
+    str w4, [x2, #-4]!
+    subs x1, x1, #1
+    b.ne 4b
+5:
+    ret
+
+.p2align 4
 .globl _scorch_expand_rgb
 _scorch_expand_rgb:
     cbz x2, 2f

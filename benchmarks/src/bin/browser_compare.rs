@@ -475,16 +475,21 @@ fn benchmark(
 const STAGES: &[&str] = &[
     "image.decode",
     "image.static",
+    "image.rgbRead",
+    "reuse.rgb",
     "image.convert",
     "image.frame",
     "image.alpha",
     "image.resize",
     "svg.parse",
     "svg.raster",
+    "svg.surface",
     "svg.classify",
     "native.svgFill",
     "texture.svgOpaque",
     "paint.prepare",
+    "paint.current",
+    "paint.screenshots",
     "paint.clear",
     "layout.reflow",
     "layout.display",
@@ -511,6 +516,9 @@ fn stage_totals(log: &str) -> Result<Value> {
     // Only fixed names and numeric counters leave the process log.
     let mut totals = vec![[0u64; 4]; STAGES.len()];
     let mut render_ns = Vec::new();
+    let mut frames = Vec::new();
+    let mut pending_bytes = 0u64;
+    let mut updates = 0u64;
     for line in log.lines() {
         let Some(record) = line.strip_prefix("ScorchStage ") else {
             continue;
@@ -526,8 +534,22 @@ fn stage_totals(log: &str) -> Result<Value> {
             .context("Missing byte count")?
             .parse::<u64>()?;
         ensure!(fields.next().is_none(), "Invalid stage event");
-        if name == "paint.render" {
-            render_ns.push(ns);
+        // Correlate submissions with the next observed render call. WebRender
+        // queues asynchronously, so these are not GPU completion timestamps.
+        match name {
+            "texture.raw" | "texture.replace" => {
+                pending_bytes = pending_bytes.checked_add(bytes).context("Texture overflow")?;
+            }
+            "paint.update" => {
+                updates = updates.checked_add(ns).context("Update overflow")?;
+            }
+            "paint.render" => {
+                frames.push(json!({"renderNs":ns, "updateNs":updates, "submittedBytes":pending_bytes}));
+                render_ns.push(ns);
+                pending_bytes = 0;
+                updates = 0;
+            }
+            _ => {}
         }
         let t = &mut totals[i];
         t[0] += 1;
@@ -560,32 +582,52 @@ fn stage_totals(log: &str) -> Result<Value> {
         "copiedBytes": copies,
         "bufferAllocationsOrGrowth": allocations,
         "renderNs": render_ns,
+        "frames": frames,
+        "pendingTextureBytes": pending_bytes,
     }))
 }
 
-fn diagnostic_visit(binary: &Path, origin: &str, local: bool, mode: &str) -> Result<Value> {
+fn diagnostic_visit(binary: &Path, origin: &str, site: &str, mode: &str) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let log = dir.path().join("stages.log");
-    let mut env = environment(mode);
+    let mut env = environment(if mode == "pbo" { "default" } else { mode });
+    if mode == "pbo" {
+        env.insert("SCORCH_BENCH_PBO".into(), "1".into());
+    }
     env.insert("SCORCH_BENCH_STAGES".into(), "1".into());
     let browser = Browser::open(binary, binary.parent().unwrap(), env, Some(&log))?;
     let start = usize::try_from(fs::metadata(&log)?.len())?;
-    let url = if local {
-        format!("{origin}/atlas?visit=profile")
-    } else {
-        format!("{origin}/")
+    let url = match site {
+        "atlas" => format!("{origin}/atlas?visit=profile"),
+        "rgb" => format!("{origin}/rgb"),
+        _ => format!("{origin}/"),
     };
     let nav = browser.navigate(&url, 60)?;
-    let page = Case::settled(&browser, origin, local)?;
+    let page = Case::settled(&browser, origin, site == "atlas")?;
     let end = usize::try_from(fs::metadata(&log)?.len())?;
     let bytes = fs::read(&log)?;
     let trace = bytes.get(start..end).context("Incomplete trace")?;
     let mut totals = stage_totals(&String::from_utf8_lossy(trace))?;
+    // Mode selection happens before navigation. Retain only a fixed label.
+    let startup = String::from_utf8_lossy(&bytes[..start]);
+    totals["upload"] = json!(startup.lines().find_map(|line| match line {
+        "ScorchUpload immediate" => Some("immediate"),
+        "ScorchUpload pbo" => Some("pbo"),
+        _ => None,
+    }));
     ensure!(
         !totals["stages"]["layout.reflow"].is_null(),
         "Missing layout trace"
     );
-    if local {
+    if site == "rgb" {
+        ensure!(
+            page["title"] == "RGB surface" && page["decoded"] == 1 && page["broken"] == 0,
+            "Incomplete RGB fixture"
+        );
+        let (hash, size) = browser.capture(&dir.path().join("rgb.png"))?;
+        totals["pixels"] = json!(hash);
+        totals["size"] = json!(size);
+    } else if site == "atlas" {
         ensure!(
             !totals["stages"]["svg.parse"].is_null(),
             "Missing Atlas SVG trace"
@@ -600,7 +642,7 @@ fn diagnostic_visit(binary: &Path, origin: &str, local: bool, mode: &str) -> Res
 
 fn stage_profiles(a: &Args, local: &str) -> Result<()> {
     use std::io::Write;
-    let mut sites = vec![("atlas", local)];
+    let mut sites = vec![("atlas", local), ("rgb", local)];
     if a.live {
         for url in SITES {
             let origin = url.trim_end_matches('/');
@@ -612,15 +654,16 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         .open(a.output.join("report.md"))?;
     writeln!(report, "\n## Separate diagnostic visits\n")?;
     writeln!(report, "Median summed milliseconds per visit. Stages overlap. Texture submission measures CPU work, excluding GPU completion. Buffer counts cover instrumented copies, allocations and growth requests. Reference uses this build with the reference renderer. First and peak refer to observed render calls. Fills and opaque SVGs are counts. See stages.json for ordered render durations and individual visits.\n")?;
-    writeln!(report, "|Site|Mode|n|Raster decode|SVG parse|SVG raster|Layout|Render|First|Peak|Fills|Opaque SVGs|Texture submit|Copied KiB|Buffers|")?;
+    writeln!(report, "PBO uses the candidate with the original software upload policy. RGB uses a fixed 1025 × 769 bitmap. Reused KiB counts RGB input sharing its output allocation. SVG surface includes eligibility, allocation and drawing. The previous timer included logging, so it is excluded from that column. Frames in stages.json associate submissions with the next render call.\n")?;
+    writeln!(report, "|Site|Mode|Upload|n|Raster decode|Convert|Reused KiB|SVG parse|SVG surface|Alpha scan|Layout|Update|Render|First|Peak|Fills|Opaque SVGs|Texture submit|Copied KiB|Buffers|")?;
     writeln!(
         report,
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     )?;
     let mut samples = vec![];
     for (site, origin) in sites {
         // The manual workflow's older control predates stage logging.
-        let mut modes = vec!["default", "reference"];
+        let mut modes = vec!["default", "reference", "pbo"];
         let event = std::env::var("GITHUB_EVENT_NAME").unwrap_or_default();
         if a.baseline.is_some() && event == "pull_request" {
             modes.push("baseline");
@@ -632,7 +675,7 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 } else {
                     &a.scorch
                 };
-                let mut row = match diagnostic_visit(binary, origin, site == "atlas", mode) {
+                let mut row = match diagnostic_visit(binary, origin, site, mode) {
                     Ok(sample) => sample,
                     Err(_) => {
                         println!("::warning::Missing diagnostic visit for {site} {mode} {trial}");
@@ -649,12 +692,20 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 .iter()
                 .filter(|r| r["site"] == site && r["mode"] == mode && r["missing"] != true)
                 .collect();
-            write!(report, "|{site}|{mode}|{}|", rows.len())?;
+            let upload = rows
+                .first()
+                .and_then(|r| r["upload"].as_str())
+                .unwrap_or("–");
+            write!(report, "|{site}|{mode}|{upload}|{}|", rows.len())?;
             for key in [
                 "image.decode",
+                "image.convert",
+                "reuse.rgb",
                 "svg.parse",
-                "svg.raster",
+                "svg.surface",
+                "svg.classify",
                 "layout.reflow",
+                "paint.update",
                 "paint.render",
                 "firstRender",
                 "peakRender",
@@ -666,7 +717,9 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
             ] {
                 let counter = matches!(key, "native.svgFill" | "texture.svgOpaque");
                 let render_time = matches!(key, "firstRender" | "peakRender");
-                if rows.is_empty() || (counter && mode == "baseline") {
+                if rows.is_empty()
+                    || (mode == "baseline" && matches!(key, "svg.surface" | "reuse.rgb"))
+                {
                     write!(report, "–|")?;
                     continue;
                 }
@@ -680,6 +733,7 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                             peak.unwrap_or(0.0) / 1e6
                         }
                         _ if counter => row["stages"][key]["calls"].as_f64().unwrap_or(0.0),
+                        "reuse.rgb" => row["stages"][key]["bytes"].as_f64().unwrap_or(0.0) / 1024.0,
                         "copiedBytes" => row[key].as_f64().unwrap() / 1024.0,
                         "bufferAllocationsOrGrowth" => row[key].as_f64().unwrap(),
                         _ => row["stages"][key]["totalNs"].as_f64().unwrap_or(0.0) / 1e6,
@@ -692,6 +746,33 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 }
             }
             writeln!(report)?;
+            if site == "rgb" {
+                ensure!(rows.len() >= 5, "Insufficient RGB samples for {mode}");
+                let first = samples
+                    .iter()
+                    .find(|s| s["site"] == "rgb" && s["missing"] != true)
+                    .context("Missing RGB capture")?;
+                ensure!(
+                    rows.iter()
+                        .all(|r| r["pixels"] == first["pixels"] && r["size"] == first["size"]),
+                    "RGB screenshot mismatch in {mode}"
+                );
+                if mode == "pbo" {
+                    ensure!(
+                        rows.iter().all(|r| r["upload"] == "pbo"),
+                        "PBO control missing"
+                    );
+                } else if mode == "default" && upload != "immediate" {
+                    println!("::warning::Software direct upload path unavailable");
+                }
+                #[cfg(target_arch = "x86_64")]
+                if matches!(mode, "default" | "pbo") && std::is_x86_feature_detected!("avx2") {
+                    ensure!(
+                        rows.iter().all(|r| r["stages"]["reuse.rgb"]["bytes"] == 1025 * 769 * 3),
+                        "Missing in-place RGB expansion in {mode}"
+                    );
+                }
+            }
         }
     }
     ensure!(
@@ -730,6 +811,25 @@ mod tests {
         assert!(row["stages"]["unknown"].is_null());
         assert!(stage_totals("ScorchStage image.decode NaN 3").is_err());
         assert!(stage_totals("ScorchStage copy.crop 1 2 extra").is_err());
+    }
+
+    #[test]
+    fn render_call_only_collects_intervening_submissions() {
+        let row = stage_totals(
+            "ScorchStage texture.raw 3 128\nScorchStage paint.update 8 0\n\
+             ScorchStage texture.replace 4 64\nScorchStage paint.render 30 0\n\
+             ScorchStage paint.render 21 0\nScorchStage texture.raw 3 32\n\
+             ScorchStage reuse.rgb 1 96\nScorchStage svg.surface 11 4096",
+        )
+        .unwrap();
+        assert_eq!(row["frames"][0]["submittedBytes"], 192);
+        assert_eq!(row["frames"][0]["updateNs"], 8);
+        assert_eq!(row["frames"][1]["submittedBytes"], 0);
+        assert_eq!(row["frames"][1]["updateNs"], 0);
+        assert_eq!(row["pendingTextureBytes"], 32);
+        assert_eq!(row["stages"]["svg.surface"]["totalNs"], 11);
+        assert_eq!(row["stages"]["reuse.rgb"]["bytes"], 96);
+        assert_eq!(row["copiedBytes"], 0);
     }
 
     #[test]

@@ -15,6 +15,27 @@ pub fn svg_opaque(data: &[u8]) -> bool {
     !crate::reference() && pixels::svg_opaque(data)
 }
 
+/// Decode into the RGB prefix of the final surface. The decoder expects
+/// initialized bytes, but the last quarter needs no initial clear.
+pub fn rgb_buffer(width: u32, height: u32) -> Option<Vec<u8>> {
+    let count = (width as usize).checked_mul(height as usize)?;
+    if !(64..=4096 * 4096).contains(&count) || crate::reference() || !pixels::supported() {
+        return None;
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(count * 4).ok()?;
+    data.resize(count * 3, 0);
+    Some(data)
+}
+
+pub fn finish_rgb(data: &mut Vec<u8>) -> bool {
+    if crate::reference() || !pixels::rgb_in_place(data) {
+        return false;
+    }
+    rgb_proof();
+    true
+}
+
 /// Called after orientation and before Servo constructs its static raster.
 pub fn expand(input: Decoded<'_>) -> Option<Vec<u8>> {
     if crate::reference() {
@@ -22,16 +43,19 @@ pub fn expand(input: Decoded<'_>) -> Option<Vec<u8>> {
     }
     let rgb = matches!(input, Decoded::Rgb8(_));
     let rgba = pixels::expand(input)?;
-    if !rgb {
-        return Some(rgba);
+    if rgb {
+        rgb_proof();
     }
+    Some(rgba)
+}
+
+fn rgb_proof() {
     static PROOF: std::sync::Once = std::sync::Once::new();
     PROOF.call_once(|| {
         if std::env::var_os("SCORCH_VERIFY_RGB").is_some_and(|v| v == "1") {
             eprintln!("Scorch Render: native RGB expansion");
         }
     });
-    Some(rgba)
 }
 
 pub fn swap_red_blue(bytes: &mut [u8], scalar: impl FnOnce(&mut [u8])) {

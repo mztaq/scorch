@@ -91,6 +91,86 @@ SYMBOL(scorch_duplicate_rgba):
 .Lrgb_middle:
     .byte 4,5,6,128,7,8,9,128,10,11,12,128,13,14,15,128
     .byte 0,1,2,128,3,4,5,128,6,7,8,128,9,10,11,128
+/* (base, pixels): the decoder initialized the first 3*n bytes of a
+ * 4*n allocation. Expand backwards. For pixel i, dst >= src, so once
+ * both overlapping loads have retired neither store can damage unread
+ * triples. No padding or initialized byte past 3*n is required. */
+.p2align 5
+.globl SYMBOL(scorch_rgb_in_place)
+SYMBOL(scorch_rgb_in_place):
+    lea (DST,DST,2), %r10
+    add SRC, %r10
+    lea (SRC,DST,4), %r11
+    /* Use lane-local shuffles for 8..256 KiB of output. */
+    lea -2048(DST), %r9
+    cmp $16, DST
+    jb 2f
+    vmovdqu .Lrgb_first(%rip), %ymm2
+    vmovdqu .Lrgb_last(%rip), %ymm3
+    vmovdqu .Lrgb_mask(%rip), %ymm4
+    vpcmpeqd %ymm5, %ymm5, %ymm5
+    vpslld $24, %ymm5, %ymm5
+.p2align 5
+1:
+    vpermd -48(%r10), %ymm2, %ymm0
+    vpermd -32(%r10), %ymm3, %ymm1
+    vpshufb %ymm4, %ymm0, %ymm0
+    vpshufb %ymm4, %ymm1, %ymm1
+    vpor %ymm5, %ymm0, %ymm0
+    vpor %ymm5, %ymm1, %ymm1
+    vmovdqu %ymm0, -64(%r11)
+    vmovdqu %ymm1, -32(%r11)
+    sub $48, %r10
+    sub $64, %r11
+    sub $16, DST
+    cmp $63488, %r9
+    ja 6f
+    /* Leave the ends bounded. Inside the buffer the final four bytes
+     * of each load are ignored, and the two RGB triples before a block
+     * provide the four readable bytes needed for lane alignment. */
+    /* Only enter after the first bounded block. The next pass, if
+     * present, is the last 16 or 17 pixels and must be bounded. */
+    mov $65536, %r9d
+    vmovdqu .Lrgb_middle(%rip), %ymm2
+.p2align 5
+5:
+    vmovdqu -52(%r10), %ymm0
+    vmovdqu -28(%r10), %ymm1
+    vpshufb %ymm2, %ymm0, %ymm0
+    vpshufb %ymm2, %ymm1, %ymm1
+    vpor %ymm5, %ymm0, %ymm0
+    vpor %ymm5, %ymm1, %ymm1
+    vmovdqu %ymm0, -64(%r11)
+    vmovdqu %ymm1, -32(%r11)
+    sub $48, %r10
+    sub $64, %r11
+    sub $16, DST
+    cmp $18, DST
+    jae 5b
+    vmovdqu .Lrgb_first(%rip), %ymm2
+6:
+    cmp $16, DST
+    jae 1b
+2:
+    /* A partial prefix cannot overlap an already expanded block. */
+    test DST, DST
+    jz 4f
+3:
+    movzwl -3(%r10), %eax
+    movzbl -1(%r10), %r9d
+    shl $16, %r9d
+    or %r9d, %eax
+    or $0xff000000, %eax
+    mov %eax, -4(%r11)
+    sub $3, %r10
+    sub $4, %r11
+    dec DST
+    jnz 3b
+4:
+    vzeroupper
+    ret
+
+.p2align 5
 .globl SYMBOL(scorch_expand_rgb)
 SYMBOL(scorch_expand_rgb):
     test COUNT, COUNT

@@ -11,8 +11,41 @@ const CSS: &str = include_str!("fixtures/style.css");
 const ATLAS: &str = include_str!("fixtures/atlas.html");
 static ASSET_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
+// A 24-bit BMP exercises RGB expansion without compression variability.
+// Odd dimensions force row padding and a partial final SIMD block.
+const WIDTH: usize = 1025;
+const HEIGHT: usize = 769;
+const STRIDE: usize = (WIDTH * 3 + 3) & !3;
+const RGB_PAGE: &str = r#"<!doctype html><title>RGB surface</title>
+<style>body{margin:0}img{display:block}</style>
+<img src="/rgb.bmp" width="1025" height="769" alt="">
+<p>Deterministic RGB surface for comparing texture uploads and pixel conversion.</p>"#;
+
+fn rgb_bitmap() -> &'static [u8] {
+    static BMP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BMP.get_or_init(|| {
+        let size = 54 + HEIGHT * STRIDE;
+        let mut data = vec![0; size];
+        data[..2].copy_from_slice(b"BM");
+        for (offset, value) in [(2, size), (10, 54), (14, 40), (18, WIDTH),
+                                (22, HEIGHT), (34, HEIGHT * STRIDE)] {
+            data[offset..offset + 4].copy_from_slice(&(value as u32).to_le_bytes());
+        }
+        data[26] = 1;
+        data[28] = 24;
+        for (y, row) in data[54..].chunks_exact_mut(STRIDE).enumerate() {
+            for (x, bgr) in row[..WIDTH * 3].chunks_exact_mut(3).enumerate() {
+                bgr.copy_from_slice(&[(x ^ y) as u8, y as u8, x as u8]);
+            }
+        }
+        data
+    })
+}
+
 fn route(path: &str) -> (u16, &'static str, Vec<u8>, &'static str) {
     match path.split('?').next().unwrap_or("") {
+        "/rgb" => (200, "text/html; charset=utf-8", RGB_PAGE.as_bytes().to_vec(), "no-store"),
+        "/rgb.bmp" => (200, "image/bmp", rgb_bitmap().to_vec(), "no-store"),
         "/atlas" => (200, "text/html; charset=utf-8", ATLAS.as_bytes().to_vec(), "no-store"),
         "/asset-count" => (200, "text/plain", ASSET_REQUESTS.load(Ordering::Relaxed).to_string().into_bytes(), "no-store"),
         "/" | "/index.html" => (200, "text/html; charset=utf-8", HTML.as_bytes().to_vec(), "no-store"),
@@ -82,6 +115,7 @@ fn main() -> std::io::Result<()> {
     let port: u16 = std::env::args().nth(1).unwrap_or_else(|| "0".into()).parse()
         .expect("expected a TCP port");
     let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let _ = rgb_bitmap(); // Build once before any navigation starts.
     println!("{}", listener.local_addr()?.port());
     std::io::stdout().flush()?;
     // Bounded concurrency avoids creating a thread for every connection.
@@ -101,6 +135,15 @@ fn main() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rgb_bitmap_includes_padding_and_bottom_up_rows() {
+        let bytes = route("/rgb.bmp").2;
+        assert_eq!(&bytes[..2], b"BM");
+        assert_eq!(bytes.len(), 54 + 3076 * 769);
+        assert_eq!(u32::from_le_bytes(bytes[2..6].try_into().unwrap()) as usize, bytes.len());
+        assert_eq!(&bytes[54 + STRIDE - 1..54 + STRIDE + 3], &[0, 1, 1, 0]);
+        assert_eq!(route("/rgb").3, "no-store");
+    }
     #[test]
     fn routes_are_deterministic() {
         assert_eq!(route("/health").2, b"ok");
