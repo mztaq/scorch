@@ -515,7 +515,10 @@ fn stage_totals(log: &str) -> Result<Value> {
             continue;
         };
         let ns = fields.next().context("Missing duration")?.parse::<u64>()?;
-        let bytes = fields.next().context("Missing byte count")?.parse::<u64>()?;
+        let bytes = fields
+            .next()
+            .context("Missing byte count")?
+            .parse::<u64>()?;
         ensure!(fields.next().is_none(), "Invalid stage event");
         let t = &mut totals[i];
         t[0] += 1;
@@ -596,7 +599,10 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
     writeln!(report, "\n## Separate diagnostic visits\n")?;
     writeln!(report, "Median summed milliseconds per visit. Stages overlap. Texture submission measures CPU work, excluding GPU completion. Buffer counts cover instrumented copies, allocations and growth requests. Reference uses this build with the reference renderer. See stages.json for individual visits.\n")?;
     writeln!(report, "|Site|Mode|n|Raster decode|SVG parse|SVG raster|Layout|Render|Texture submit|Copied KiB|Buffers|")?;
-    writeln!(report, "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")?;
+    writeln!(
+        report,
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    )?;
     let mut samples = vec![];
     for (site, origin) in sites {
         let modes = ["default", "reference"];
