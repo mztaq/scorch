@@ -16,9 +16,10 @@ unsafe extern "C" {
     fn scorch_scale2_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
     fn scorch_decode_la8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
     fn scorch_decode_la16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
-    fn scorch_find_byte(data: *const u8, blocks: usize, needle: u8) -> usize;
-    fn scorch_ascii(data: *const u8, blocks: usize) -> i32;
+    fn scorch_find_in_slice(data: *const u8, len: usize, needle: u8) -> usize;
+    fn scorch_ascii_slice(data: *const u8, len: usize) -> i32;
     fn scorch_swap_premultiply(data: *mut u8, blocks: usize);
+    fn scorch_append_rgba8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
     fn scorch_force_opaque(data: *mut u8, blocks: usize, swap: usize);
     #[cfg_attr(target_arch = "x86_64", link_name = "scorch_premultiply_avx2")]
     #[cfg_attr(target_arch = "aarch64", link_name = "scorch_premultiply_neon")]
@@ -169,27 +170,30 @@ fn document_scans_and_animation() {
     }
     guarded(
         |page| {
-            for n in 32..=511 {
+            for n in 16..=511 {
                 let (left, b) = page.split_at_mut(page.len() - n);
                 let a = &mut left[..n];
                 a.fill(32);
                 b.fill(32);
                 assert_eq!(native::scan::changed_span(a, b), None);
-                // SAFETY: CPU checked above. Only pass exact 32-byte blocks.
-                if n % 32 == 0 {
-                    unsafe {
-                        assert_ne!(scorch_ascii(b.as_ptr(), n / 32), 0);
-                        assert_eq!(scorch_find_byte(b.as_ptr(), n / 32, b'<'), n);
+                // SAFETY: CPU checked above. Search needs 16 bytes, ASCII 32.
+                unsafe {
+                    assert_eq!(scorch_find_in_slice(a.as_ptr(), n, b'<'), n);
+                    assert_eq!(scorch_find_in_slice(b.as_ptr(), n, b'<'), n);
+                    if n >= 32 {
+                        assert_ne!(scorch_ascii_slice(a.as_ptr(), n), 0);
+                        assert_ne!(scorch_ascii_slice(b.as_ptr(), n), 0);
                     }
                 }
                 for i in 0..n {
                     b[i] = 128;
                     assert_eq!(native::scan::changed_span(a, b), Some((i, i + 1)));
                     assert_eq!(native::scan::changed_span(b, a), Some((i, i + 1)));
-                    if n % 32 == 0 {
-                        unsafe {
-                            assert_eq!(scorch_ascii(b.as_ptr(), n / 32), 0);
-                            assert_eq!(scorch_find_byte(b.as_ptr(), n / 32, 128), i);
+                    // SAFETY: same bounds as above, including all partial tails.
+                    unsafe {
+                        assert_eq!(scorch_find_in_slice(b.as_ptr(), n, 128), i);
+                        if n >= 32 {
+                            assert_eq!(scorch_ascii_slice(b.as_ptr(), n), 0);
                         }
                     }
                     b[i] = 32;
@@ -197,6 +201,55 @@ fn document_scans_and_animation() {
                 b[0] = 1;
                 b[n - 1] = 1;
                 assert_eq!(native::scan::changed_span(a, b), Some((0, n)));
+            }
+        },
+        |_| {},
+    );
+}
+
+#[test]
+fn append_stops_at_both_frame_boundaries() {
+    if !native::pixels::supported() {
+        return;
+    }
+    guarded(
+        |page| {
+            for blocks in 0..=page.len() / 64 {
+                let len = blocks * 32;
+                for reverse in [false, true] {
+                    let (left, right) = page.split_at_mut(page.len() - len);
+                    let (src, dst) = if reverse {
+                        (right, &mut left[..len])
+                    } else {
+                        (&mut left[..len], right)
+                    };
+                    for (i, byte) in src.iter_mut().enumerate() {
+                        *byte = if i % 4 == 3 { 255 } else { i as u8 };
+                    }
+                    let last = (len / 4).checked_sub(1);
+                    for boundary in [None, Some(0), Some(31), Some(32), last] {
+                        let alpha = boundary.filter(|&i| i < len / 4).map(|i| i * 4 + 3);
+                        if let Some(index) = alpha {
+                            src[index] = 127;
+                        }
+                        dst.fill(42);
+                        let from = src.as_ptr();
+                        let to = dst.as_mut_ptr();
+                        // SAFETY: disjoint slices of exactly blocks * 32 bytes.
+                        let opaque = unsafe { scorch_append_rgba8(from, to, blocks) };
+                        assert_eq!(opaque != 0, alpha.is_none());
+                        for (input, output) in src.chunks_exact(4).zip(dst.chunks_exact(4)) {
+                            assert_eq!(output[3], input[3]);
+                            for c in 0..3 {
+                                let product = u16::from(input[c]) * u16::from(input[3]);
+                                assert_eq!(output[c], ((product + 127) / 255) as u8);
+                            }
+                        }
+                        if let Some(index) = alpha {
+                            src[index] = 255;
+                        }
+                    }
+                }
             }
         },
         |_| {},

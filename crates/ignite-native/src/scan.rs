@@ -5,22 +5,20 @@
 #[allow(unsafe_code)]
 mod ffi {
     unsafe extern "C" {
-        fn scorch_find_byte(data: *const u8, blocks: usize, needle: u8) -> usize;
-        fn scorch_ascii(data: *const u8, blocks: usize) -> i32;
+        fn scorch_find_in_slice(data: *const u8, len: usize, needle: u8) -> usize;
+        fn scorch_ascii_slice(data: *const u8, len: usize) -> i32;
         fn scorch_strip_edges(a: *const u8, b: *const u8, stride: usize, rows: usize) -> u64;
         fn scorch_changed_span(a: *const u8, b: *const u8, len: usize) -> u64;
     }
 
-    pub(super) fn find(blocks: &[[u8; 32]], needle: u8) -> usize {
-        // SAFETY: the caller checks the CPU. Each block has 32 readable bytes.
-        unsafe { scorch_find_byte(blocks.as_ptr().cast(), blocks.len(), needle) }
+    pub(super) fn find(data: &[u8], needle: u8) -> usize {
+        // SAFETY: the caller checks CPU support and supplies at least 16 bytes.
+        unsafe { scorch_find_in_slice(data.as_ptr(), data.len(), needle) }
     }
 
     pub(super) fn ascii(data: &[u8]) -> Option<&str> {
-        let (blocks, tail) = data.as_chunks::<32>();
-        // SAFETY: the caller checks the CPU. Only whole blocks reach assembly.
-        let valid = unsafe { scorch_ascii(blocks.as_ptr().cast(), blocks.len()) != 0 };
-        if valid && tail.is_ascii() {
+        // SAFETY: caller checks CPU support and supplies at least 128 bytes.
+        if unsafe { scorch_ascii_slice(data.as_ptr(), data.len()) != 0 } {
             // SAFETY: every byte in the immutable slice has its high bit clear.
             return Some(unsafe { std::str::from_utf8_unchecked(data) });
         }
@@ -43,13 +41,9 @@ mod ffi {
 /// Locate an HTML delimiter without reading past a network buffer.
 pub fn find(data: &[u8], needle: u8) -> Option<usize> {
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    if data.len() >= 64 && crate::pixels::supported() {
-        let (blocks, tail) = data.as_chunks::<32>();
-        let n = ffi::find(blocks, needle);
-        if n < blocks.len() * 32 {
-            return Some(n);
-        }
-        return tail.iter().position(|&b| b == needle).map(|i| n + i);
+    if data.len() >= 16 && crate::pixels::supported() {
+        let n = ffi::find(data, needle);
+        return (n < data.len()).then_some(n);
     }
     data.iter().position(|&b| b == needle)
 }

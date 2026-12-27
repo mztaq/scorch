@@ -226,6 +226,26 @@ SYMBOL(scorch_force_opaque):
     vpslld $24, %ymm1, %ymm1
     test COUNT, COUNT
     jnz 2f
+    cmp $4, DST
+    jb 1f
+    /* Keep four independent groups in flight. Disjoint stores also
+     * preserve the exact range for unaligned texture subregions. */
+.p2align 4
+5:
+    vpor (SRC), %ymm1, %ymm0
+    vpor 32(SRC), %ymm1, %ymm3
+    vpor 64(SRC), %ymm1, %ymm4
+    vpor 96(SRC), %ymm1, %ymm5
+    vmovdqu %ymm0, (SRC)
+    vmovdqu %ymm3, 32(SRC)
+    vmovdqu %ymm4, 64(SRC)
+    vmovdqu %ymm5, 96(SRC)
+    add $128, SRC
+    sub $4, DST
+    cmp $4, DST
+    jae 5b
+    test DST, DST
+    jz 4f
 1:
     vpor (SRC), %ymm1, %ymm0
     vmovdqu %ymm0, (SRC)
@@ -235,6 +255,28 @@ SYMBOL(scorch_force_opaque):
     jmp 4f
 2:
     vmovdqu .Lswap_mask(%rip), %ymm2
+    cmp $4, DST
+    jb 3f
+.p2align 4
+6:
+    vpor (SRC), %ymm1, %ymm0
+    vpor 32(SRC), %ymm1, %ymm3
+    vpor 64(SRC), %ymm1, %ymm4
+    vpor 96(SRC), %ymm1, %ymm5
+    vpshufb %ymm2, %ymm0, %ymm0
+    vpshufb %ymm2, %ymm3, %ymm3
+    vpshufb %ymm2, %ymm4, %ymm4
+    vpshufb %ymm2, %ymm5, %ymm5
+    vmovdqu %ymm0, (SRC)
+    vmovdqu %ymm3, 32(SRC)
+    vmovdqu %ymm4, 64(SRC)
+    vmovdqu %ymm5, 96(SRC)
+    add $128, SRC
+    sub $4, DST
+    cmp $4, DST
+    jae 6b
+    test DST, DST
+    jz 4f
 3:
     vpor (SRC), %ymm1, %ymm0
     vpshufb %ymm2, %ymm0, %ymm0
@@ -587,6 +629,34 @@ SYMBOL(scorch_append_rgba8):
     jz 3f
     vpcmpeqd %ymm3, %ymm3, %ymm3
     vpslld $24, %ymm3, %ymm3
+    /* Append long opaque runs with one alpha test per 32 pixels.
+     * A mixed group switches to the existing exact per-block path.
+     * Never speculate past the end of either buffer. */
+    cmp $4, COUNT
+    jb 6f
+.p2align 4
+5:
+    vmovdqu (SRC), %ymm0
+    vmovdqu 32(SRC), %ymm1
+    vmovdqu 64(SRC), %ymm2
+    vmovdqu 96(SRC), %ymm4
+    vpand %ymm0, %ymm1, %ymm5
+    vpand %ymm2, %ymm5, %ymm5
+    vpand %ymm4, %ymm5, %ymm5
+    vptest %ymm3, %ymm5
+    jnc 6f
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    vmovdqu %ymm2, 64(DST)
+    vmovdqu %ymm4, 96(DST)
+    add $128, SRC
+    add $128, DST
+    sub $4, COUNT
+    cmp $4, COUNT
+    jae 5b
+    test COUNT, COUNT
+    jz 3f
+6:
     vpbroadcastw .Lbias(%rip), %ymm5
 1:
     vmovdqu (SRC), %ymm0
