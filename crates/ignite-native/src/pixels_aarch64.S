@@ -187,28 +187,79 @@ Lswap_clear:
 .globl _scorch_force_opaque
 _scorch_force_opaque:
     cbz x1, 4f
+    movi v16.4s, #255, lsl #24
     cbnz x2, 2f
-    movi v2.4s, #255, lsl #24
+    cmp x1, #4
+    b.lo 1f
+.p2align 4
+5:
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+    ldp q4, q5, [x0, #64]
+    ldp q6, q7, [x0, #96]
+    orr v0.16b, v0.16b, v16.16b
+    orr v1.16b, v1.16b, v16.16b
+    orr v2.16b, v2.16b, v16.16b
+    orr v3.16b, v3.16b, v16.16b
+    orr v4.16b, v4.16b, v16.16b
+    orr v5.16b, v5.16b, v16.16b
+    orr v6.16b, v6.16b, v16.16b
+    orr v7.16b, v7.16b, v16.16b
+    stp q0, q1, [x0]
+    stp q2, q3, [x0, #32]
+    stp q4, q5, [x0, #64]
+    stp q6, q7, [x0, #96]
+    add x0, x0, #128
+    sub x1, x1, #4
+    cmp x1, #4
+    b.hs 5b
+    cbz x1, 4f
 1:
-    ld1 {v0.16b, v1.16b}, [x0]
-    orr v0.16b, v0.16b, v2.16b
-    orr v1.16b, v1.16b, v2.16b
-    st1 {v0.16b, v1.16b}, [x0], #32
+    ldp q0, q1, [x0]
+    orr v0.16b, v0.16b, v16.16b
+    orr v1.16b, v1.16b, v16.16b
+    stp q0, q1, [x0], #32
     subs x1, x1, #1
     b.ne 1b
     ret
 2:
-    movi v7.8b, #255
+    /* Reorder packed pixels with TBL instead of serializing each
+     * batch through a channel split and an interleaved store. */
+    adr x3, Lopaque_swap
+    ldr q17, [x3]
+    cmp x1, #2
+    b.lo 3f
+.p2align 4
+6:
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+    tbl v4.16b, {v0.16b}, v17.16b
+    tbl v5.16b, {v1.16b}, v17.16b
+    tbl v6.16b, {v2.16b}, v17.16b
+    tbl v7.16b, {v3.16b}, v17.16b
+    orr v4.16b, v4.16b, v16.16b
+    orr v5.16b, v5.16b, v16.16b
+    orr v6.16b, v6.16b, v16.16b
+    orr v7.16b, v7.16b, v16.16b
+    stp q4, q5, [x0]
+    stp q6, q7, [x0, #32]
+    add x0, x0, #64
+    sub x1, x1, #2
+    cmp x1, #2
+    b.hs 6b
+    cbz x1, 4f
 3:
-    ld4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x0]
-    mov v4.8b, v2.8b
-    mov v5.8b, v1.8b
-    mov v6.8b, v0.8b
-    st4 {v4.8b, v5.8b, v6.8b, v7.8b}, [x0], #32
-    subs x1, x1, #1
-    b.ne 3b
+    ldp q0, q1, [x0]
+    tbl v4.16b, {v0.16b}, v17.16b
+    tbl v5.16b, {v1.16b}, v17.16b
+    orr v4.16b, v4.16b, v16.16b
+    orr v5.16b, v5.16b, v16.16b
+    stp q4, q5, [x0]
 4:
     ret
+.p2align 4
+Lopaque_swap:
+    .byte 2,1,0,3,6,5,4,7,10,9,8,11,14,13,12,15
 
 /* Luma alone, then luma interleaved with an alpha channel. */
 .p2align 4
@@ -483,6 +534,37 @@ _scorch_scale2_rgba:
 _scorch_append_rgba8:
     movi v16.8b, #255
     movi v4.8h, #128
+    cbz x2, 3f
+    cmp x2, #4
+    b.lo 1f
+    /* A minimum across packed 32-bit pixels is opaque iff all
+     * alpha bytes (the most significant bytes) are 255. */
+.p2align 4
+5:
+    ldp q17, q18, [x0]
+    ldp q19, q20, [x0, #32]
+    ldp q21, q22, [x0, #64]
+    ldp q23, q24, [x0, #96]
+    umin v25.4s, v17.4s, v18.4s
+    umin v26.4s, v19.4s, v20.4s
+    umin v27.4s, v21.4s, v22.4s
+    umin v28.4s, v23.4s, v24.4s
+    umin v25.4s, v25.4s, v26.4s
+    umin v27.4s, v27.4s, v28.4s
+    umin v25.4s, v25.4s, v27.4s
+    uminv s25, v25.4s
+    umov w4, v25.b[3]
+    cmp w4, #255
+    b.ne 1f
+    stp q17, q18, [x1]
+    stp q19, q20, [x1, #32]
+    stp q21, q22, [x1, #64]
+    stp q23, q24, [x1, #96]
+    add x0, x0, #128
+    add x1, x1, #128
+    sub x2, x2, #4
+    cmp x2, #4
+    b.hs 5b
     cbz x2, 3f
 1:
     ld4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x0], #32

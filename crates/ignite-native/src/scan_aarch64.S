@@ -1,14 +1,16 @@
 /* SPDX-License-Identifier: MPL-2.0
- * Apple Silicon NEON. Each search block is 32 bytes. Match masks
+ * Apple Silicon NEON. Search requires len >= 16, CSS len >= 32. Match masks
  * contain one nibble per byte in increasing address order.
  */
 .text
 .p2align 4
-.globl _scorch_find_byte
-_scorch_find_byte:
+.globl _scorch_find_in_slice
+_scorch_find_in_slice:
     mov x3, #0
-    cbz x1, 4f
     dup v0.16b, w2
+    and x5, x1, #31
+    lsr x1, x1, #5
+    cbz x1, Lfind_short
 1:
     ld1 {v1.16b, v2.16b}, [x0], #32
     cmeq v1.16b, v1.16b, v0.16b
@@ -62,8 +64,33 @@ _scorch_find_byte:
 3:
     rbit x4, x4
     clz x4, x4
-    add x3, x3, x4, lsr #2
+    add x0, x3, x4, lsr #2
+    ret
 4:
+    /* All complete blocks missed. Revisit at most 31 known misses
+     * in the final pair, then stop even if there was no match. */
+    cbz x5, Lfind_end
+    sub x5, x5, #32
+    add x0, x0, x5
+    add x3, x3, x5
+    mov x5, #0
+    mov x1, #1
+    b 1b
+Lfind_short:
+    /* At 16..31 bytes, probe the first and last 16 in order. */
+    ldr q1, [x0]
+    cmeq v1.16b, v1.16b, v0.16b
+    shrn v3.8b, v1.8h, #4
+    fmov x4, d3
+    cbnz x4, 3b
+    sub x3, x5, #16
+    ldr q2, [x0, x3]
+    cmeq v2.16b, v2.16b, v0.16b
+    shrn v4.8b, v2.8h, #4
+    fmov x4, d4
+    cbnz x4, 3b
+    mov x3, x5
+Lfind_end:
     mov x0, x3
     ret
 
@@ -88,8 +115,11 @@ Lfind_hit:
     b 3b
 
 .p2align 4
-.globl _scorch_ascii
-_scorch_ascii:
+.globl _scorch_ascii_slice
+_scorch_ascii_slice:
+    add x5, x0, x1
+    and x4, x1, #31
+    lsr x1, x1, #5
     cmp x1, #4
     b.lo 6f
     /* Fold 128 bytes before moving a single high-bit test to a GPR. */
@@ -133,6 +163,14 @@ _scorch_ascii:
     umov w3, v4.b[0]
     tbnz w3, #7, 4f
 3:
+    /* A partial last block ends at x5. Overlap is idempotent for OR. */
+    cbz x4, 7f
+    ldp q0, q1, [x5, #-32]
+    orr v0.16b, v0.16b, v1.16b
+    umaxv b4, v0.16b
+    umov w3, v4.b[0]
+    tbnz w3, #7, 4f
+7:
     mov w0, #1
     ret
 4:

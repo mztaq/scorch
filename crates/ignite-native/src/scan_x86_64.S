@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0
  * Bounded AVX2 scans. Only volatile registers on both x64 ABIs.
- * Byte searches consume 32-byte blocks. Row bounds use a byte count.
+ * All lengths in bytes. Search requires len >= 16, CSS len >= 32.
  */
 #ifdef __APPLE__
 #define SYMBOL(name) _##name
@@ -20,13 +20,14 @@
 #endif
 .text
 .p2align 4
-.globl SYMBOL(scorch_find_byte)
-SYMBOL(scorch_find_byte):
+.globl SYMBOL(scorch_find_in_slice)
+SYMBOL(scorch_find_in_slice):
     xor %eax, %eax
-    test SECOND, SECOND
-    jz 3f
     vmovd BYTE_ARG, %xmm0
     vpbroadcastb %xmm0, %ymm0
+    mov SECOND, %r11
+    shr $5, SECOND
+    jz 6f
 1:
     vpcmpeqb (PTR,%rax), %ymm0, %ymm1
     vpmovmskb %ymm1, %r9d
@@ -39,7 +40,7 @@ SYMBOL(scorch_find_byte):
      * ahead through complete cache lines within the supplied slice. */
     cmp $4, SECOND
     jb 1b
-.p2align 4
+.p2align 5
 4:
     vpcmpeqb (PTR,%rax), %ymm0, %ymm1
     vpcmpeqb 32(PTR,%rax), %ymm0, %ymm2
@@ -78,16 +79,45 @@ SYMBOL(scorch_find_byte):
 2:
     bsf %r9d, %r9d
     add %r9, %rax
-3:
     vzeroupper
     ret
+3:
+    /* An overlap is safe after a miss. No byte before the suffix
+     * matched, so the lowest set bit still gives the first hit. */
+    cmp %r11, %rax
+    je 8f
+    lea -32(%r11), %rax
+    vpcmpeqb (PTR,%rax), %ymm0, %ymm1
+    vpmovmskb %ymm1, %r9d
+    test %r9d, %r9d
+    jnz 2b
+7:
+    mov %r11, %rax
+8:
+    vzeroupper
+    ret
+6:
+    /* 16..31 bytes. Keep both unaligned loads inside the slice. */
+    vpcmpeqb (PTR), %xmm0, %xmm1
+    vpmovmskb %xmm1, %r9d
+    test %r9d, %r9d
+    jnz 2b
+    lea -16(%r11), %rax
+    vpcmpeqb (PTR,%rax), %xmm0, %xmm1
+    vpmovmskb %xmm1, %r9d
+    test %r9d, %r9d
+    jnz 2b
+    jmp 7b
 
 /* Reject a non-ASCII group before borrowing CSS as UTF-8. Summarize
  * four blocks per iteration with one high-bit mask and no stores. */
 .p2align 4
-.globl SYMBOL(scorch_ascii)
-SYMBOL(scorch_ascii):
+.globl SYMBOL(scorch_ascii_slice)
+SYMBOL(scorch_ascii_slice):
     xor %eax, %eax
+    mov SECOND, %r11
+    and $31, %r11
+    shr $5, SECOND
     cmp $8, SECOND
     jb 7f
     /* Reduce 256 CSS bytes with four independent chains. */
@@ -137,6 +167,15 @@ SYMBOL(scorch_ascii):
     dec SECOND
     jnz 3b
 4:
+    /* PTR points just past the last full vector. End the final
+     * load exactly at the CSS boundary, including for a 1-byte tail. */
+    test %r11, %r11
+    jz 8f
+    vmovdqu -32(PTR,%r11), %ymm0
+    vpmovmskb %ymm0, %r9d
+    test %r9d, %r9d
+    jnz 5f
+8:
     mov $1, %eax
 5:
     vzeroupper

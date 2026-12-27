@@ -145,8 +145,38 @@ struct Case<'a> {
     hz: f64,
 }
 impl Case<'_> {
+    fn settled(&self, browser: &Browser, local: bool) -> Result<Value> {
+        browser.execute(
+            "window.scorchSettled=false; requestAnimationFrame(()=>requestAnimationFrame(()=>window.scorchSettled=true)); return true;",
+            json!([]),
+        )?;
+        let mut row = browser.wait(SCRIPT, 12)?;
+        verify(&mut row, self.origin, local)?;
+        Ok(row)
+    }
+
+    // Run only after the measured first and repeat visits. Extra tabs
+    // must never change a timing, screenshot or cache request count.
+    fn three_tabs(&self, browser: &Browser) -> Result<f64> {
+        ensure!(browser.tab_count()? == 1, "Unexpected initial tab count");
+        for n in 2..=3 {
+            browser.open_tab()?;
+            browser.navigate(&format!("{}/atlas?visit=tab{n}", self.origin), 10)?;
+            self.settled(browser, true)?;
+            ensure!(browser.tab_count()? == n, "Incorrect tab count");
+        }
+        Ok(process_memory(browser.pid())["VmRSS"]
+            .as_f64()
+            .context("Missing tab RSS")?
+            / 1024.0)
+    }
+
     fn visit(&self, binary: &Path, m: &str, trial: i32) -> Result<Vec<Value>> {
         let browser = Browser::open(binary, binary.parent().unwrap(), environment(m), None)?;
+        let initial_rss = process_memory(browser.pid())["VmRSS"]
+            .as_f64()
+            .context("Missing initial RSS")?
+            / 1024.0;
         let site = self.site;
         let local = site == "atlas";
         let mut rows = vec![];
@@ -171,15 +201,12 @@ impl Case<'_> {
             let start = cpu()?;
             let ms = browser.navigate(&url, 60)?;
             let cost = (cpu()? - start) as f64 * 1000.0 / self.hz;
-            let rss = process_memory(browser.pid())["VmRSS"]
-                .as_f64()
-                .context("Missing RSS")?
-                / 1024.0;
-            browser.execute("window.scorchSettled=false; requestAnimationFrame(()=>requestAnimationFrame(()=>window.scorchSettled=true)); return true;",json!([]))?;
-            let mut row = browser.wait(SCRIPT, 12)?;
+            let memory = process_memory(browser.pid());
+            let rss = memory["VmRSS"].as_f64().context("Missing RSS")? / 1024.0;
+            let peak = memory["VmHWM"].as_f64().context("Missing peak RSS")? / 1024.0;
+            let mut row = self.settled(&browser, local)?;
             let name = format!("{site}-{trial}-{m}-{state}.png");
             let (hash, size) = browser.capture(&self.dir.join(&name))?;
-            verify(&mut row, self.origin, local)?;
             if local {
                 row["assetRequests"] = json!(assets()? - count);
             }
@@ -190,7 +217,21 @@ impl Case<'_> {
                 json!({"navigationMs":ms,"cpuMs":cost,"rssMiB":rss,"screenshot":name,"pixels":hash,
                 "size":size,"site":site,"trial":trial,"state":state,"mode":m,"startupMs":(state=="first").then_some(browser.startup)}),
             );
+            row["peakRssMiB"] = json!(peak);
+            if state == "first" {
+                row["initialRssMiB"] = json!(initial_rss);
+            }
             rows.push(row);
+        }
+        if local && LIVE.contains(&m) {
+            let repeat = rows.last_mut().context("Missing repeat visit")?;
+            match self.three_tabs(&browser) {
+                Ok(rss) => repeat["threeTabRssMiB"] = json!(rss),
+                Err(_) => {
+                    repeat["threeTabRssMiB"] = Value::Null;
+                    println!("::warning::Missing three-tab RSS for {m} round {trial}");
+                }
+            }
         }
         let evidence = proof(m, &browser.finish()?)?;
         for r in &mut rows {

@@ -249,6 +249,35 @@ impl Browser {
     pub fn pid(&self) -> u32 {
         self.child.0.id()
     }
+    pub fn open_tab(&self) -> Result<()> {
+        let tab = request(
+            &format!("{}/window/new", self.session),
+            "POST",
+            json!({"type":"tab"}),
+            8,
+        )?;
+        ensure!(tab["type"] == "tab", "Missing tab");
+        let handle = tab["handle"].as_str().context("Missing tab handle")?;
+        let window = format!("{}/window", self.session);
+        request(&window, "POST", json!({"handle":handle}), 8)?;
+        ensure!(
+            request(&window, "GET", Value::Null, 5)? == handle,
+            "Incorrect tab selected"
+        );
+        Ok(())
+    }
+    pub fn tab_count(&self) -> Result<usize> {
+        let tabs = request(
+            &format!("{}/window/handles", self.session),
+            "GET",
+            Value::Null,
+            5,
+        )?;
+        let handles = tabs.as_array().context("Missing tab list")?;
+        let unique: BTreeSet<_> = handles.iter().filter_map(Value::as_str).collect();
+        ensure!(unique.len() == handles.len(), "Incorrect tab list");
+        Ok(unique.len())
+    }
     pub fn navigate(&self, url: &str, timeout: u64) -> Result<f64> {
         let start = Instant::now();
         request(

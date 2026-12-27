@@ -251,7 +251,7 @@ diff --git a/components/net/http_loader.rs b/components/net/http_loader.rs
 @@ -124,4 +124,5 @@ pub enum HttpCacheEntryState {
  
  pub struct HttpState {
-+    pub ignite_flow: StdArc<crate::ignite_flow::FlowGate>,
++    pub ignite_flow: Option<StdArc<crate::ignite_flow::FlowGate>>,
      pub hsts_list: RwLock<HstsList>,
      pub cookie_jar: RwLock<CookieStorage>,
 @@ -897,4 +898,10 @@ pub(crate) async fn http_fetch(
@@ -289,14 +289,14 @@ diff --git a/components/net/http_loader.rs b/components/net/http_loader.rs
 @@ -2204,4 +2211,25 @@ async fn http_network_fetch(
      // given request.
  
-+    let flow_permit = if crate::ignite_flow::enabled() {
-+        if let Some((scope, priority)) = context.state.ignite_flow.classify_for_load(request) {
++    let flow_permit = if let Some(flow) = &context.state.ignite_flow {
++        if let Some((scope, priority)) = flow.classify_for_load(request) {
 +            tokio::select! {
 +                biased;
 +                _ = context.cancellation_listener.wait_cancelled() => {
 +                    return Response::network_error(NetworkError::LoadCancelled);
 +                },
-+                permit = context.state.ignite_flow.acquire(scope, priority) => permit,
++                permit = flow.acquire(scope, priority) => permit,
 +            }
 +        } else {
 +            None
@@ -389,24 +389,72 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                let pending_load = PendingLoad::new(url, origin, cors_status);
                  match self.loads.entry(load_key) {
                      Occupied(_) => unreachable!(),
-@@ -295,5 +289,8 @@ impl ImageBytes {
+@@ -295,5 +289,9 @@ impl ImageBytes {
              mem::take(own_bytes)
          };
 -        bytes.shrink_to_fit();
-+        // Avoid moving a complete image under the cache lock for small savings.
-+        if bytes.capacity() - bytes.len() >= 64 * 1024 {
++        // Also trim small images when at least a page and a third of the allocation are unused.
++        let spare = bytes.capacity() - bytes.len();
++        if spare >= 64 * 1024 || (spare >= 4096 && spare >= bytes.len().div_ceil(2)) {
 +            bytes.shrink_to_fit();
 +        }
          let bytes = Arc::new(bytes);
          *self = ImageBytes::Complete(bytes.clone());
-@@ -310,5 +307,5 @@ impl ImageBytes {
+@@ -310,5 +308,5 @@ impl ImageBytes {
      fn set_capacity(&mut self, size: usize) {
          match self {
 -            ImageBytes::InProgress(items) => items.reserve(size.saturating_sub(items.len())),
-+            ImageBytes::InProgress(items) => items.reserve(size.min(1024 * 1024).saturating_sub(items.len())),
++            ImageBytes::InProgress(items) => items.reserve_exact(size.min(1024 * 1024).saturating_sub(items.len())),
              ImageBytes::Complete(_) => error!("Want to set capacity on already completed image."),
          }
-@@ -779,12 +776,10 @@ impl ImageCacheStore {
+@@ -690,6 +688,5 @@ impl ImageCacheStore {
+             },
+             LoadResult::LoadedVectorImage(vector_image) => {
+-                self.vector_images.insert(key, vector_image.clone());
+                 let natural_dimensions = vector_image.svg_tree.size().to_int_size();
+                 let metadata = ImageMetadata {
+                     width: natural_dimensions.width(),
+@@ -697,11 +694,12 @@ impl ImageCacheStore {
+                 };
+
+-                let vector_image = VectorImage {
++                let image = VectorImage {
+                     id: key,
+                     svg_id: None,
+                     metadata,
+                     cors_status: vector_image.cors_status,
+                     load_time: pending_load.response_end,
+                 };
+-                ImageResponse::Loaded(Image::Vector(vector_image), url.unwrap())
++                self.vector_images.insert(key, vector_image);
++                ImageResponse::Loaded(Image::Vector(image), url.unwrap())
+             },
+@@ -709,18 +707,18 @@ impl ImageCacheStore {
+         };
+
+-        let completed_load = CompletedLoad::new(image_response.clone(), key);
+-        self.completed_loads.insert(
++        let completed_load = CompletedLoad::new(image_response, key);
++        let cached = self.completed_loads.entry(
+             (
+                 pending_load.url,
+                 pending_load.load_origin,
+                 pending_load.cors_setting,
+-            ),
+-            completed_load,
+-        );
++            )
++        ).insert_entry(completed_load);
++        let response = &cached.get().image_response;
+
+         for listener in pending_load.listeners {
+-            listener.respond(image_response.clone());
++            listener.respond(response.clone());
+         }
+     }
+
+     fn remove_loaded_image(
+@@ -779,12 +777,10 @@ impl ImageCacheStore {
      fn get_completed_image_if_available(
          &self,
 -        url: ServoUrl,
@@ -423,26 +471,26 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                ImageResponse::Loaded(image, url) => Ok((image, url)),
                  ImageResponse::FailedToLoadOrDecode | ImageResponse::MetadataLoaded(_) => Err(()),
              })
-@@ -811,6 +806,4 @@ pub struct ImageCacheFactoryImpl {
+@@ -811,6 +807,4 @@ pub struct ImageCacheFactoryImpl {
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<ResourceBytes>,
 -    /// Thread pool for image decoding
 -    thread_pool: Arc<ThreadPool>,
  }
  
-@@ -821,5 +814,4 @@ impl ImageCacheFactoryImpl {
+@@ -821,5 +815,4 @@ impl ImageCacheFactoryImpl {
          Self {
              broken_image_icon_data: Arc::new(broken_image_icon_data),
 -            thread_pool: ThreadPool::global(),
          }
      }
-@@ -873,5 +865,4 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
+@@ -873,5 +866,4 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
              svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
              broken_image_icon_data: self.broken_image_icon_data.clone(),
 -            thread_pool: self.thread_pool.clone(),
              usvg_options: Arc::new(opt),
              usvg_font_resolver: font_resolver.clone(),
-@@ -887,8 +878,5 @@ pub struct ImageCacheImpl {
+@@ -887,8 +879,5 @@ pub struct ImageCacheImpl {
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<ResourceBytes>,
 -    /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
@@ -452,7 +500,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +    /// Options and resolver for SVG rasterization.
      usvg_options: Arc<usvg::Options<'static>>,
      /// A font resolve used for resolving fonts when rasterizing SVGs.
-@@ -961,7 +949,7 @@ impl ImageCache for ImageCacheImpl {
+@@ -961,7 +950,7 @@ impl ImageCache for ImageCacheImpl {
      ) -> Option<Image> {
          let store = self.store.lock();
 -        let result = store.get_completed_image_if_available(url, origin, cors_setting);
@@ -462,7 +510,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +            Some(Ok((img, _))) => Some(img.clone()),
              _ => None,
          }
-@@ -974,18 +962,17 @@ impl ImageCache for ImageCacheImpl {
+@@ -974,18 +963,17 @@ impl ImageCache for ImageCacheImpl {
          cors_setting: Option<CorsSettings>,
      ) -> ImageCacheResult {
 +        let lookup = (url, origin.clone(), cors_setting);
@@ -487,7 +535,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                    debug!("{} is not available", lookup.0);
                      return ImageCacheResult::FailedToLoadOrDecode;
                  },
-@@ -993,12 +980,10 @@ impl ImageCache for ImageCacheImpl {
+@@ -993,12 +981,10 @@ impl ImageCache for ImageCacheImpl {
          }
  
 -        let result = store
@@ -502,7 +550,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                    debug!("Metadata available for {} ({:?})", pl.url, key);
                      ImageCacheResult::Available(ImageOrMetadataAvailable::MetadataAvailable(
                          *meta, key,
-@@ -1006,14 +991,14 @@ impl ImageCache for ImageCacheImpl {
+@@ -1006,14 +992,14 @@ impl ImageCache for ImageCacheImpl {
                  },
                  (&Some(Err(_)), _) | (&None, &None) => {
 -                    debug!("{} ({:?}) is still pending", url, key);
@@ -521,7 +569,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                debug!("No pending image entry");
                  ImageCacheResult::FailedToLoadOrDecode
              },
-@@ -1063,6 +1048,7 @@ impl ImageCache for ImageCacheImpl {
+@@ -1063,6 +1049,7 @@ impl ImageCache for ImageCacheImpl {
          svg_id: Option<Uuid>,
      ) -> RasterizationResult {
 -        let mut store = self.store.lock();
@@ -531,14 +579,14 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +        let Some(vector_image) = store.vector_images.get(&image_id) else {
              warn!("Unknown image id {image_id:?} requested for rasterization");
              return RasterizationResult::InvalidSvgParameters;
-@@ -1080,4 +1066,6 @@ impl ImageCache for ImageCacheImpl {
+@@ -1080,4 +1067,6 @@ impl ImageCache for ImageCacheImpl {
          }
  
 +        // Cached results need no additional reference to the SVG tree.
 +        let vector_image = vector_image.clone();
          if let Some(svg_id) = svg_id &&
              let Some(old_mapped_image_id) =
-@@ -1133,6 +1121,8 @@ impl ImageCache for ImageCacheImpl {
+@@ -1133,6 +1122,8 @@ impl ImageCache for ImageCacheImpl {
          }
  
 +        // The task is registered. Release the cache lock before dispatch.
@@ -548,14 +596,14 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +        ThreadPool::global().spawn(move || {
              let transform = tiny_skia::Transform::from_scale(
                  tinyskia_requested_size.width() as f32 / natural_size.width() as f32,
-@@ -1331,5 +1321,5 @@ impl ImageCache for ImageCacheImpl {
+@@ -1331,5 +1322,5 @@ impl ImageCache for ImageCacheImpl {
                          let local_store = self.store.clone();
                          let usvg_options = self.usvg_options.clone();
 -                        self.thread_pool.spawn(move || {
 +                        ThreadPool::global().spawn(move || {
                              let msg = decode_bytes_sync(
                                  key,
-@@ -1368,5 +1358,5 @@ impl ImageCache for ImageCacheImpl {
+@@ -1368,5 +1359,5 @@ impl ImageCache for ImageCacheImpl {
  
          let store = self.store.clone();
 -        self.thread_pool.spawn(move || {
@@ -582,19 +630,19 @@ diff --git a/components/net/resource_thread.rs b/components/net/resource_thread.
 @@ -213,4 +213,5 @@ fn create_http_states(
      let override_manager = CertificateErrorOverrideManager::new();
      let http_state = HttpState {
-+        ignite_flow: std::sync::Arc::new(crate::ignite_flow::FlowGate::public()),
++        ignite_flow: crate::ignite_flow::enabled().then(|| std::sync::Arc::new(crate::ignite_flow::FlowGate::public())),
          hsts_list: RwLock::new(hsts_list),
          cookie_jar: RwLock::new(cookie_jar),
 @@ -230,4 +231,5 @@ fn create_http_states(
      let override_manager = CertificateErrorOverrideManager::new();
      let private_http_state = HttpState {
-+        ignite_flow: Default::default(),
++        ignite_flow: crate::ignite_flow::enabled().then(std::sync::Arc::default),
          hsts_list: RwLock::new(HstsList::default()),
          cookie_jar: RwLock::new(CookieStorage::new(150)),
 @@ -629,4 +631,5 @@ impl ResourceChannelManager {
              },
              CoreResourceMsg::ClearCache(sender) => {
-+                http_state.ignite_flow.clear_recall();
++                if let Some(flow) = &http_state.ignite_flow { flow.clear_recall(); }
                  http_state.http_cache.clear();
                  if let Some(sender) = sender {
 diff --git a/components/net/tests/main.rs b/components/net/tests/main.rs
@@ -609,7 +657,7 @@ diff --git a/components/net/tests/main.rs b/components/net/tests/main.rs
 @@ -112,4 +113,5 @@ fn create_http_state(fc: Option<GenericEmbedderProxy<NetToEmbedderMsg>>) -> Http
      let override_manager = net::connector::CertificateErrorOverrideManager::new();
      HttpState {
-+        ignite_flow: Default::default(),
++        ignite_flow: net::ignite_flow::enabled().then(std::sync::Arc::default),
          hsts_list: RwLock::new(net::hsts::HstsList::default()),
          cookie_jar: RwLock::new(net::cookie_storage::CookieStorage::new(150)),
 diff --git a/components/paint/Cargo.toml b/components/paint/Cargo.toml

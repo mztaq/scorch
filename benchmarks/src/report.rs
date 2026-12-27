@@ -6,13 +6,16 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
 
-const METRICS: [(&str, &str); 7] = [
+const METRICS: [(&str, &str); 10] = [
     ("startupMs", "Start"),
     ("navigationMs", "Nav"),
     ("firstPaintMs", "Paint"),
     ("fcpMs", "FCP"),
     ("cpuMs", "CPU"),
+    ("initialRssMiB", "Blank RSS"),
     ("rssMiB", "RSS"),
+    ("peakRssMiB", "Peak RSS"),
+    ("threeTabRssMiB", "3 tabs"),
     ("assetRequests", "GETs"),
 ];
 const PAIRS: [(&str, &str); 7] = [
@@ -147,8 +150,10 @@ pub fn summarize(
             }
         }
         let mut metrics = json!({});
-        for (k, _) in &METRICS[..6] {
-            metrics[*k] = paired(&pairs, k);
+        for (k, _) in METRICS {
+            if k != "assetRequests" {
+                metrics[k] = paired(&pairs, k);
+            }
         }
         comparisons[format!("{candidate}/{control}")] = json!({"n":pairs.len(),"incompatible":rejected,"differentPixels":changed,"metrics":metrics});
     }
@@ -231,7 +236,7 @@ pub fn publish(
     manifest: &Value,
 ) -> Result<()> {
     checkpoint(dir, groups, rows, errors, manifest)?;
-    let mut md=String::from("# Scorch and stock Servo\n\nMedians in ms, RSS in MiB, GETs in requests. CPU and RSS cover the main process. Start ends at WebDriver readiness. Nav includes WebDriver overhead. FCP is first contentful paint. Positive paired changes mean higher cost.\n");
+    let mut md=String::from("# Scorch and stock Servo\n\nMedians in ms, RSS in MiB, GETs in requests. CPU and RSS cover the main process. Blank RSS follows session creation. Peak RSS is the process high-water mark through navigation. 3 tabs shows RSS after two more verified Atlas loads, following the repeat visit. Start ends at WebDriver readiness. Nav includes WebDriver overhead. FCP is first contentful paint. Positive paired changes mean higher cost.\n");
     let mut html = String::from(HEADER);
     html.push_str("<p>Nav measures navigation. Paint marks first paint. FCP marks first contentful paint. Times are medians in ms. A dash means insufficient data.</p>");
     for group in groups {
@@ -282,15 +287,14 @@ pub fn publish(
         }
         for more in [false, true] {
             if more {
-                html.push_str("<details><summary>Startup, CPU and memory</summary><p>Start ends at WebDriver readiness. CPU covers navigation. RSS is main process memory in MiB. GETs count image requests.</p>");
+                html.push_str("<details><summary>Startup, CPU and memory</summary><p>Start ends at WebDriver readiness. CPU covers navigation. RSS is main process memory in MiB. Blank RSS follows session creation. Peak RSS is cumulative through navigation. 3 tabs follows the repeat visit and two more verified Atlas loads. GETs count image requests.</p>");
             }
             html.push_str("<table><tr><th>Mode</th><th>n</th>");
+            let primary = ["navigationMs", "firstPaintMs", "fcpMs"];
             let cols: Vec<_> = keys
                 .iter()
                 .copied()
-                .filter(|(k, _)| {
-                    matches!(*k, "startupMs" | "cpuMs" | "rssMiB" | "assetRequests") == more
-                })
+                .filter(|(k, _)| primary.contains(k) != more)
                 .collect();
             for (_, label) in &cols {
                 write!(html, "<th>{label}</th>")?;
@@ -440,6 +444,19 @@ mod tests {
         assert_eq!(p["metrics"]["navigationMs"]["n"], 5);
         assert_eq!(p["metrics"]["navigationMs"]["ratio"], 1.2);
         assert_eq!(change(&p["metrics"]["navigationMs"]), "+20.0%");
+    }
+    #[test]
+    fn pair_only_measured_memory_samples() {
+        let mut samples = rows("atlas", 2);
+        samples[0]["peakRssMiB"] = json!(120);
+        samples[1]["peakRssMiB"] = json!(90);
+        samples[2]["peakRssMiB"] = json!(100);
+        let group = summary(&samples, 2).unwrap();
+        let metrics = &group["comparisons"]["default/servo"]["metrics"];
+        assert_eq!(metrics["peakRssMiB"]["n"], 1);
+        assert_eq!(metrics["peakRssMiB"]["ratio"], 0.75);
+        assert!(metrics["threeTabRssMiB"]["ratio"].is_null());
+        assert!(metrics.get("assetRequests").is_none());
     }
     #[test]
     fn exclude_changed_live_visits() {
