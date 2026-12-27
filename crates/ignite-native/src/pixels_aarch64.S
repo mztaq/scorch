@@ -31,7 +31,6 @@ _scorch_premultiply_neon:
     b.hs 4b
     cbz x1, 3f
 5:
-    movi v4.8h, #128
 1:
     ld4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x2]
     fmov x3, d3
@@ -39,20 +38,17 @@ _scorch_premultiply_neon:
     b.eq Lresume_opaque
     mov w0, #0
     cbz x3, 6f
-    /* For each RGB component compute (n + (n >> 8)) >> 8,
-     * where n = component * alpha + 128. Preserve v3 (alpha). */
+    /* Two rounded shifts replace the explicit bias. For every product
+     * p in 0..65025 this equals floor((p + 127) / 255). */
     umull v5.8h, v0.8b, v3.8b
     umull v6.8h, v1.8b, v3.8b
     umull v7.8h, v2.8b, v3.8b
-    add v5.8h, v5.8h, v4.8h
-    add v6.8h, v6.8h, v4.8h
-    add v7.8h, v7.8h, v4.8h
-    ushr v0.8h, v5.8h, #8
-    ushr v1.8h, v6.8h, #8
-    ushr v2.8h, v7.8h, #8
-    addhn v0.8b, v0.8h, v5.8h
-    addhn v1.8b, v1.8h, v6.8h
-    addhn v2.8b, v2.8h, v7.8h
+    urshr v0.8h, v5.8h, #8
+    urshr v1.8h, v6.8h, #8
+    urshr v2.8h, v7.8h, #8
+    raddhn v0.8b, v0.8h, v5.8h
+    raddhn v1.8b, v1.8h, v6.8h
+    raddhn v2.8b, v2.8h, v7.8h
     st4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x2]
 2:
     add x2, x2, #32
@@ -782,6 +778,54 @@ _scorch_pack_rows:
     subs x3, x3, #1
     b.ne 2b
 6:
+    ret
+
+/* Independent source/destination strides in x4/x5. Copy exactly 32..128
+ * bytes, without touching inter-row padding or requiring alignment. */
+.p2align 4
+.globl _scorch_copy_rect
+_scorch_copy_rect:
+    cbz x3, 4f
+    subs x6, x2, #32
+    b.eq 3f
+    cmp x2, #64
+    b.hi 2f
+1:
+    add x7, x0, x6
+    add x9, x1, x6
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x7]
+    stp q0, q1, [x1]
+    stp q2, q3, [x9]
+    add x0, x0, x4
+    add x1, x1, x5
+    subs x3, x3, #1
+    b.ne 1b
+    ret
+2:
+    add x7, x0, x6
+    add x9, x1, x6
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+    ldp q4, q5, [x7, #-32]
+    ldp q6, q7, [x7]
+    stp q0, q1, [x1]
+    stp q2, q3, [x1, #32]
+    stp q4, q5, [x9, #-32]
+    stp q6, q7, [x9]
+    add x0, x0, x4
+    add x1, x1, x5
+    subs x3, x3, #1
+    b.ne 2b
+    ret
+3:
+    ldp q0, q1, [x0]
+    stp q0, q1, [x1]
+    add x0, x0, x4
+    add x1, x1, x5
+    subs x3, x3, #1
+    b.ne 3b
+4:
     ret
 
 /* Output dimensions in x2/x3. Structure loads discard the even pixels.

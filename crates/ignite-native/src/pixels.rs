@@ -38,6 +38,14 @@ mod ffi {
         fn scorch_scale2_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
         fn scorch_decode_la8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
         fn scorch_decode_la16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
+        fn scorch_copy_rect(
+            src: *const u8,
+            dst: *mut u8,
+            row: usize,
+            rows: usize,
+            src_stride: usize,
+            dst_stride: usize,
+        );
         fn scorch_pack_rows(src: *const u8, dst: *mut u8, row: usize, rows: usize, stride: usize);
         fn scorch_unmultiply(pixels: *mut u8, blocks: usize, flags: usize);
         fn scorch_swap_rb(pixels: *mut u8, blocks: usize);
@@ -197,6 +205,42 @@ mod ffi {
             dst.set_len(end);
             Some(opaque)
         }
+    }
+
+    pub(super) fn copy_rect(
+        src: &[u8],
+        dst: &mut [u8],
+        row: usize,
+        rows: usize,
+        src_stride: usize,
+        dst_stride: usize,
+    ) -> bool {
+        if rows < 4 || !(32..=128).contains(&row) || !super::supported() {
+            return false;
+        }
+        let fits = |stride: usize, len: usize| {
+            stride >= row
+                && (rows - 1)
+                    .checked_mul(stride)
+                    .and_then(|n| n.checked_add(row))
+                    .is_some_and(|n| n <= len)
+        };
+        if !fits(src_stride, src.len()) || !fits(dst_stride, dst.len()) {
+            return false;
+        }
+        // SAFETY: both strided ranges fit, the slices are disjoint and each
+        // row is covered by one to four vectors wholly inside the rectangle.
+        unsafe {
+            scorch_copy_rect(
+                src.as_ptr(),
+                dst.as_mut_ptr(),
+                row,
+                rows,
+                src_stride,
+                dst_stride,
+            );
+        }
+        true
     }
 
     pub(super) fn pack(src: &[u8], row: usize, rows: usize, stride: usize) -> Option<Vec<u8>> {
@@ -386,6 +430,25 @@ pub fn decode_rgba16(src: &[u16]) -> Option<(Vec<u8>, bool)> {
     {
         let _ = src;
         None
+    }
+}
+
+/// Copy a short rectangle between independently padded surfaces.
+/// The slices start at the first pixel. On fallback nothing is written.
+pub fn copy_rect(
+    src: &[u8],
+    dst: &mut [u8],
+    row: usize,
+    rows: usize,
+    src_stride: usize,
+    dst_stride: usize,
+) -> bool {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    return ffi::copy_rect(src, dst, row, rows, src_stride, dst_stride);
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    {
+        let _ = (src, dst, row, rows, src_stride, dst_stride);
+        false
     }
 }
 

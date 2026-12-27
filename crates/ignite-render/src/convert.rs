@@ -83,6 +83,18 @@ pub fn flip_rgba8(bytes: &mut [u8], width: u32, height: u32) -> bool {
     !crate::reference() && pixels::flip_rgba8(bytes, width, height)
 }
 
+/// Copy into an existing destination without a temporary packed buffer.
+pub fn copy_rect(
+    src: &[u8],
+    dst: &mut [u8],
+    row: usize,
+    rows: usize,
+    src_stride: usize,
+    dst_stride: usize,
+) -> bool {
+    !crate::reference() && pixels::copy_rect(src, dst, row, rows, src_stride, dst_stride)
+}
+
 /// Borrowed full-width rows stay in Servo. Copy only small strided crops.
 pub fn pack_rows(src: &[u8], row: usize, rows: usize, stride: usize) -> Option<Vec<u8>> {
     if crate::reference() {
