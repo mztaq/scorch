@@ -629,11 +629,13 @@ SYMBOL(scorch_append_rgba8):
     jz 3f
     vpcmpeqd %ymm3, %ymm3, %ymm3
     vpslld $24, %ymm3, %ymm3
-    /* Append long opaque runs with one alpha test per 32 pixels.
-     * A mixed group switches to the existing exact per-block path.
-     * Never speculate past the end of either buffer. */
-    cmp $4, COUNT
-    jb 6f
+    /* Batch 32 opaque pixels at a time while both buffers fit in
+     * 32 KiB. For larger frames the streaming eight-pixel loop wins
+     * on Zen 3. A mixed group also falls back before any stores.
+     * Unsigned range check for 4..512 inclusive, in 32-byte blocks. */
+    lea -4(COUNT), %r10
+    cmp $508, %r10
+    ja 6f
 .p2align 4
 5:
     vmovdqu (SRC), %ymm0
@@ -658,6 +660,7 @@ SYMBOL(scorch_append_rgba8):
     jz 3f
 6:
     vpbroadcastw .Lbias(%rip), %ymm5
+.p2align 5
 1:
     vmovdqu (SRC), %ymm0
     add $32, SRC
