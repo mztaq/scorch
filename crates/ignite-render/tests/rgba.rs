@@ -360,9 +360,10 @@ fn unpremultiply_all_channel_alpha_pairs_and_tails() {
             let scalar = |bytes: &mut [u8]| {
                 for p in bytes.as_chunks_mut::<4>().0 {
                     let a = u32::from(p[3]);
-                    if a != 0 {
-                        for c in &mut p[..3] {
-                            *c = ((u32::from(*c) * 255 + a / 2) / a) as u8;
+                    for c in &mut p[..3] {
+                        let scaled = u32::from(*c) * 255 + a / 2;
+                        if let Some(value) = scaled.checked_div(a) {
+                            *c = value as u8;
                         }
                     }
                     if swap {

@@ -339,7 +339,10 @@ fn conversion_boundaries() {
                     };
                     assert!(native::pixels::transform(data.as_chunks_mut::<32>().0, op));
                     assert!(data.iter().all(|&x| x == 255));
-                    data.fill(255);
+                    assert!(page[..start].iter().all(|&x| x == 127));
+                    assert!(page[start + n..].iter().all(|&x| x == 127));
+                    page.fill(255);
+                    let data = &mut page[start..start + n];
                     for (i, p) in data.chunks_exact_mut(4).enumerate() {
                         p[0] = 0;
                         p[3] = if i % 2 == 0 { 255 } else { 127 };

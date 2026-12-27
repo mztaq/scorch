@@ -244,7 +244,11 @@ pub fn publish(
     let mut md=String::from("# Scorch and stock Servo\n\nMedians in ms, RSS in MiB, GETs in requests. CPU and RSS cover the main process. Blank RSS follows session creation. Peak RSS is the process high-water mark through navigation. 3 tabs shows RSS after two more verified Atlas loads, following the repeat visit. Start ends at WebDriver readiness. Nav includes WebDriver overhead. FCP is first contentful paint. Positive paired changes mean higher cost.\n");
     let mut html = String::from(HEADER);
     if let Some(sha) = manifest["baselineCommit"].as_str() {
-        let short: String = sha.chars().filter(char::is_ascii_hexdigit).take(12).collect();
+        let short: String = sha
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .take(12)
+            .collect();
         let label = format!("Baseline runs Scorch from {short} with default settings.");
         writeln!(md, "\n{label}")?;
         write!(html, "<p>{label}</p>")?;
