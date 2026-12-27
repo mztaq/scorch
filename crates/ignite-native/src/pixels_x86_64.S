@@ -1084,6 +1084,115 @@ SYMBOL(scorch_over_black):
     vmovdqa %ymm1, %ymm0
     jmp 2b
 
+/* Replace a fully covered SVG surface with its constant RGBA value.
+ * DST (second ABI argument) holds the byte length. The Rust wrapper
+ * supplies whole pixels and a disjoint allocation of at least 32 bytes. */
+.p2align 5
+.globl SYMBOL(scorch_svg_fill)
+SYMBOL(scorch_svg_fill):
+    cmp $32, DST
+    jb 4f
+#ifdef _WIN32
+    vmovd %r8d, %xmm0
+#else
+    vmovd %edx, %xmm0
+#endif
+    vpbroadcastd %xmm0, %ymm0
+    lea (SRC,DST), %r10
+    cmp $128, DST
+    jb 2f
+    /* A Vec<u8> need not be pixel-aligned. Only round the bulk stores
+     * up to a vector boundary when that preserves the RGBA phase. */
+    test $3, SRC
+    jnz 6f
+    test $31, SRC
+    jz 6f
+    vmovdqu %ymm0, (SRC)
+    add $32, SRC
+    and $-32, SRC
+6:
+    lea -128(%r10), %r11
+    cmp %r11, SRC
+    ja 5f
+.p2align 5
+1:
+    vmovdqu %ymm0, (SRC)
+    vmovdqu %ymm0, 32(SRC)
+    vmovdqu %ymm0, 64(SRC)
+    vmovdqu %ymm0, 96(SRC)
+    add $128, SRC
+    cmp %r11, SRC
+    jbe 1b
+5:
+    mov %r10, DST
+    sub SRC, DST
+    jz 4f
+2:
+    cmp $32, DST
+    jbe 3f
+    vmovdqu %ymm0, (SRC)
+    add $32, SRC
+    sub $32, DST
+    jmp 2b
+3:
+    /* Pixel-aligned overlap repeats identical RGBA values. */
+    vmovdqu %ymm0, -32(%r10)
+4:
+    vzeroupper
+    ret
+
+/* A false opaque flag only costs blending, but a false positive loses
+ * pixels. Reject common transparent corners, then prove every alpha
+ * byte equals 255. RGB does not participate in the test. */
+.p2align 5
+.globl SYMBOL(scorch_svg_opaque)
+SYMBOL(scorch_svg_opaque):
+    xor %eax, %eax
+    cmp $32, DST
+    jb 5f
+    cmpb $-1, 3(SRC)
+    jne 5f
+    cmpb $-1, -1(SRC,DST)
+    jne 5f
+    lea (SRC,DST), %r10
+    vpcmpeqd %ymm4, %ymm4, %ymm4
+    vpslld $24, %ymm4, %ymm4
+    cmp $128, DST
+    jb 2f
+.p2align 4
+1:
+    vmovdqu (SRC), %ymm0
+    vmovdqu 64(SRC), %ymm1
+    vpand 32(SRC), %ymm0, %ymm0
+    vpand 96(SRC), %ymm1, %ymm1
+    vpand %ymm1, %ymm0, %ymm0
+    vptest %ymm4, %ymm0
+    jnc 5f
+    add $128, SRC
+    sub $128, DST
+    cmp $128, DST
+    jae 1b
+    test DST, DST
+    jz 4f
+2:
+    cmp $32, DST
+    jbe 3f
+    vmovdqu (SRC), %ymm0
+    vptest %ymm4, %ymm0
+    jnc 5f
+    add $32, SRC
+    sub $32, DST
+    jmp 2b
+3:
+    vmovdqu -32(%r10), %ymm0
+    vptest %ymm4, %ymm0
+    jnc 5f
+4:
+    mov $1, %eax
+5:
+    vzeroupper
+    ret
+
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif

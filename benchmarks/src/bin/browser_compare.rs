@@ -481,6 +481,11 @@ const STAGES: &[&str] = &[
     "image.resize",
     "svg.parse",
     "svg.raster",
+    "svg.classify",
+    "native.svgFill",
+    "texture.svgOpaque",
+    "paint.prepare",
+    "paint.clear",
     "layout.reflow",
     "layout.display",
     "paint.update",
@@ -505,6 +510,7 @@ const STAGES: &[&str] = &[
 fn stage_totals(log: &str) -> Result<Value> {
     // Only fixed names and numeric counters leave the process log.
     let mut totals = vec![[0u64; 4]; STAGES.len()];
+    let mut render_ns = Vec::new();
     for line in log.lines() {
         let Some(record) = line.strip_prefix("ScorchStage ") else {
             continue;
@@ -520,6 +526,9 @@ fn stage_totals(log: &str) -> Result<Value> {
             .context("Missing byte count")?
             .parse::<u64>()?;
         ensure!(fields.next().is_none(), "Invalid stage event");
+        if name == "paint.render" {
+            render_ns.push(ns);
+        }
         let t = &mut totals[i];
         t[0] += 1;
         t[1] = t[1].checked_add(ns).context("Duration overflow")?;
@@ -546,7 +555,12 @@ fn stage_totals(log: &str) -> Result<Value> {
         }
         stages[name] = json!({"calls":calls,"totalNs":total,"maxNs":max,"bytes":bytes});
     }
-    Ok(json!({"stages":stages,"copiedBytes":copies,"bufferAllocationsOrGrowth":allocations}))
+    Ok(json!({
+        "stages": stages,
+        "copiedBytes": copies,
+        "bufferAllocationsOrGrowth": allocations,
+        "renderNs": render_ns,
+    }))
 }
 
 fn diagnostic_visit(binary: &Path, origin: &str, local: bool, mode: &str) -> Result<Value> {
@@ -597,18 +611,28 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         .append(true)
         .open(a.output.join("report.md"))?;
     writeln!(report, "\n## Separate diagnostic visits\n")?;
-    writeln!(report, "Median summed milliseconds per visit. Stages overlap. Texture submission measures CPU work, excluding GPU completion. Buffer counts cover instrumented copies, allocations and growth requests. Reference uses this build with the reference renderer. See stages.json for individual visits.\n")?;
-    writeln!(report, "|Site|Mode|n|Raster decode|SVG parse|SVG raster|Layout|Render|Texture submit|Copied KiB|Buffers|")?;
+    writeln!(report, "Median summed milliseconds per visit. Stages overlap. Texture submission measures CPU work, excluding GPU completion. Buffer counts cover instrumented copies, allocations and growth requests. Reference uses this build with the reference renderer. First and peak refer to observed render calls. Fills and opaque SVGs are counts. See stages.json for ordered render durations and individual visits.\n")?;
+    writeln!(report, "|Site|Mode|n|Raster decode|SVG parse|SVG raster|Layout|Render|First|Peak|Fills|Opaque SVGs|Texture submit|Copied KiB|Buffers|")?;
     writeln!(
         report,
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     )?;
     let mut samples = vec![];
     for (site, origin) in sites {
-        let modes = ["default", "reference"];
-        for trial in 0..4 {
+        // The manual workflow's older control predates stage logging.
+        let mut modes = vec!["default", "reference"];
+        let event = std::env::var("GITHUB_EVENT_NAME").unwrap_or_default();
+        if a.baseline.is_some() && event == "pull_request" {
+            modes.push("baseline");
+        }
+        for trial in 0..2 * modes.len() as i32 {
             for mode in order(&modes, trial) {
-                let mut row = match diagnostic_visit(&a.scorch, origin, site == "atlas", mode) {
+                let binary = if mode == "baseline" {
+                    a.baseline.as_ref().context("Missing baseline")?
+                } else {
+                    &a.scorch
+                };
+                let mut row = match diagnostic_visit(binary, origin, site == "atlas", mode) {
                     Ok(sample) => sample,
                     Err(_) => {
                         println!("::warning::Missing diagnostic visit for {site} {mode} {trial}");
@@ -632,23 +656,40 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 "svg.raster",
                 "layout.reflow",
                 "paint.render",
+                "firstRender",
+                "peakRender",
+                "native.svgFill",
+                "texture.svgOpaque",
                 "texture.submit",
                 "copiedBytes",
                 "bufferAllocationsOrGrowth",
             ] {
-                if rows.is_empty() {
+                let counter = matches!(key, "native.svgFill" | "texture.svgOpaque");
+                let render_time = matches!(key, "firstRender" | "peakRender");
+                if rows.is_empty() || (counter && mode == "baseline") {
                     write!(report, "–|")?;
                     continue;
                 }
-                let values = rows
+                let values: Vec<_> = rows
                     .iter()
+                    .filter(|row| !render_time || !row["renderNs"][0].is_null())
                     .map(|row| match key {
+                        "firstRender" => row["renderNs"][0].as_f64().unwrap_or(0.0) / 1e6,
+                        "peakRender" => {
+                            let peak = row["stages"]["paint.render"]["maxNs"].as_f64();
+                            peak.unwrap_or(0.0) / 1e6
+                        }
+                        _ if counter => row["stages"][key]["calls"].as_f64().unwrap_or(0.0),
                         "copiedBytes" => row[key].as_f64().unwrap() / 1024.0,
                         "bufferAllocationsOrGrowth" => row[key].as_f64().unwrap(),
                         _ => row["stages"][key]["totalNs"].as_f64().unwrap_or(0.0) / 1e6,
                     })
                     .collect();
-                write!(report, "{:.3}|", scorch_bench::median(values))?;
+                if values.is_empty() {
+                    write!(report, "–|")?;
+                } else {
+                    write!(report, "{:.3}|", scorch_bench::median(values))?;
+                }
             }
             writeln!(report)?;
         }
@@ -689,6 +730,18 @@ mod tests {
         assert!(row["stages"]["unknown"].is_null());
         assert!(stage_totals("ScorchStage image.decode NaN 3").is_err());
         assert!(stage_totals("ScorchStage copy.crop 1 2 extra").is_err());
+    }
+
+    #[test]
+    fn profile_preserves_render_order_and_distinguishes_svg_fills() {
+        let trace = "ScorchStage paint.render 42 0\nScorchStage native.svgFill 7 1024\n\
+                     ScorchStage texture.svgOpaque 1 1024\nScorchStage paint.render 90 0";
+        let row = stage_totals(trace).unwrap();
+        assert_eq!(row["renderNs"], json!([42, 90]));
+        assert_eq!(row["stages"]["paint.render"]["maxNs"], 90);
+        assert_eq!(row["stages"]["native.svgFill"]["calls"], 1);
+        assert_eq!(row["stages"]["texture.svgOpaque"]["bytes"], 1024);
+        assert_eq!(row["copiedBytes"], 0);
     }
 
     #[test]
