@@ -16,6 +16,34 @@ fn oracle(bytes: &mut [u8]) -> bool {
 }
 
 #[test]
+fn svg_fill_and_opacity_cover_every_boundary() {
+    use ignite_render::convert::{solid_svg, svg_opaque};
+    let enabled = ignite_native::pixels::supported() && !ignite_render::reference();
+    let color = [1, 119, 213, 255];
+    for width in 1..=137u32 {
+        let expected = color.repeat(width as usize * 3);
+        let filled = solid_svg(width, 3, color);
+        if !enabled || expected.len() < 32 {
+            assert!(filled.is_none());
+            assert!(!svg_opaque(&expected));
+            continue;
+        }
+        let mut data = filled.unwrap();
+        assert_eq!(data, expected);
+        assert!(svg_opaque(&data));
+        for i in (3..data.len()).step_by(4) {
+            data[i] = 254;
+            assert!(!svg_opaque(&data));
+            data[i] = 255;
+        }
+    }
+    assert!(!svg_opaque(&[255; 33]));
+    assert!(solid_svg(u32::MAX, u32::MAX, color).is_none());
+    assert!(solid_svg(0, 100, color).is_none());
+    assert!(solid_svg(128, 128, [0; 4]).is_none());
+}
+
+#[test]
 fn all_channel_and_alpha_pairs() {
     let mut input = Vec::new();
     for a in 0..=255u8 {

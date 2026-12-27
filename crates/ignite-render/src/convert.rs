@@ -3,6 +3,18 @@
 use ignite_native::pixels;
 pub use ignite_native::pixels::{Decoded, Transform};
 
+/// Only for a parsed, fully covered solid SVG with no compositing effects.
+pub fn solid_svg(width: u32, height: u32, rgba: [u8; 4]) -> Option<Vec<u8>> {
+    if crate::reference() {
+        return None;
+    }
+    pixels::solid_svg(width, height, rgba)
+}
+
+pub fn svg_opaque(data: &[u8]) -> bool {
+    !crate::reference() && pixels::svg_opaque(data)
+}
+
 /// Called after orientation and before Servo constructs its static raster.
 pub fn expand(input: Decoded<'_>) -> Option<Vec<u8>> {
     if crate::reference() {

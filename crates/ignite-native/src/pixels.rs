@@ -30,6 +30,8 @@ mod ffi {
     use super::{Decoded, Transform};
 
     unsafe extern "C" {
+        fn scorch_svg_fill(dst: *mut u8, len: usize, rgba: u32);
+        fn scorch_svg_opaque(src: *const u8, len: usize) -> i32;
         fn scorch_flip_rgba8(data: *mut u8, stride: usize, height: usize);
         fn scorch_append_rgba8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
         fn scorch_decode_rgba16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
@@ -70,6 +72,23 @@ mod ffi {
         }
         // SAFETY: NEON is available and each block is exclusively writable.
         Some(unsafe { scorch_premultiply_neon(blocks.as_mut_ptr().cast(), blocks.len()) != 0 })
+    }
+
+    pub(super) fn svg_fill(len: usize, rgba: [u8; 4]) -> Option<Vec<u8>> {
+        let mut data = Vec::new();
+        data.try_reserve_exact(len).ok()?;
+        // SAFETY: the wrapper checks native support, length and alignment
+        // to whole pixels. The leaf initializes every byte before set_len.
+        unsafe {
+            scorch_svg_fill(data.as_mut_ptr(), len, u32::from_le_bytes(rgba));
+            data.set_len(len);
+        }
+        Some(data)
+    }
+
+    pub(super) fn svg_opaque(data: &[u8]) -> bool {
+        // SAFETY: native support and the complete final vector are checked.
+        unsafe { scorch_svg_opaque(data.as_ptr(), data.len()) != 0 }
     }
 
     pub(super) fn transform(blocks: &mut [[u8; 32]], op: Transform) -> bool {
@@ -334,6 +353,31 @@ mod ffi {
         }
         true
     }
+}
+
+/// Produce an opaque RGBA surface without zero filling or a second pass.
+pub fn solid_svg(width: u32, height: u32, rgba: [u8; 4]) -> Option<Vec<u8>> {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    if rgba[3] == 255 && width <= 5000 && height <= 5000 && supported() {
+        let len = width as usize * height as usize * 4;
+        if len >= 32 {
+            return ffi::svg_fill(len, rgba);
+        }
+    }
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    let _ = (width, height, rgba);
+    None
+}
+
+/// A conservative WebRender hint. Unknown or malformed data keeps blending.
+pub fn svg_opaque(data: &[u8]) -> bool {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    if data.len() >= 32 && data.len().is_multiple_of(4) && supported() {
+        return ffi::svg_opaque(data);
+    }
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    let _ = data;
+    false
 }
 
 /// Return false without modifying the slice if native conversion is unavailable.

@@ -899,3 +899,98 @@ _scorch_over_black:
 5:
     cbz x2, 3b
     b 6b
+
+/* x0 = output, x1 = byte length, w2 = packed RGBA. Full pixels only.
+ * Store 32 pixels per iteration and overlap the final pair if needed. */
+.p2align 4
+.globl _scorch_svg_fill
+_scorch_svg_fill:
+    cmp x1, #32
+    b.lo 4f
+    dup v0.4s, w2
+    add x3, x0, x1
+    cmp x1, #128
+    b.lo 2f
+1:
+    stp q0, q0, [x0]
+    stp q0, q0, [x0, #32]
+    stp q0, q0, [x0, #64]
+    stp q0, q0, [x0, #96]
+    add x0, x0, #128
+    sub x1, x1, #128
+    cmp x1, #128
+    b.hs 1b
+    cbz x1, 4f
+2:
+    cmp x1, #32
+    b.ls 3f
+    stp q0, q0, [x0], #32
+    sub x1, x1, #32
+    b 2b
+3:
+    stp q0, q0, [x3, #-32]
+4:
+    ret
+
+/* Reject transparent corners before touching the rest of the raster.
+ * Reduce complete groups while data is packed. A single missing bit
+ * in any alpha lane disqualifies WebRender's opaque path. */
+.p2align 4
+.globl _scorch_svg_opaque
+_scorch_svg_opaque:
+    cmp x1, #32
+    b.lo 5f
+    ldrb w2, [x0, #3]
+    add x3, x0, x1
+    ldurb w4, [x3, #-1]
+    and w2, w2, w4
+    cmp w2, #255
+    b.ne 5f
+    movi v16.4s, #255, lsl #24
+    cmp x1, #128
+    b.lo 2f
+1:
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x0, #32]
+    ldp q4, q5, [x0, #64]
+    ldp q6, q7, [x0, #96]
+    and v0.16b, v0.16b, v1.16b
+    and v2.16b, v2.16b, v3.16b
+    and v4.16b, v4.16b, v5.16b
+    and v6.16b, v6.16b, v7.16b
+    and v0.16b, v0.16b, v2.16b
+    and v4.16b, v4.16b, v6.16b
+    and v0.16b, v0.16b, v4.16b
+    bic v0.16b, v16.16b, v0.16b
+    umaxv b0, v0.16b
+    umov w2, v0.b[0]
+    cbnz w2, 5f
+    add x0, x0, #128
+    sub x1, x1, #128
+    cmp x1, #128
+    b.hs 1b
+    cbz x1, 4f
+2:
+    cmp x1, #32
+    b.ls 3f
+    ldp q0, q1, [x0], #32
+    and v0.16b, v0.16b, v1.16b
+    bic v0.16b, v16.16b, v0.16b
+    umaxv b0, v0.16b
+    umov w2, v0.b[0]
+    cbnz w2, 5f
+    sub x1, x1, #32
+    b 2b
+3:
+    ldp q0, q1, [x3, #-32]
+    and v0.16b, v0.16b, v1.16b
+    bic v0.16b, v16.16b, v0.16b
+    umaxv b0, v0.16b
+    umov w2, v0.b[0]
+    cbnz w2, 5f
+4:
+    mov w0, #1
+    ret
+5:
+    mov w0, #0
+    ret

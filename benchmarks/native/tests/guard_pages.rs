@@ -13,6 +13,7 @@ use region::Protection;
 
 type Expand = unsafe extern "C" fn(*const u8, *mut u8, usize);
 unsafe extern "C" {
+    fn scorch_svg_fill(dst: *mut u8, len: usize, rgba: u32);
     fn scorch_half_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
     fn scorch_scale2_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
     fn scorch_decode_la8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
@@ -458,6 +459,36 @@ fn fused_decode_and_scale_at_both_page_edges() {
                     // SAFETY: reversing the buffers halves both doubled dimensions.
                     unsafe { scorch_half_rgba(dst.as_ptr(), src.as_mut_ptr(), width, 3) };
                     assert_eq!(src, expected.as_slice());
+                }
+            }
+        },
+        |_| {},
+    );
+}
+
+#[test]
+fn svg_surface_boundaries() {
+    if !native::pixels::supported() {
+        return;
+    }
+    guarded(
+        |page| {
+            let color = [53, 79, 137, 255];
+            for len in (32..=1024).step_by(4) {
+                for start in [0, page.len() - len] {
+                    page.fill(37);
+                    let data = &mut page[start..start + len];
+                    // SAFETY: AVX2 or NEON, whole pixels and at least one vector.
+                    unsafe { scorch_svg_fill(data.as_mut_ptr(), len, u32::from_le_bytes(color)) };
+                    assert!(data.chunks_exact(4).all(|px| px == color));
+                    assert!(native::pixels::svg_opaque(data));
+                    for i in [3, len / 8 * 4 + 3, len - 1] {
+                        data[i] = 127;
+                        assert!(!native::pixels::svg_opaque(data));
+                        data[i] = 255;
+                    }
+                    assert!(page[..start].iter().all(|&x| x == 37));
+                    assert!(page[start + len..].iter().all(|&x| x == 37));
                 }
             }
         },
