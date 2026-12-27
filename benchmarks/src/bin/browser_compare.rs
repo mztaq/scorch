@@ -538,13 +538,17 @@ fn stage_totals(log: &str) -> Result<Value> {
         // queues asynchronously, so these are not GPU completion timestamps.
         match name {
             "texture.raw" | "texture.replace" => {
-                pending_bytes = pending_bytes.checked_add(bytes).context("Texture overflow")?;
+                pending_bytes = pending_bytes
+                    .checked_add(bytes)
+                    .context("Texture overflow")?;
             }
             "paint.update" => {
                 updates = updates.checked_add(ns).context("Update overflow")?;
             }
             "paint.render" => {
-                frames.push(json!({"renderNs":ns, "updateNs":updates, "submittedBytes":pending_bytes}));
+                frames.push(
+                    json!({"renderNs":ns, "updateNs":updates, "submittedBytes":pending_bytes}),
+                );
                 render_ns.push(ns);
                 pending_bytes = 0;
                 updates = 0;
@@ -768,7 +772,8 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 #[cfg(target_arch = "x86_64")]
                 if matches!(mode, "default" | "pbo") && std::is_x86_feature_detected!("avx2") {
                     ensure!(
-                        rows.iter().all(|r| r["stages"]["reuse.rgb"]["bytes"] == 1025 * 769 * 3),
+                        rows.iter()
+                            .all(|r| r["stages"]["reuse.rgb"]["bytes"] == 1025 * 769 * 3),
                         "Missing in-place RGB expansion in {mode}"
                     );
                 }

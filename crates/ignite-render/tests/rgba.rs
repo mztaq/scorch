@@ -30,10 +30,12 @@ fn rgb_decoder_reuses_its_allocation_without_padding_the_input() {
         for (i, byte) in data.iter_mut().enumerate() {
             *byte = (i * 73 + i / 17) as u8;
         }
-        let expected: Vec<u8> = data
-            .chunks_exact(3)
-            .flat_map(|p| [p[0], p[1], p[2], 255])
-            .collect();
+        let (triples, remainder) = data.as_chunks::<3>();
+        assert!(remainder.is_empty());
+        let mut expected = Vec::with_capacity(pixels as usize * 4);
+        for &[r, g, b] in triples {
+            expected.extend_from_slice(&[r, g, b, 255]);
+        }
         assert!(finish_rgb(&mut data));
         assert_eq!(address, data.as_ptr());
         assert_eq!(data, expected);
