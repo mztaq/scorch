@@ -200,13 +200,13 @@ struct Case<'a> {
     hz: f64,
 }
 impl Case<'_> {
-    fn settled(&self, browser: &Browser, local: bool) -> Result<Value> {
+    fn settled(browser: &Browser, origin: &str, local: bool) -> Result<Value> {
         browser.execute(
             "window.scorchSettled=false; requestAnimationFrame(()=>requestAnimationFrame(()=>window.scorchSettled=true)); return true;",
             json!([]),
         )?;
         let mut row = browser.wait(SCRIPT, 12)?;
-        verify(&mut row, self.origin, local)?;
+        verify(&mut row, origin, local)?;
         Ok(row)
     }
 
@@ -217,7 +217,7 @@ impl Case<'_> {
         for n in 2..=10 {
             browser.open_tab()?;
             browser.navigate(&format!("{}/atlas?visit=tab{n}", self.origin), 10)?;
-            self.settled(browser, true)?;
+            Self::settled(browser, self.origin, true)?;
             ensure!(browser.tab_count()? == n, "Incorrect tab count");
             if n == 3 || n == 10 {
                 let key = if n == 3 {
@@ -271,7 +271,7 @@ impl Case<'_> {
             let memory = process_memory(browser.pid());
             let rss = memory["VmRSS"].as_f64().context("Missing RSS")? / 1024.0;
             let peak = memory["VmHWM"].as_f64().context("Missing peak RSS")? / 1024.0;
-            let mut row = self.settled(&browser, local)?;
+            let mut row = Self::settled(&browser, self.origin, local)?;
             let name = format!("{site}-{trial}-{m}-{state}.png");
             let (hash, size) = browser.capture(&self.dir.join(&name))?;
             if local {
@@ -470,15 +470,227 @@ fn benchmark(
     Ok(())
 }
 
+// The instrumented processes run only after every scored visit. Record stage
+// totals per fresh process. Durations include nested work and may overlap.
+const STAGES: &[&str] = &[
+    "image.decode",
+    "image.static",
+    "image.convert",
+    "image.frame",
+    "image.alpha",
+    "image.resize",
+    "svg.parse",
+    "svg.raster",
+    "layout.reflow",
+    "layout.display",
+    "paint.update",
+    "paint.render",
+    "texture.submit",
+    "texture.raw",
+    "texture.replace",
+    "copy.surface",
+    "copy.rect",
+    "copy.crop",
+    "copy.append",
+    "copy.shared",
+    "copy.ipc",
+    "copy.readback",
+    "reuse.arc",
+    "alloc.rgba",
+    "alloc.svg",
+    "alloc.grow",
+    "native.rect",
+];
+
+fn stage_totals(log: &str) -> Result<Value> {
+    // Only fixed names and numeric counters leave the process log.
+    let mut totals = vec![[0u64; 4]; STAGES.len()];
+    for line in log.lines() {
+        let Some(record) = line.strip_prefix("ScorchStage ") else {
+            continue;
+        };
+        let mut fields = record.split_whitespace();
+        let name = fields.next().context("Missing stage")?;
+        let Some(i) = STAGES.iter().position(|&s| s == name) else {
+            continue;
+        };
+        let ns = fields.next().context("Missing duration")?.parse::<u64>()?;
+        let bytes = fields
+            .next()
+            .context("Missing byte count")?
+            .parse::<u64>()?;
+        ensure!(fields.next().is_none(), "Invalid stage event");
+        let t = &mut totals[i];
+        t[0] += 1;
+        t[1] = t[1].checked_add(ns).context("Duration overflow")?;
+        t[2] = t[2].max(ns);
+        t[3] = t[3].checked_add(bytes).context("Byte count overflow")?;
+    }
+    let mut stages = json!({});
+    let mut copies = 0u64;
+    let mut allocations = 0u64;
+    for (&name, [calls, total, max, bytes]) in STAGES.iter().zip(totals) {
+        if calls == 0 {
+            continue;
+        }
+        if name.starts_with("copy.") {
+            copies = copies.checked_add(bytes).context("Copy count overflow")?;
+        }
+        if name.starts_with("alloc.")
+            || matches!(
+                name,
+                "copy.crop" | "copy.shared" | "copy.ipc" | "copy.readback"
+            )
+        {
+            allocations += calls;
+        }
+        stages[name] = json!({"calls":calls,"totalNs":total,"maxNs":max,"bytes":bytes});
+    }
+    Ok(json!({"stages":stages,"copiedBytes":copies,"bufferAllocationsOrGrowth":allocations}))
+}
+
+fn diagnostic_visit(binary: &Path, origin: &str, local: bool, mode: &str) -> Result<Value> {
+    let dir = tempfile::tempdir()?;
+    let log = dir.path().join("stages.log");
+    let mut env = environment(mode);
+    env.insert("SCORCH_BENCH_STAGES".into(), "1".into());
+    let browser = Browser::open(binary, binary.parent().unwrap(), env, Some(&log))?;
+    let start = usize::try_from(fs::metadata(&log)?.len())?;
+    let url = if local {
+        format!("{origin}/atlas?visit=profile")
+    } else {
+        format!("{origin}/")
+    };
+    let nav = browser.navigate(&url, 60)?;
+    let page = Case::settled(&browser, origin, local)?;
+    let end = usize::try_from(fs::metadata(&log)?.len())?;
+    let bytes = fs::read(&log)?;
+    let trace = bytes.get(start..end).context("Incomplete trace")?;
+    let mut totals = stage_totals(&String::from_utf8_lossy(trace))?;
+    ensure!(
+        !totals["stages"]["layout.reflow"].is_null(),
+        "Missing layout trace"
+    );
+    if local {
+        ensure!(
+            !totals["stages"]["svg.parse"].is_null(),
+            "Missing Atlas SVG trace"
+        );
+    }
+    totals["navigationMs"] = json!(nav);
+    for key in ["loadMs", "fcpMs", "images", "decoded", "broken"] {
+        totals[key] = page[key].clone();
+    }
+    Ok(totals)
+}
+
+fn stage_profiles(a: &Args, local: &str) -> Result<()> {
+    use std::io::Write;
+    let mut sites = vec![("atlas", local)];
+    if a.live {
+        for url in SITES {
+            let origin = url.trim_end_matches('/');
+            sites.push((origin.trim_start_matches("https://"), origin));
+        }
+    }
+    let mut report = fs::OpenOptions::new()
+        .append(true)
+        .open(a.output.join("report.md"))?;
+    writeln!(report, "\n## Separate diagnostic visits\n")?;
+    writeln!(report, "Median summed milliseconds per visit. Stages overlap. Texture submission measures CPU work, excluding GPU completion. Buffer counts cover instrumented copies, allocations and growth requests. Reference uses this build with the reference renderer. See stages.json for individual visits.\n")?;
+    writeln!(report, "|Site|Mode|n|Raster decode|SVG parse|SVG raster|Layout|Render|Texture submit|Copied KiB|Buffers|")?;
+    writeln!(
+        report,
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    )?;
+    let mut samples = vec![];
+    for (site, origin) in sites {
+        let modes = ["default", "reference"];
+        for trial in 0..4 {
+            for mode in order(&modes, trial) {
+                let mut row = match diagnostic_visit(&a.scorch, origin, site == "atlas", mode) {
+                    Ok(sample) => sample,
+                    Err(_) => {
+                        println!("::warning::Missing diagnostic visit for {site} {mode} {trial}");
+                        json!({"missing":true})
+                    }
+                };
+                merge(&mut row, json!({"site":site,"mode":mode,"trial":trial}));
+                samples.push(row);
+            }
+        }
+        scorch_bench::save(a.output.join("stages.json"), &json!(samples))?;
+        for mode in modes {
+            let rows: Vec<_> = samples
+                .iter()
+                .filter(|r| r["site"] == site && r["mode"] == mode && r["missing"] != true)
+                .collect();
+            write!(report, "|{site}|{mode}|{}|", rows.len())?;
+            for key in [
+                "image.decode",
+                "svg.parse",
+                "svg.raster",
+                "layout.reflow",
+                "paint.render",
+                "texture.submit",
+                "copiedBytes",
+                "bufferAllocationsOrGrowth",
+            ] {
+                if rows.is_empty() {
+                    write!(report, "–|")?;
+                    continue;
+                }
+                let values = rows
+                    .iter()
+                    .map(|row| match key {
+                        "copiedBytes" => row[key].as_f64().unwrap() / 1024.0,
+                        "bufferAllocationsOrGrowth" => row[key].as_f64().unwrap(),
+                        _ => row["stages"][key]["totalNs"].as_f64().unwrap_or(0.0) / 1e6,
+                    })
+                    .collect();
+                write!(report, "{:.3}|", scorch_bench::median(values))?;
+            }
+            writeln!(report)?;
+        }
+    }
+    ensure!(
+        ["default", "reference"].iter().all(|mode| {
+            samples
+                .iter()
+                .any(|s| s["site"] == "atlas" && s["mode"] == *mode && s["missing"] != true)
+        }),
+        "No valid Atlas stage profiles"
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let a = Args::parse();
     let fixture = Fixture::start(&a.fixture)?;
-    benchmark(&a, &fixture.origin, |case, bin, m, i| case.visit(bin, m, i))
+    benchmark(&a, &fixture.origin, |case, bin, m, i| case.visit(bin, m, i))?;
+    stage_profiles(&a, &fixture.origin)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_counts_only_known_events_and_separates_reuse() {
+        let log = "ignored ScorchStage copy.rect 100 50\nScorchStage unknown 4 99\n\
+                   ScorchStage copy.rect 8 32\nScorchStage copy.rect 17 64\n\
+                   ScorchStage native.rect 1 64\nScorchStage reuse.arc 2 1024\n\
+                   ScorchStage alloc.rgba 5 4096\nScorchStage copy.ipc 9 16";
+        let row = stage_totals(log).unwrap();
+        assert_eq!(row["copiedBytes"], 112);
+        assert_eq!(row["bufferAllocationsOrGrowth"], 2);
+        assert_eq!(row["stages"]["copy.rect"]["calls"], 2);
+        assert_eq!(row["stages"]["copy.rect"]["totalNs"], 25);
+        assert_eq!(row["stages"]["copy.rect"]["maxNs"], 17);
+        assert!(row["stages"]["unknown"].is_null());
+        assert!(stage_totals("ScorchStage image.decode NaN 3").is_err());
+        assert!(stage_totals("ScorchStage copy.crop 1 2 extra").is_err());
+    }
+
     #[test]
     fn mode_isolation() {
         for m in MODES {

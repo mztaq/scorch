@@ -105,6 +105,27 @@ fn dispatch_and_tail_contract() {
 }
 
 #[test]
+fn rectangle_fallback_never_writes_partial_rows() {
+    use ignite_render::convert::copy_rect;
+    let src = [0; 256];
+    let mut dst = [37; 256];
+    for (row, rows, a, b) in [
+        (31, 4, 32, 32),
+        (129, 4, 129, 129),
+        (32, 3, 32, 32),
+        (32, 4, 31, 32),
+        (32, 4, 32, 31),
+        (64, 4, 64, 65),
+        (64, 4, 65, 64),
+        (32, usize::MAX, 32, 32),
+        (32, 4, 32, usize::MAX),
+    ] {
+        assert!(!copy_rect(&src, &mut dst, row, rows, a, b));
+        assert_eq!(dst, [37; 256]);
+    }
+}
+
+#[test]
 fn half_size_samples_odd_rows_and_columns() {
     use ignite_render::convert::half_rgba;
     let native = ignite_native::pixels::supported() && !ignite_render::reference();

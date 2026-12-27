@@ -925,6 +925,69 @@ SYMBOL(scorch_pack_rows):
     ret
 #undef ROWS
 
+/* Copy short rows between two padded surfaces. Source and destination
+ * strides are independent. The last vector ends exactly at width.
+ * Branch on row width once outside the hot loop. */
+#ifdef _WIN32
+#define ROWS %r9
+#else
+#define ROWS %rcx
+#endif
+.p2align 5
+.globl SYMBOL(scorch_copy_rect)
+SYMBOL(scorch_copy_rect):
+#ifdef _WIN32
+    mov 40(%rsp), %r10
+    mov 48(%rsp), %r11
+#else
+    mov %r8, %r10
+    mov %r9, %r11
+#endif
+    test ROWS, ROWS
+    jz 4f
+    cmp $64, COUNT
+    ja 2f
+    cmp $32, COUNT
+    je 3f
+.p2align 4
+1:
+    vmovdqu (SRC), %ymm0
+    vmovdqu -32(SRC,COUNT), %ymm1
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, -32(DST,COUNT)
+    add %r10, SRC
+    add %r11, DST
+    dec ROWS
+    jnz 1b
+    jmp 4f
+.p2align 4
+2:
+    vmovdqu (SRC), %ymm0
+    vmovdqu 32(SRC), %ymm1
+    vmovdqu -64(SRC,COUNT), %ymm2
+    vmovdqu -32(SRC,COUNT), %ymm3
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    vmovdqu %ymm2, -64(DST,COUNT)
+    vmovdqu %ymm3, -32(DST,COUNT)
+    add %r10, SRC
+    add %r11, DST
+    dec ROWS
+    jnz 2b
+    jmp 4f
+.p2align 4
+3:
+    vmovdqu (SRC), %ymm0
+    vmovdqu %ymm0, (DST)
+    add %r10, SRC
+    add %r11, DST
+    dec ROWS
+    jnz 3b
+4:
+    vzeroupper
+    ret
+#undef ROWS
+
 /* Exact 2:1 nearest reduction. COUNT and ROWS are output dimensions.
  * Skip the first row in each pair, gather odd pixels from the second.
  * The final vector ends exactly at the row boundary, even for tails. */

@@ -466,6 +466,43 @@ fn fused_decode_and_scale_at_both_page_edges() {
 }
 
 #[test]
+fn padded_rectangles_stop_at_each_page_boundary() {
+    use native::pixels::{copy_rect, supported};
+    if !supported() {
+        return;
+    }
+    guarded(
+        |page| {
+            let (left, right) = page.split_at_mut(page.len() / 2);
+            for row in 32..=128 {
+                let a = row + 11;
+                let b = row + 7;
+                for reverse in [false, true] {
+                    let (src, dst) = if reverse {
+                        let start = right.len() - 6 * a - row;
+                        (&mut right[start..], &mut left[..6 * b + row])
+                    } else {
+                        let start = right.len() - 6 * b - row;
+                        (&mut left[..6 * a + row], &mut right[start..])
+                    };
+                    for (i, byte) in src.iter_mut().enumerate() {
+                        *byte = (i * 73) as u8;
+                    }
+                    dst.fill(37);
+                    let mut expected = dst.to_vec();
+                    for y in 0..7 {
+                        expected[y * b..][..row].copy_from_slice(&src[y * a..][..row]);
+                    }
+                    assert!(copy_rect(src, dst, row, 7, a, b));
+                    assert_eq!(dst, expected.as_slice());
+                }
+            }
+        },
+        |_| {},
+    );
+}
+
+#[test]
 fn frame_and_readback_edges() {
     if !native::pixels::supported() {
         return;
