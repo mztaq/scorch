@@ -925,6 +925,102 @@ SYMBOL(scorch_pack_rows):
     ret
 #undef ROWS
 
+/* Exact 2:1 nearest reduction. COUNT and ROWS are output dimensions.
+ * Skip the first row in each pair, gather odd pixels from the second.
+ * The final vector ends exactly at the row boundary, even for tails. */
+#ifdef _WIN32
+#define ROWS %r9
+#else
+#define ROWS %rcx
+#endif
+.p2align 4
+.globl SYMBOL(scorch_half_rgba)
+SYMBOL(scorch_half_rgba):
+    cmp $8, COUNT
+    jb 4f
+    test ROWS, ROWS
+    jz 4f
+    lea -8(COUNT), %r10
+1:
+    lea (SRC,COUNT,8), SRC
+    xor %eax, %eax
+.p2align 4
+2:
+    vmovdqu (SRC,%rax,8), %ymm0
+    vshufps $0xdd, 32(SRC,%rax,8), %ymm0, %ymm0
+    vpermq $0xd8, %ymm0, %ymm0
+    vmovdqu %ymm0, (DST,%rax,4)
+    cmp %r10, %rax
+    je 3f
+    add $8, %rax
+    cmp %r10, %rax
+    cmova %r10, %rax
+    jmp 2b
+3:
+    lea (SRC,COUNT,8), SRC
+    lea (DST,COUNT,4), DST
+    dec ROWS
+    jnz 1b
+4:
+    vzeroupper
+    ret
+#undef ROWS
+
+/* Composite straight pixels over opaque black, optionally swapping R/B.
+ * Select the word gather once. Both layouts use the same G/A lanes.
+ * (c*a + 128) * 257 >> 16 is exact for all byte inputs. */
+.p2align 5
+.Lred_blue:
+    .byte 0,128,2,128,4,128,6,128,8,128,10,128,12,128,14,128
+    .byte 0,128,2,128,4,128,6,128,8,128,10,128,12,128,14,128
+.globl SYMBOL(scorch_over_black)
+SYMBOL(scorch_over_black):
+    test DST, DST
+    jz 4f
+    lea .Lred_blue(%rip), %r10
+    lea .Lblue_red(%rip), %r11
+    test COUNT, COUNT
+    cmovnz %r11, %r10
+    vpcmpeqd %ymm1, %ymm1, %ymm1
+    vpslld $24, %ymm1, %ymm1
+    vpbroadcastw .Lbias(%rip), %ymm4
+    vpbroadcastw .Lfactor(%rip), %ymm5
+.p2align 4
+1:
+    vmovdqu (SRC), %ymm0
+    vptest %ymm1, %ymm0
+    jc 5f
+    jz 6f
+    vpshufb .Laa(%rip), %ymm0, %ymm2
+    vpshufb (%r10), %ymm0, %ymm3
+    vpsrlw $8, %ymm0, %ymm0
+    vpmullw %ymm2, %ymm3, %ymm3
+    vpmullw %ymm2, %ymm0, %ymm0
+    vpaddw %ymm4, %ymm3, %ymm3
+    vpaddw %ymm4, %ymm0, %ymm0
+    vpmulhuw %ymm5, %ymm3, %ymm3
+    vpmulhuw %ymm5, %ymm0, %ymm0
+    vpsllw $8, %ymm0, %ymm0
+    vpor %ymm3, %ymm0, %ymm0
+    vpor %ymm1, %ymm0, %ymm0
+2:
+    vmovdqu %ymm0, (SRC)
+3:
+    add $32, SRC
+    dec DST
+    jnz 1b
+4:
+    vzeroupper
+    ret
+5:
+    test COUNT, COUNT
+    jz 3b
+    vpshufb .Lswap_mask(%rip), %ymm0, %ymm0
+    jmp 2b
+6:
+    vmovdqa %ymm1, %ymm0
+    jmp 2b
+
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif

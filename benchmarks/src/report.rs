@@ -6,7 +6,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
 
-const METRICS: [(&str, &str); 14] = [
+const METRICS: [(&str, &str); 17] = [
     ("startupMs", "Start"),
     ("navigationMs", "Nav"),
     ("firstByteMs", "TTFB"),
@@ -20,13 +20,18 @@ const METRICS: [(&str, &str); 14] = [
     ("rssMiB", "RSS"),
     ("peakRssMiB", "Peak RSS"),
     ("threeTabRssMiB", "3 tabs"),
+    ("tenTabRssMiB", "10 tabs"),
+    ("scrollMedianMs", "Scroll p50"),
+    ("scrollP95Ms", "Scroll p95"),
     ("assetRequests", "GETs"),
 ];
-const PAIRS: [(&str, &str); 8] = [
+const PAIRS: [(&str, &str); 10] = [
     ("default", "baseline"),
     ("default", "servo"),
     ("combined", "servo"),
     ("combined", "default"),
+    ("combined", "baseCombined"),
+    ("baseCombined", "baseline"),
     ("default", "reference"),
     ("flow", "reference"),
     ("graph", "flow"),
@@ -241,7 +246,7 @@ pub fn publish(
     manifest: &Value,
 ) -> Result<()> {
     checkpoint(dir, groups, rows, errors, manifest)?;
-    let mut md=String::from("# Scorch and stock Servo\n\nMedians in ms, RSS in MiB, GETs in requests. CPU and RSS cover the main process. Blank RSS follows session creation. Peak RSS is the process high-water mark through navigation. 3 tabs shows RSS after two more verified Atlas loads, following the repeat visit. Start ends at WebDriver readiness. Nav includes WebDriver overhead. FCP is first contentful paint. Positive paired changes mean higher cost.\n");
+    let mut md=String::from("# Scorch and stock Servo\n\nMedians in ms, RSS in MiB, GETs in requests. CPU and RSS cover the main process. Blank RSS follows session creation. Peak RSS is the process high-water mark through navigation. 3 and 10 tabs show RSS after verified Atlas loads following the repeat visit. Start ends at WebDriver readiness. Nav includes WebDriver overhead. FCP is first contentful paint. Positive paired changes mean higher cost.\n");
     let mut html = String::from(HEADER);
     if let Some(sha) = manifest["baselineCommit"].as_str() {
         let short: String = sha
@@ -249,11 +254,13 @@ pub fn publish(
             .filter(char::is_ascii_hexdigit)
             .take(12)
             .collect();
-        let label = format!("Baseline runs Scorch from {short} with default settings.");
+        let label = format!(
+            "Baseline runs {short} with defaults. baseCombined runs the same revision with Flow, Graph and Cache."
+        );
         writeln!(md, "\n{label}")?;
         write!(html, "<p>{label}</p>")?;
     }
-    let timing = "TTFB measures navigation to first byte. Transfer ends at responseEnd. To interactive runs from responseEnd to domInteractive. Load ends at loadEventEnd. Missing timings stay blank.";
+    let timing = "TTFB measures navigation to first byte. Transfer ends at responseEnd. To interactive runs from responseEnd to domInteractive. Load ends at loadEventEnd. Scroll p50 and p95 measure 48 animation callback intervals in tab 10 while scrolling 1536 px down and back under software rendering. Missing timings stay blank.";
     writeln!(md, "\n{timing}")?;
     write!(html, "<p>{timing}</p>")?;
     html.push_str("<p>Nav measures navigation. Paint marks first paint. FCP marks first contentful paint. Times are medians in ms. A dash means insufficient data.</p>");
@@ -305,7 +312,7 @@ pub fn publish(
         }
         for more in [false, true] {
             if more {
-                html.push_str("<details><summary>Startup, CPU and memory</summary><p>Start ends at WebDriver readiness. CPU covers navigation. RSS is main process memory in MiB. Blank RSS follows session creation. Peak RSS is cumulative through navigation. 3 tabs follows the repeat visit and two more verified Atlas loads. GETs count image requests.</p>");
+                html.push_str("<details><summary>Startup, CPU, memory and scrolling</summary><p>Start ends at WebDriver readiness. CPU covers navigation. RSS is main process memory in MiB. Blank RSS follows session creation. Peak RSS is cumulative through navigation. 3 and 10 tabs follow the repeat visit with verified Atlas loads. GETs count image requests.</p>");
             }
             html.push_str("<table><tr><th>Mode</th><th>n</th>");
             let primary = [
@@ -472,6 +479,22 @@ mod tests {
         assert_eq!(base_ratio["ratio"], 0.8);
         assert_eq!(stock_ratio["ratio"], 1.2);
     }
+    #[test]
+    fn compare_combined_with_the_same_settings_on_base() {
+        let mut samples = rows("atlas", 1);
+        for (i, mode) in ["baseCombined", "combined"].into_iter().enumerate() {
+            samples[i]["mode"] = json!(mode);
+            samples[i]["tenTabRssMiB"] = json!(200 - i * 20);
+            samples[i]["scrollP95Ms"] = json!(20 - i * 5);
+        }
+        let modes = ["baseCombined", "combined"];
+        let g = summarize(&samples, "atlas", "first", &modes, 1).unwrap();
+        let metrics = &g["comparisons"]["combined/baseCombined"]["metrics"];
+        assert_eq!(metrics["tenTabRssMiB"]["ratio"], 0.9);
+        assert_eq!(metrics["scrollP95Ms"]["ratio"], 0.75);
+        assert_eq!(metrics["scrollMedianMs"]["n"], 0);
+    }
+
     #[test]
     fn pair_by_round() {
         let mut r = rows("servo.org", 6);

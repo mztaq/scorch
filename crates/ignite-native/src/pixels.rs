@@ -19,6 +19,7 @@ pub enum Decoded<'a> {
 pub enum Transform {
     Swap,
     SwapPremultiply,
+    OverBlack { swap: bool },
     Unmultiply { swap: bool, opaque: bool },
     Opaque { swap: bool },
 }
@@ -32,6 +33,8 @@ mod ffi {
         fn scorch_flip_rgba8(data: *mut u8, stride: usize, height: usize);
         fn scorch_append_rgba8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
         fn scorch_decode_rgba16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
+        fn scorch_half_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
+        fn scorch_over_black(pixels: *mut u8, blocks: usize, swap: usize);
         fn scorch_scale2_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
         fn scorch_decode_la8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
         fn scorch_decode_la16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
@@ -72,6 +75,7 @@ mod ffi {
             match op {
                 Transform::Swap => scorch_swap_rb(ptr, count),
                 Transform::SwapPremultiply => scorch_swap_premultiply(ptr, count),
+                Transform::OverBlack { swap } => scorch_over_black(ptr, count, usize::from(swap)),
                 Transform::Unmultiply { swap, opaque } => {
                     let flags = usize::from(swap) | (usize::from(opaque) << 1);
                     scorch_unmultiply(ptr, count, flags);
@@ -236,6 +240,26 @@ mod ffi {
         Some((out, opaque))
     }
 
+    pub(super) fn half(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+        // Keep the half-pixel centers exact in the reference f32 sampler.
+        if !(8..=8_388_608).contains(&width) || !(1..=8_388_608).contains(&height) {
+            return None;
+        }
+        let len = width.checked_mul(height)?.checked_mul(4)?;
+        if len.checked_mul(4)? != src.len() || !super::supported() {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).ok()?;
+        // SAFETY: each pair of input rows covers 16 bytes per output pixel.
+        // The final eight-pixel store ends at the current output row's end.
+        unsafe {
+            scorch_half_rgba(src.as_ptr(), out.as_mut_ptr(), width, height);
+            out.set_len(len);
+        }
+        Some(out)
+    }
+
     pub(super) fn scale2(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
         let len = width.checked_mul(height)?.checked_mul(4)?;
         if width < 8 || height == 0 || len != src.len() || len > 64 * 1024 * 1024 {
@@ -317,6 +341,17 @@ pub fn decode_luma(input: Decoded<'_>) -> Option<(Vec<u8>, bool)> {
     #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
     {
         let _ = input;
+        None
+    }
+}
+
+/// Nearest reduction from twice the supplied output width and height.
+pub fn half_rgba(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    return ffi::half(src, width, height);
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    {
+        let _ = (src, width, height);
         None
     }
 }

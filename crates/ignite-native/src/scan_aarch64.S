@@ -230,6 +230,24 @@ _scorch_ascii_slice:
 _scorch_changed_span:
     cmp x2, #32
     b.lo 5f
+    /* A changed pixel at each extreme fixes both byte boundaries. */
+    ldr w3, [x0]
+    ldr w4, [x1]
+    eor w3, w3, w4
+    cbz w3, 8f
+    sub x4, x2, #4
+    ldr w5, [x0, x4]
+    ldr w6, [x1, x4]
+    eor w5, w5, w6
+    cbz w5, 8f
+    rbit w3, w3
+    clz w5, w5
+    clz w3, w3
+    sub x5, x2, x5, lsr #3
+    lsr w3, w3, #3
+    orr x0, x3, x5, lsl #32
+    ret
+8:
     sub x2, x2, #16
     mov x3, #0
     /* Leave one vector for the exact search, including unaligned ends. */

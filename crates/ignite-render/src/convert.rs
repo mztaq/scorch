@@ -46,6 +46,14 @@ pub fn decode_luma(input: Decoded<'_>) -> Option<(Vec<u8>, bool)> {
     pixels::decode_luma(input)
 }
 
+/// Select the bottom-right pixel of each 2x2 cell, matching image::resize.
+pub fn half_rgba(src: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    if crate::reference() {
+        return None;
+    }
+    pixels::half_rgba(src, width as usize, height as usize)
+}
+
 /// Produce both rows directly, without a zero fill or a second row copy.
 pub fn double_rgba(src: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     if crate::reference() {

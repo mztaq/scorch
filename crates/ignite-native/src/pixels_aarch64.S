@@ -783,3 +783,75 @@ _scorch_pack_rows:
     b.ne 2b
 6:
     ret
+
+/* Output dimensions in x2/x3. Structure loads discard the even pixels.
+ * Clamp the last eight outputs to the end of each odd input row. */
+.p2align 4
+.globl _scorch_half_rgba
+_scorch_half_rgba:
+    cmp x2, #8
+    b.lo 4f
+    cbz x3, 4f
+    sub x4, x2, #8
+1:
+    add x0, x0, x2, lsl #3
+    mov x5, #0
+2:
+    add x6, x0, x5, lsl #3
+    add x7, x1, x5, lsl #2
+    ld2 {v0.4s, v1.4s}, [x6], #32
+    ld2 {v2.4s, v3.4s}, [x6]
+    stp q1, q3, [x7]
+    cmp x5, x4
+    b.eq 3f
+    add x5, x5, #8
+    cmp x5, x4
+    csel x5, x4, x5, hi
+    b 2b
+3:
+    add x0, x0, x2, lsl #3
+    add x1, x1, x2, lsl #2
+    subs x3, x3, #1
+    b.ne 1b
+4:
+    ret
+
+/* Straight RGBA onto opaque black. Two rounded shifts implement exact
+ * division by 255 over the complete product range 0..65025. */
+.p2align 4
+.globl _scorch_over_black
+_scorch_over_black:
+    cbz x1, 4f
+    movi v7.8b, #255
+1:
+    ld4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x0]
+    uminv b4, v3.8b
+    umov w3, v4.b[0]
+    cmp w3, #255
+    b.eq 5f
+    umull v4.8h, v0.8b, v3.8b
+    umull v5.8h, v1.8b, v3.8b
+    umull v6.8h, v2.8b, v3.8b
+    urshr v0.8h, v4.8h, #8
+    urshr v1.8h, v5.8h, #8
+    urshr v2.8h, v6.8h, #8
+    raddhn v0.8b, v4.8h, v0.8h
+    raddhn v1.8b, v5.8h, v1.8h
+    raddhn v2.8b, v6.8h, v2.8h
+    mov v3.8b, v7.8b
+    cbz x2, 2f
+6:
+    mov v4.8b, v0.8b
+    mov v0.8b, v2.8b
+    mov v2.8b, v4.8b
+2:
+    st4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x0]
+3:
+    add x0, x0, #32
+    subs x1, x1, #1
+    b.ne 1b
+4:
+    ret
+5:
+    cbz x2, 3b
+    b 6b

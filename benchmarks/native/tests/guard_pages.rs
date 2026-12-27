@@ -13,6 +13,7 @@ use region::Protection;
 
 type Expand = unsafe extern "C" fn(*const u8, *mut u8, usize);
 unsafe extern "C" {
+    fn scorch_half_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
     fn scorch_scale2_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
     fn scorch_decode_la8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
     fn scorch_decode_la16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
@@ -20,6 +21,7 @@ unsafe extern "C" {
     fn scorch_ascii_slice(data: *const u8, len: usize) -> i32;
     fn scorch_swap_premultiply(data: *mut u8, blocks: usize);
     fn scorch_append_rgba8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
+    fn scorch_over_black(data: *mut u8, blocks: usize, swap: usize);
     fn scorch_force_opaque(data: *mut u8, blocks: usize, swap: usize);
     #[cfg_attr(target_arch = "x86_64", link_name = "scorch_premultiply_avx2")]
     #[cfg_attr(target_arch = "aarch64", link_name = "scorch_premultiply_neon")]
@@ -354,6 +356,15 @@ fn conversion_boundaries() {
                             let a = if i % 2 == 0 { 255 } else { 127 };
                             assert_eq!(p, [a, a, 0, a]);
                         }
+                        scorch_over_black(data.as_mut_ptr(), blocks, 1);
+                        for (i, p) in data.chunks_exact(4).enumerate() {
+                            let v = if i % 2 == 0 { 255 } else { 63 };
+                            assert_eq!(p, [0, v, v, 255]);
+                        }
+                        for (i, p) in data.chunks_exact_mut(4).enumerate() {
+                            let a = if i % 2 == 0 { 255 } else { 127 };
+                            p.copy_from_slice(&[a, a, 0, a]);
+                        }
                         scorch_force_opaque(data.as_mut_ptr(), blocks, 1);
                         scorch_force_opaque(data.as_mut_ptr(), blocks, 0);
                         for (i, p) in data.chunks_exact(4).enumerate() {
@@ -442,6 +453,11 @@ fn fused_decode_and_scale_at_both_page_edges() {
                         let pixel = i / (16 * width) * width + i / 8 % width;
                         assert_eq!(v, src[pixel * 4 + i % 4]);
                     }
+                    let expected = src.to_vec();
+                    src.fill(0);
+                    // SAFETY: reversing the buffers halves both doubled dimensions.
+                    unsafe { scorch_half_rgba(dst.as_ptr(), src.as_mut_ptr(), width, 3) };
+                    assert_eq!(src, expected.as_slice());
                 }
             }
         },

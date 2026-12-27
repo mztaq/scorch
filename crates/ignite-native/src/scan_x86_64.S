@@ -230,6 +230,23 @@ SYMBOL(scorch_changed_span):
     xor %eax, %eax
     cmp $32, THIRD
     jb 5f
+    /* Motion spanning both corner pixels needs no vector probes.
+     * Preserve the exact byte offsets, including unchanged alpha. */
+    mov (PTR), %r10d
+    xor (SECOND), %r10d
+    jz 8f
+    mov -4(PTR,THIRD), %r11d
+    xor -4(SECOND,THIRD), %r11d
+    jz 8f
+    bsf %r10d, %eax
+    bsr %r11d, %r11d
+    shr $3, %eax
+    shr $3, %r11d
+    lea -3(THIRD,%r11), %r11
+    shl $32, %r11
+    or %r11, %rax
+    ret
+8:
     sub $32, THIRD
     xor %r9d, %r9d
     /* Skip complete unchanged runs at either end of a frame. Leave

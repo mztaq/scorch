@@ -163,12 +163,18 @@ impl Scheduler {
         let Some(next) = self.next_id.checked_add(1) else {
             return Err(scope);
         };
-        let state = self.scopes.entry(scope.clone()).or_insert(ScopeState {
-            limit: self.config.initial_per_scope,
-            queued: 0,
-            active: 0,
-            successes: 0,
-        });
+        // Reuse both strings on hits. Cloning before entry() allocated
+        // another partition and origin for every parallel request.
+        let state = if let Some(state) = self.scopes.get_mut(&scope) {
+            state
+        } else {
+            self.scopes.entry(scope.clone()).or_insert(ScopeState {
+                limit: self.config.initial_per_scope,
+                queued: 0,
+                active: 0,
+                successes: 0,
+            })
+        };
         if state.active >= state.limit {
             return Err(scope);
         }

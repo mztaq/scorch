@@ -28,6 +28,23 @@ fn all_channel_and_alpha_pairs() {
     assert!(!oracle(&mut expected));
     assert!(!premultiply_rgba8(&mut input, oracle));
     assert_eq!(input, expected);
+    for swap in [false, true] {
+        let scalar = |bytes: &mut [u8]| {
+            oracle(bytes);
+            for p in bytes.as_chunks_mut::<4>().0 {
+                if swap {
+                    p.swap(0, 2);
+                }
+                p[3] = 255;
+            }
+        };
+        let mut actual = original.clone();
+        actual.extend([15, 25, 35, 110]);
+        let mut target = actual.clone();
+        scalar(&mut target);
+        transform(&mut actual, Transform::OverBlack { swap }, scalar);
+        assert_eq!(actual, target);
+    }
     let mut fused = original;
     transform(&mut fused, Transform::SwapPremultiply, |tail| {
         oracle(tail);
@@ -85,6 +102,28 @@ fn dispatch_and_tail_contract() {
         assert_eq!(all, &[123; 129]);
         false
     });
+}
+
+#[test]
+fn half_size_samples_odd_rows_and_columns() {
+    use ignite_render::convert::half_rgba;
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    for width in 1..100u32 {
+        let w = width as usize;
+        let input: Vec<_> = (0..w * 48 + 5).map(|n| (n * 47 + n / 31) as u8).collect();
+        let src = &input[5..];
+        let scaled = half_rgba(src, width, 3);
+        if !native || width < 8 {
+            assert!(scaled.is_none());
+            continue;
+        }
+        for (i, px) in scaled.unwrap().as_chunks::<4>().0.iter().enumerate() {
+            let offset = ((2 * (i / w) + 1) * 2 * w + 2 * (i % w) + 1) * 4;
+            assert_eq!(px, &src[offset..offset + 4]);
+        }
+    }
+    assert!(half_rgba(&[0; 127], 8, 1).is_none());
+    assert!(half_rgba(&[], u32::MAX, u32::MAX).is_none());
 }
 
 #[test]

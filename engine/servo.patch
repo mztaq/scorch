@@ -407,29 +407,42 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +            ImageBytes::InProgress(items) => items.reserve_exact(size.min(1024 * 1024).saturating_sub(items.len())),
              ImageBytes::Complete(_) => error!("Want to set capacity on already completed image."),
          }
-@@ -690,6 +688,5 @@ impl ImageCacheStore {
+@@ -598,14 +596,4 @@
+     }
+
+-    fn evict_image_from_keycache(
+-        &mut self,
+-        image_id: &PendingImageId,
+-        requested_size: &DeviceIntSize,
+-    ) {
+-        self.key_cache
+-            .evicted_images
+-            .insert((*image_id, *requested_size));
+-    }
+-
+     fn fetch_more_image_keys(&mut self) {
+         self.key_cache.cache = KeyCacheState::PendingBatch;
+@@ -690,5 +678,4 @@
              },
              LoadResult::LoadedVectorImage(vector_image) => {
 -                self.vector_images.insert(key, vector_image.clone());
                  let natural_dimensions = vector_image.svg_tree.size().to_int_size();
                  let metadata = ImageMetadata {
-                     width: natural_dimensions.width(),
-@@ -697,11 +694,12 @@ impl ImageCacheStore {
+@@ -697,5 +684,5 @@
                  };
 
 -                let vector_image = VectorImage {
 +                let image = VectorImage {
                      id: key,
                      svg_id: None,
-                     metadata,
-                     cors_status: vector_image.cors_status,
+@@ -704,21 +691,22 @@
                      load_time: pending_load.response_end,
                  };
 -                ImageResponse::Loaded(Image::Vector(vector_image), url.unwrap())
 +                self.vector_images.insert(key, vector_image);
 +                ImageResponse::Loaded(Image::Vector(image), url.unwrap())
              },
-@@ -709,18 +707,18 @@ impl ImageCacheStore {
+             LoadResult::FailedToLoadOrDecode => ImageResponse::FailedToLoadOrDecode,
          };
 
 -        let completed_load = CompletedLoad::new(image_response.clone(), key);
@@ -452,9 +465,58 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +            listener.respond(response.clone());
          }
      }
+@@ -743,33 +731,24 @@
+     }
 
-     fn remove_loaded_image(
-@@ -779,12 +777,10 @@ impl ImageCacheStore {
+-    fn remove_rasterized_vector_image(
+-        &mut self,
+-        image_id: &PendingImageId,
+-        device_size: &DeviceIntSize,
+-    ) {
+-        if let Some(entry) = self
+-            .rasterized_vector_images
+-            .remove(&(*image_id, *device_size))
+-        {
+-            if let Some(result) = entry.result {
+-                if let Some(image_id) = result.id {
+-                    self.paint_api.update_images(
+-                        self.webview_id.into(),
+-                        vec![ImageUpdate::DeleteImage(image_id)].into(),
+-                    );
++    // Visit each size once. Keep in-flight cancellations in the key cache
++    // and send completed texture deletions together in a single paint message.
++    fn remove_rasterized_sizes(&mut self, image_id: PendingImageId) {
++        let mut deletions = smallvec::SmallVec::new();
++        let evicted = &mut self.key_cache.evicted_images;
++        self.rasterized_vector_images.retain(|&(id, size), task| {
++            if id != image_id {
++                return true;
++            }
++            if let Some(image) = &task.result {
++                if let Some(key) = image.id {
++                    deletions.push(ImageUpdate::DeleteImage(key));
+                 }
+             } else {
+-                // If there is no corresponding rasterized_vector_image result,
+-                // then the vector image is either being rasterized or is in
+-                // self.store.key_cache.pending_image_keys. Either way, we need to notify the
+-                // KeyCache that it was evicted.
+-                self.evict_image_from_keycache(image_id, device_size);
++                evicted.insert((id, size));
+             }
+-        } else {
+-            // If there is no corresponding rasterized_vector_image result,
+-            // then the vector image is either being rasterized or is in
+-            // self.store.key_cache.pending_image_keys. Either way, we need to notify the
+-            // KeyCache that it was evicted.
+-            self.evict_image_from_keycache(image_id, device_size);
++            false
++        });
++        if !deletions.is_empty() {
++            self.paint_api.update_images(self.webview_id.into(), deletions);
+         }
+     }
+@@ -779,12 +758,10 @@ impl ImageCacheStore {
      fn get_completed_image_if_available(
          &self,
 -        url: ServoUrl,
@@ -471,26 +533,26 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                ImageResponse::Loaded(image, url) => Ok((image, url)),
                  ImageResponse::FailedToLoadOrDecode | ImageResponse::MetadataLoaded(_) => Err(()),
              })
-@@ -811,6 +807,4 @@ pub struct ImageCacheFactoryImpl {
+@@ -811,6 +788,4 @@ pub struct ImageCacheFactoryImpl {
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<ResourceBytes>,
 -    /// Thread pool for image decoding
 -    thread_pool: Arc<ThreadPool>,
  }
  
-@@ -821,5 +815,4 @@ impl ImageCacheFactoryImpl {
+@@ -821,5 +796,4 @@ impl ImageCacheFactoryImpl {
          Self {
              broken_image_icon_data: Arc::new(broken_image_icon_data),
 -            thread_pool: ThreadPool::global(),
          }
      }
-@@ -873,5 +866,4 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
+@@ -873,5 +847,4 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
              svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
              broken_image_icon_data: self.broken_image_icon_data.clone(),
 -            thread_pool: self.thread_pool.clone(),
              usvg_options: Arc::new(opt),
              usvg_font_resolver: font_resolver.clone(),
-@@ -887,8 +879,5 @@ pub struct ImageCacheImpl {
+@@ -887,8 +860,5 @@ pub struct ImageCacheImpl {
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<ResourceBytes>,
 -    /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
@@ -500,7 +562,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +    /// Options and resolver for SVG rasterization.
      usvg_options: Arc<usvg::Options<'static>>,
      /// A font resolve used for resolving fonts when rasterizing SVGs.
-@@ -961,7 +950,7 @@ impl ImageCache for ImageCacheImpl {
+@@ -961,7 +931,7 @@ impl ImageCache for ImageCacheImpl {
      ) -> Option<Image> {
          let store = self.store.lock();
 -        let result = store.get_completed_image_if_available(url, origin, cors_setting);
@@ -510,7 +572,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +            Some(Ok((img, _))) => Some(img.clone()),
              _ => None,
          }
-@@ -974,18 +963,17 @@ impl ImageCache for ImageCacheImpl {
+@@ -974,18 +944,17 @@ impl ImageCache for ImageCacheImpl {
          cors_setting: Option<CorsSettings>,
      ) -> ImageCacheResult {
 +        let lookup = (url, origin.clone(), cors_setting);
@@ -535,7 +597,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                    debug!("{} is not available", lookup.0);
                      return ImageCacheResult::FailedToLoadOrDecode;
                  },
-@@ -993,12 +981,10 @@ impl ImageCache for ImageCacheImpl {
+@@ -993,12 +962,10 @@ impl ImageCache for ImageCacheImpl {
          }
  
 -        let result = store
@@ -550,7 +612,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                    debug!("Metadata available for {} ({:?})", pl.url, key);
                      ImageCacheResult::Available(ImageOrMetadataAvailable::MetadataAvailable(
                          *meta, key,
-@@ -1006,14 +992,14 @@ impl ImageCache for ImageCacheImpl {
+@@ -1006,14 +973,14 @@ impl ImageCache for ImageCacheImpl {
                  },
                  (&Some(Err(_)), _) | (&None, &None) => {
 -                    debug!("{} ({:?}) is still pending", url, key);
@@ -569,7 +631,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                debug!("No pending image entry");
                  ImageCacheResult::FailedToLoadOrDecode
              },
-@@ -1063,6 +1049,7 @@ impl ImageCache for ImageCacheImpl {
+@@ -1063,6 +1030,7 @@ impl ImageCache for ImageCacheImpl {
          svg_id: Option<Uuid>,
      ) -> RasterizationResult {
 -        let mut store = self.store.lock();
@@ -579,14 +641,14 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +        let Some(vector_image) = store.vector_images.get(&image_id) else {
              warn!("Unknown image id {image_id:?} requested for rasterization");
              return RasterizationResult::InvalidSvgParameters;
-@@ -1080,4 +1067,6 @@ impl ImageCache for ImageCacheImpl {
+@@ -1080,4 +1048,6 @@ impl ImageCache for ImageCacheImpl {
          }
  
 +        // Cached results need no additional reference to the SVG tree.
 +        let vector_image = vector_image.clone();
          if let Some(svg_id) = svg_id &&
              let Some(old_mapped_image_id) =
-@@ -1133,6 +1122,8 @@ impl ImageCache for ImageCacheImpl {
+@@ -1133,6 +1103,8 @@ impl ImageCache for ImageCacheImpl {
          }
  
 +        // The task is registered. Release the cache lock before dispatch.
@@ -596,14 +658,36 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +        ThreadPool::global().spawn(move || {
              let transform = tiny_skia::Transform::from_scale(
                  tinyskia_requested_size.width() as f32 / natural_size.width() as f32,
-@@ -1331,5 +1322,5 @@ impl ImageCache for ImageCacheImpl {
+@@ -1237,16 +1209,9 @@
+     fn evict_rasterized_image(&self, svg_id: &Uuid) {
+         let mut store = self.store.lock();
+-        if let Some(mapped_image_id) = self.svg_id_image_id_map.lock().remove(svg_id) {
+-            store.pending_loads.remove(&mapped_image_id);
+-            store.vector_images.remove(&mapped_image_id);
+-            let images_to_remove = store
+-                .rasterized_vector_images
+-                .keys()
+-                .filter(|(id, _size)| *id == mapped_image_id)
+-                .cloned()
+-                .collect::<Vec<_>>();
+-            for (id, requested_size) in images_to_remove {
+-                store.remove_rasterized_vector_image(&id, &requested_size);
+-            }
++        let mapped = self.svg_id_image_id_map.lock().remove(svg_id);
++        if let Some(id) = mapped {
++            store.pending_loads.remove(&id);
++            store.vector_images.remove(&id);
++            store.remove_rasterized_sizes(id);
+         }
+     }
+@@ -1331,5 +1296,5 @@ impl ImageCache for ImageCacheImpl {
                          let local_store = self.store.clone();
                          let usvg_options = self.usvg_options.clone();
 -                        self.thread_pool.spawn(move || {
 +                        ThreadPool::global().spawn(move || {
                              let msg = decode_bytes_sync(
                                  key,
-@@ -1368,5 +1359,5 @@ impl ImageCache for ImageCacheImpl {
+@@ -1368,5 +1333,5 @@ impl ImageCache for ImageCacheImpl {
  
          let store = self.store.clone();
 -        self.thread_pool.spawn(move || {
@@ -823,11 +907,16 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        scroll_offset_updates: &[ScrollResult],
      ) {
          if scroll_offset_updates.is_empty() && !dynamic_properties_updated {
-@@ -1007,5 +1019,5 @@ impl Painter {
+@@ -1003,9 +1015,9 @@
+             return;
+         };
+-        let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
++        let (pinch_zoom_result, scroll_result) = webview_renderer.scroll_viewport_by_delta(delta);
+         let did_pinch_zoom = pinch_zoom_result == PinchZoomResult::DidPinchZoom;
          self.maybe_send_scroll_and_dynamic_property_updates_transaction(
              did_pinch_zoom,
 -            scroll_results,
-+            &scroll_results,
++            scroll_result.as_slice(),
          );
      }
 @@ -1146,4 +1158,5 @@ impl Painter {
@@ -919,17 +1008,17 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            EmbedderToConstellationMessage::RefreshCursor(pipeline_id),
          ) {
              warn!("Sending event to constellation failed ({:?}).", error);
-@@ -1570,4 +1595,10 @@ impl Painter {
+@@ -1569,4 +1594,10 @@
+         }
      }
- 
++
 +    pub(crate) fn append_webviews_needing_repaint(&self, dirty: &mut Vec<WebViewId>) {
 +        if self.needs_repaint() {
 +            dirty.extend(self.webview_renderers.values().map(|renderer| renderer.id));
 +        }
 +    }
-+
+
      pub(crate) fn webviews_needing_repaint(&self) -> Vec<WebViewId> {
-         if self.needs_repaint() {
 diff --git a/components/paint/refresh_driver.rs b/components/paint/refresh_driver.rs
 --- a/components/paint/refresh_driver.rs
 +++ b/components/paint/refresh_driver.rs
@@ -953,6 +1042,46 @@ diff --git a/components/paint/refresh_driver.rs b/components/paint/refresh_drive
 +        self.queue_timer(delay, new_start_frame_callback);
      }
  }
+diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_renderer.rs
+--- a/components/paint/webview_renderer.rs
++++ b/components/paint/webview_renderer.rs
+@@ -971,5 +971,5 @@
+         &mut self,
+         delta: LayoutVector2D,
+-    ) -> (PinchZoomResult, Vec<ScrollResult>) {
++    ) -> (PinchZoomResult, Option<ScrollResult>) {
+         let device_pixels_per_page_pixel = self.device_pixels_per_page_pixel();
+         let delta_in_device_pixels = delta.cast_unit() * device_pixels_per_page_pixel;
+@@ -984,12 +984,12 @@
+         };
+         if remaining == Vector2D::zero() {
+-            return (pinch_zoom_result, vec![]);
++            return (pinch_zoom_result, None);
+         }
+
+         let Some(root_pipeline_id) = self.root_pipeline_id else {
+-            return (pinch_zoom_result, vec![]);
++            return (pinch_zoom_result, None);
+         };
+         let Some(root_pipeline) = self.pipelines.get_mut(&root_pipeline_id) else {
+-            return (pinch_zoom_result, vec![]);
++            return (pinch_zoom_result, None);
+         };
+
+@@ -1001,5 +1001,5 @@
+             ScrollType::InputEvents,
+         ) else {
+-            return (pinch_zoom_result, vec![]);
++            return (pinch_zoom_result, None);
+         };
+
+@@ -1023,5 +1023,5 @@
+             offset,
+         };
+-        (pinch_zoom_result, vec![scroll_result])
++        (pinch_zoom_result, Some(scroll_result))
+     }
+
 diff --git a/components/pixels/Cargo.toml b/components/pixels/Cargo.toml
 --- a/components/pixels/Cargo.toml
 +++ b/components/pixels/Cargo.toml
@@ -1164,7 +1293,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 --- a/components/pixels/lib.rs
 +++ b/components/pixels/lib.rs
-@@ -120,4 +120,12 @@ pub fn scale_rgba8_image(
+@@ -120,4 +120,22 @@ pub fn scale_rgba8_image(
      quality: FilterQuality,
  ) -> Option<Vec<u8>> {
 +    if quality == FilterQuality::None &&
@@ -1175,9 +1304,19 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +            return Some(scaled);
 +        }
 +    }
++    if quality == FilterQuality::None &&
++        required_size.width.checked_mul(2) == Some(size.width) &&
++        required_size.height.checked_mul(2) == Some(size.height)
++    {
++        if let Some(scaled) = ignite_render::convert::half_rgba(
++            pixels, required_size.width, required_size.height,
++        ) {
++            return Some(scaled);
++        }
++    }
      let filter = match quality {
          FilterQuality::None => FilterType::Nearest,
-@@ -141,4 +149,7 @@ pub fn flip_y_rgba8_image_inplace(size: Size2D<u32>, pixels: &mut [u8]) {
+@@ -141,4 +159,7 @@ pub fn flip_y_rgba8_image_inplace(size: Size2D<u32>, pixels: &mut [u8]) {
 
      let row_length = size.width as usize * 4;
 +    if ignite_render::convert::flip_rgba8(pixels, size.width, size.height) {
@@ -1185,7 +1324,7 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +    }
      let half_height = (size.height / 2) as usize;
 
-@@ -165,4 +176,12 @@
+@@ -165,4 +186,12 @@
          return Cow::Borrowed(&pixels[start..start + area * 4]);
      }
 +    if let Some(data) = ignite_render::convert::pack_rows(
@@ -1198,7 +1337,7 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +    }
      let mut data = Vec::with_capacity(area * 4);
      for row in pixels[first_row_start..]
-@@ -177,4 +196,8 @@ pub fn rgba8_get_rect(pixels: &[u8], size: Size2D<u32>, rect: Rect<u32>) -> Cow<
+@@ -177,4 +206,8 @@ pub fn rgba8_get_rect(pixels: &[u8], size: Size2D<u32>, rect: Rect<u32>) -> Cow<
  // TODO(pcwalton): Speed up with SIMD, or better yet, find some way to not do this.
  pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
 +    ignite_render::convert::swap_red_blue(pixels, scorch_scalar_swap)
@@ -1207,7 +1346,7 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +fn scorch_scalar_swap(pixels: &mut [u8]) {
      assert!(pixels.len().is_multiple_of(4));
      for rgba in pixels.chunks_mut(4) {
-@@ -184,4 +207,9 @@ pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
+@@ -184,4 +217,9 @@ pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
 
  pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
 +    use ignite_render::convert::{transform, Transform};
@@ -1217,7 +1356,7 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +fn scorch_scalar_swap_premultiply(pixels: &mut [u8]) {
      assert!(pixels.len().is_multiple_of(4));
      for rgba in pixels.chunks_mut(4) {
-@@ -195,4 +223,8 @@ pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
+@@ -195,4 +233,8 @@ pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
  /// Returns true if the pixels were found to be completely opaque.
  pub fn rgba8_premultiply_inplace(pixels: &mut [u8]) -> bool {
 +    ignite_render::premultiply_rgba8(pixels, scorch_scalar_premultiply)
@@ -1226,7 +1365,7 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {
      assert!(pixels.len().is_multiple_of(4));
      let mut is_opaque = true;
-@@ -672,4 +704,25 @@
+@@ -672,4 +714,27 @@
      pixels: &mut [u8],
  ) {
 +    debug_assert!(pixels.len().is_multiple_of(4));
@@ -1239,6 +1378,8 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +            scorch_scalar_transform::<0, SWAP_RB, true>),
 +        (0, true, false) => rgba8_byte_swap_colors_inplace(pixels),
 +        (0, false, false) => {},
++        (1, _, true) => transform(pixels, Transform::OverBlack { swap: SWAP_RB },
++            scorch_scalar_transform::<1, SWAP_RB, true>),
 +        (1, true, false) => rgba8_byte_swap_and_premultiply_inplace(pixels),
 +        (1, false, false) => { rgba8_premultiply_inplace(pixels); },
 +        (2, _, _) => transform(pixels, Transform::Unmultiply { swap: SWAP_RB, opaque: CLEAR_ALPHA },
