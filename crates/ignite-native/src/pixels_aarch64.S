@@ -130,6 +130,20 @@ _scorch_duplicate_rgba:
 _scorch_expand_rgb:
     cbz x2, 2f
     movi v3.16b, #255
+    cmp x2, #2
+    b.lo 1f
+    /* Two independent deinterleaves per 32 pixels. */
+    movi v7.16b, #255
+.p2align 4
+3:
+    ld3 {v0.16b, v1.16b, v2.16b}, [x0], #48
+    ld3 {v4.16b, v5.16b, v6.16b}, [x0], #48
+    st4 {v0.16b, v1.16b, v2.16b, v3.16b}, [x1], #64
+    st4 {v4.16b, v5.16b, v6.16b, v7.16b}, [x1], #64
+    sub x2, x2, #2
+    cmp x2, #2
+    b.hs 3b
+    cbz x2, 2f
 1:
     ld3 {v0.16b, v1.16b, v2.16b}, [x0], #48
     st4 {v0.16b, v1.16b, v2.16b, v3.16b}, [x1], #64
@@ -650,5 +664,122 @@ _scorch_flip_rgba8:
     sub x3, x3, x1
     subs x2, x2, #1
     b.ne 1b
+6:
+    ret
+
+/* Unmultiply eight pixels in parallel. Widen the exact u16 numerator
+ * to f32 before division. Its distance to the next integer is either
+ * zero or at least 1/alpha, so FCVTZU gives the same floor as Servo.
+ * XTN keeps the low byte for input colors greater than alpha. */
+.macro recover_channel_neon src, dst
+    umull v22.8h, \src, v16.8b
+    add v22.8h, v22.8h, v19.8h
+    uxtl v23.4s, v22.4h
+    uxtl2 v24.4s, v22.8h
+    ucvtf v23.4s, v23.4s
+    ucvtf v24.4s, v24.4s
+    fdiv v23.4s, v23.4s, v20.4s
+    fdiv v24.4s, v24.4s, v21.4s
+    fcvtzu v23.4s, v23.4s
+    fcvtzu v24.4s, v24.4s
+    xtn v22.4h, v23.4s
+    xtn2 v22.8h, v24.4s
+    xtn \dst, v22.8h
+.endm
+
+.p2align 4
+.globl _scorch_unmultiply
+_scorch_unmultiply:
+    cbz x1, 6f
+    movi v16.8b, #255
+1:
+    ld4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x0]
+    /* Map zero to 255 for the divisor only. Preserve the source alpha. */
+    cmeq v17.8b, v3.8b, #0
+    orr v17.8b, v17.8b, v3.8b
+    fmov x3, d17
+    cmn x3, #1
+    b.eq 2f
+    uxtl v18.8h, v17.8b
+    ushr v19.8h, v18.8h, #1
+    uxtl v20.4s, v18.4h
+    uxtl2 v21.4s, v18.8h
+    ucvtf v20.4s, v20.4s
+    ucvtf v21.4s, v21.4s
+    recover_channel_neon v0.8b, v0.8b
+    recover_channel_neon v1.8b, v1.8b
+    recover_channel_neon v2.8b, v2.8b
+    b 3f
+2:
+    cbz x2, 5f
+3:
+    tbz x2, #0, 4f
+    mov v4.8b, v0.8b
+    mov v0.8b, v2.8b
+    mov v2.8b, v4.8b
+4:
+    tbz x2, #1, 7f
+    mov v3.8b, v16.8b
+7:
+    st4 {v0.8b, v1.8b, v2.8b, v3.8b}, [x0]
+5:
+    add x0, x0, #32
+    subs x1, x1, #1
+    b.ne 1b
+6:
+    ret
+
+/* Strided RGBA source, packed destination. x2 is the byte width,
+ * x3 is the row count and x4 the original stride. Width >= 32. */
+.p2align 4
+.globl _scorch_pack_rows
+_scorch_pack_rows:
+    cbz x3, 6f
+    sub x5, x2, #32
+    cmp x2, #64
+    b.hi 2f
+1:
+    add x6, x0, x5
+    add x7, x1, x5
+    ldp q0, q1, [x0]
+    ldp q2, q3, [x6]
+    stp q0, q1, [x1]
+    stp q2, q3, [x7]
+    add x0, x0, x4
+    add x1, x1, x2
+    subs x3, x3, #1
+    b.ne 1b
+    ret
+.p2align 4
+2:
+    mov x6, x0
+    mov x7, x1
+    mov x9, x2
+3:
+    ldp q0, q1, [x6]
+    ldp q2, q3, [x6, #32]
+    stp q0, q1, [x7]
+    stp q2, q3, [x7, #32]
+    add x6, x6, #64
+    add x7, x7, #64
+    sub x9, x9, #64
+    cmp x9, #64
+    b.hs 3b
+    cbz x9, 4f
+    cmp x9, #32
+    b.ls 5f
+    ldp q0, q1, [x6]
+    stp q0, q1, [x7]
+5:
+    /* Overlap with the current row only, never touch the next one. */
+    add x6, x0, x5
+    add x7, x1, x5
+    ldp q2, q3, [x6]
+    stp q2, q3, [x7]
+4:
+    add x0, x0, x4
+    add x1, x1, x2
+    subs x3, x3, #1
+    b.ne 2b
 6:
     ret

@@ -88,6 +88,9 @@ SYMBOL(scorch_duplicate_rgba):
 .Lrgb_mask:
     .byte 0,1,2,128,3,4,5,128,6,7,8,128,9,10,11,128
     .byte 0,1,2,128,3,4,5,128,6,7,8,128,9,10,11,128
+.Lrgb_middle:
+    .byte 4,5,6,128,7,8,9,128,10,11,12,128,13,14,15,128
+    .byte 0,1,2,128,3,4,5,128,6,7,8,128,9,10,11,128
 .globl SYMBOL(scorch_expand_rgb)
 SYMBOL(scorch_expand_rgb):
     test COUNT, COUNT
@@ -97,6 +100,43 @@ SYMBOL(scorch_expand_rgb):
     vmovdqu .Lrgb_mask(%rip), %ymm4
     vpcmpeqd %ymm5, %ymm5, %ymm5
     vpslld $24, %ymm5, %ymm5
+    /* Use the interior shuffle for 8..256 KiB of RGBA output.
+     * Keep the original loop for icons and large streaming images. */
+    lea -128(COUNT), %r10
+    cmp $3968, %r10
+    ja 1f
+    /* Bound the first and last eight pixels with VPERMD. Every
+     * interior 24-byte group then has four readable bytes on both
+     * sides. Offset by -4 so the lane boundary splits two RGB
+     * triples cleanly, avoiding all interior cross-lane shuffles. */
+    vpermd (SRC), %ymm2, %ymm0
+    vmovdqu .Lrgb_middle(%rip), %ymm2
+    vpshufb %ymm4, %ymm0, %ymm0
+    vpor %ymm5, %ymm0, %ymm0
+    vmovdqu %ymm0, (DST)
+    add $24, SRC
+    add $32, DST
+    dec COUNT
+.p2align 5
+3:
+    vmovdqu -4(SRC), %ymm0
+    vmovdqu 20(SRC), %ymm1
+    vpshufb %ymm2, %ymm0, %ymm0
+    vpshufb %ymm2, %ymm1, %ymm1
+    vpor %ymm5, %ymm0, %ymm0
+    vpor %ymm5, %ymm1, %ymm1
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, 32(DST)
+    add $48, SRC
+    add $64, DST
+    dec COUNT
+    jnz 3b
+    vpermd -8(SRC), %ymm3, %ymm1
+    vpshufb %ymm4, %ymm1, %ymm1
+    vpor %ymm5, %ymm1, %ymm1
+    vmovdqu %ymm1, (DST)
+    vzeroupper
+    ret
 .p2align 4
 1:
     /* Two bounded loads cover [0,32) and [16,48). Align four RGB
@@ -747,6 +787,144 @@ SYMBOL(scorch_flip_rgba8):
 6:
     vzeroupper
     ret
+/* RGBA8 readback. COUNT carries flags here: bit 0 swaps red/blue,
+ * bit 1 forces alpha after conversion. DST counts 32-byte groups.
+ * Compute floor((255*c + floor(a/2)) / a). All numerators fit u16
+ * and are exact as floats. A non-integral quotient is at least 1/a
+ * from either integer, larger than an f32 ulp (<= 65025*2^-23/a).
+ * Keep the low eight bits even for non-premultiplied input c > a. */
+.p2align 5
+.Lreadback_alpha:
+    .long 0xff000000,0xff000000,0xff000000,0xff000000
+    .long 0xff000000,0xff000000,0xff000000,0xff000000
+.macro recover_channel shift
+    vpsrld \shift, %ymm0, %ymm4
+    vpand %ymm3, %ymm4, %ymm4
+    vpmullw %ymm3, %ymm4, %ymm4
+    vpaddd %ymm2, %ymm4, %ymm4
+    vcvtdq2ps %ymm4, %ymm4
+    vdivps %ymm1, %ymm4, %ymm4
+    vcvttps2dq %ymm4, %ymm4
+    vpand %ymm3, %ymm4, %ymm4
+    vpslld \shift, %ymm4, %ymm4
+    vpor %ymm4, %ymm5, %ymm5
+.endm
+
+.p2align 5
+.globl SYMBOL(scorch_unmultiply)
+SYMBOL(scorch_unmultiply):
+    test DST, DST
+    jz 6f
+    vpcmpeqd %ymm3, %ymm3, %ymm3
+    vpsrld $24, %ymm3, %ymm3
+.p2align 4
+1:
+    vmovdqu (SRC), %ymm0
+    /* Binary alpha needs no division. Sign extension replicates
+     * either 00 or ff and only the alpha byte participates. */
+    vpsrad $31, %ymm0, %ymm1
+    vpxor %ymm0, %ymm1, %ymm1
+    vptest .Lreadback_alpha(%rip), %ymm1
+    jz 2f
+    vpsrld $24, %ymm0, %ymm1
+    vpxor %ymm2, %ymm2, %ymm2
+    vpcmpeqd %ymm1, %ymm2, %ymm2
+    /* Servo leaves the colors of zero-alpha pixels unchanged. */
+    vpor %ymm2, %ymm1, %ymm1
+    vpand %ymm3, %ymm1, %ymm1
+    vpsrld $1, %ymm1, %ymm2
+    vcvtdq2ps %ymm1, %ymm1
+    vpand .Lreadback_alpha(%rip), %ymm0, %ymm5
+    recover_channel $0
+    recover_channel $8
+    recover_channel $16
+    vmovdqa %ymm5, %ymm0
+    jmp 3f
+2:
+    test COUNT, COUNT
+    jz 5f
+3:
+    test $1, COUNT
+    jz 4f
+    vpshufb .Lswap_mask(%rip), %ymm0, %ymm0
+4:
+    test $2, COUNT
+    jz 7f
+    vpor .Lreadback_alpha(%rip), %ymm0, %ymm0
+7:
+    vmovdqu %ymm0, (SRC)
+5:
+    add $32, SRC
+    dec DST
+    jnz 1b
+6:
+    vzeroupper
+    ret
+
+/* Pack a strided rectangle into a disjoint tight texture. Width is in
+ * bytes and at least 32. The last vector ends at the row boundary.
+ * The caller checks all row offsets before entering this leaf. */
+#ifdef _WIN32
+#define ROWS %r9
+#else
+#define ROWS %rcx
+#endif
+.p2align 5
+.globl SYMBOL(scorch_pack_rows)
+SYMBOL(scorch_pack_rows):
+#ifdef _WIN32
+    mov 40(%rsp), %r10
+#else
+    mov %r8, %r10
+#endif
+    test ROWS, ROWS
+    jz 6f
+    lea -32(COUNT), %r11
+    cmp $64, COUNT
+    ja 2f
+    /* Two overlapping loads cover any width from 32 to 64. */
+1:
+    vmovdqu (SRC), %ymm0
+    vmovdqu (SRC,%r11), %ymm1
+    vmovdqu %ymm0, (DST)
+    vmovdqu %ymm1, (DST,%r11)
+    add %r10, SRC
+    add COUNT, DST
+    dec ROWS
+    jnz 1b
+    jmp 6f
+.p2align 4
+2:
+    xor %eax, %eax
+3:
+    vmovdqu (SRC,%rax), %ymm0
+    vmovdqu 32(SRC,%rax), %ymm1
+    vmovdqu %ymm0, (DST,%rax)
+    vmovdqu %ymm1, 32(DST,%rax)
+    add $64, %rax
+    lea 32(%rax), %r11
+    cmp COUNT, %r11
+    jae 5f
+    add $32, %r11
+    cmp COUNT, %r11
+    jbe 3b
+    vmovdqu (SRC,%rax), %ymm0
+    vmovdqu %ymm0, (DST,%rax)
+5:
+    cmp COUNT, %rax
+    je 4f
+    vmovdqu -32(SRC,COUNT), %ymm0
+    vmovdqu %ymm0, -32(DST,COUNT)
+4:
+    add %r10, SRC
+    add COUNT, DST
+    dec ROWS
+    jnz 2b
+6:
+    vzeroupper
+    ret
+#undef ROWS
+
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif

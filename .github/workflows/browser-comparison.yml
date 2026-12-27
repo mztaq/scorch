@@ -25,12 +25,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: [servo, scorch]
+        browser: [servo, baseline, scorch]
     env:
       CARGO_HOME: ${{ github.workspace }}/.servo-cargo-cache
     steps:
       - uses: actions/checkout@v4
         with:
+          # PRs compare the exact base. Manual runs keep PR 24 as a fixed control.
+          ref: ${{ matrix.browser == 'baseline' && (github.event.pull_request.base.sha || '25711e2c4b129134f7d8164cbd5d071a15bbacc9') || github.sha }}
           persist-credentials: false
       - name: Identify production inputs
         id: inputs
@@ -59,7 +61,7 @@ jobs:
         with:
           enable-cache: false
       - name: Apply overlay to Scorch only
-        if: matrix.browser == 'scorch' && steps.package.outputs.cache-hit != 'true'
+        if: matrix.browser != 'servo' && steps.package.outputs.cache-hit != 'true'
         run: cargo run --quiet -p scorch-overlay -- upstream-servo
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         if: steps.package.outputs.cache-hit != 'true'
@@ -128,19 +130,21 @@ jobs:
             fonts-dejavu-core fonts-noto-core fonts-noto-cjk
           cargo +stable build --manifest-path benchmarks/Cargo.toml --locked --release --bin browser_compare
           rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
-          for name in servo scorch; do
+          for name in servo baseline scorch; do
             dir="packages/comparison-$name"
             tar -xzf "$dir/browser.tar.gz" -C "$dir"
             "$dir/servo/servoshell" --version
           done
       - name: Compare local pages and public sites in fresh profiles
         env:
+          SCORCH_BASELINE_SHA: ${{ github.event.pull_request.base.sha || '25711e2c4b129134f7d8164cbd5d071a15bbacc9' }}
           LIVE: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           args=()
           if [[ "$LIVE" == true ]]; then args+=(--live); fi
           xvfb-run -a benchmarks/target/release/browser_compare \
             --servo packages/comparison-servo/servo/servoshell \
+            --baseline packages/comparison-baseline/servo/servoshell \
             --scorch packages/comparison-scorch/servo/servoshell \
             --fixture /tmp/scorch-fixture --output results "${args[@]}"
       - name: Publish comparison on the run summary

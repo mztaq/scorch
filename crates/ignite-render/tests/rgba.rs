@@ -126,9 +126,9 @@ fn native_swap_and_double_are_byte_exact() {
 fn rgb_expansion_matches_every_channel_and_tail() {
     let expand_rgb = |src: &[u8]| expand(Decoded::Rgb8(src));
     let native = ignite_native::pixels::supported() && !ignite_render::reference();
-    let data: Vec<_> = (0..1024).map(|i| (i * 73) as u8).collect();
+    let data: Vec<_> = (0..200_000).map(|i| (i * 73) as u8).collect();
     for offset in 0..32 {
-        for count in 0..=300 {
+        for count in (0..=300).chain([2047, 2048, 2049, 65535, 65536, 65552]) {
             let rgb = &data[offset..offset + count * 3];
             let output = expand_rgb(rgb);
             if !native || count < 64 {
@@ -350,4 +350,71 @@ fn vertical_readback_preserves_middle_row_and_guards() {
     }
     assert!(!flip_rgba8(&mut [0; 64], u32::MAX, u32::MAX));
     assert!(!flip_rgba8(&mut [0; 60], 8, 2));
+}
+
+#[test]
+fn unpremultiply_all_channel_alpha_pairs_and_tails() {
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    for swap in [false, true] {
+        for opaque in [false, true] {
+            let scalar = |bytes: &mut [u8]| {
+                for p in bytes.as_chunks_mut::<4>().0 {
+                    let a = u32::from(p[3]);
+                    for c in &mut p[..3] {
+                        let scaled = u32::from(*c) * 255 + a / 2;
+                        if let Some(value) = scaled.checked_div(a) {
+                            *c = value as u8;
+                        }
+                    }
+                    if swap {
+                        p.swap(0, 2);
+                    }
+                    if opaque {
+                        p[3] = 255;
+                    }
+                }
+            };
+            let mut data = vec![91; 3];
+            for a in 0..=u8::MAX {
+                for c in 0..=u8::MAX {
+                    data.extend([c, !c, c.rotate_left(3), a]);
+                }
+            }
+            data.extend([19; 29]);
+            let end = data.len() - 1;
+            let mut expected = data.clone();
+            scalar(&mut expected[3..end]);
+            let op = Transform::Unmultiply { swap, opaque };
+            transform(&mut data[3..end], op, |tail| {
+                if native {
+                    assert_eq!(tail.len(), 28);
+                }
+                scalar(tail);
+            });
+            assert_eq!(data, expected);
+        }
+    }
+}
+
+#[test]
+fn packed_rows_validate_layout_and_preserve_edges() {
+    use ignite_render::convert::pack_rows;
+    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let source: Vec<_> = (0..4096).map(|i| (i * 37) as u8).collect();
+    for width in 32..=256 {
+        let stride = width + 23;
+        let pixels = &source[3..3 + stride * 6 + width];
+        let output = pack_rows(pixels, width, 7, stride);
+        assert_eq!(output.is_some(), native);
+        if let Some(bytes) = output {
+            for (i, row) in bytes.chunks_exact(width).enumerate() {
+                assert_eq!(row, &pixels[i * stride..][..width]);
+            }
+            assert_eq!(bytes.len(), width * 7);
+        }
+        assert!(pack_rows(&pixels[1..], width, 7, stride).is_none());
+    }
+    assert!(pack_rows(&source, 32, 4, 31).is_none());
+    assert!(pack_rows(&source, 128, usize::MAX, 256).is_none());
+    assert!(pack_rows(&source, 128, 4, usize::MAX).is_none());
 }

@@ -3,6 +3,51 @@
  * contain one nibble per byte in increasing address order.
  */
 .text
+/* HTML whitespace (excluding vertical tab) and '>'. TBL selects one
+ * candidate by low nibble, and CMEQ checks the entire input byte.
+ * Only slot zero can match NUL, and that slot contains space. */
+.p2align 4
+Lhtml_stops:
+    .byte 32,0,0,0,0,0,0,0,0,9,10,0,12,13,62,0
+.globl _scorch_html_end
+_scorch_html_end:
+    adr x2, Lhtml_stops
+    ldr q0, [x2]
+    movi v1.16b, #15
+    sub x1, x1, #32
+    mov x3, #0
+1:
+    add x2, x0, x3
+    ldp q2, q3, [x2]
+    and v4.16b, v2.16b, v1.16b
+    and v5.16b, v3.16b, v1.16b
+    tbl v4.16b, {v0.16b}, v4.16b
+    tbl v5.16b, {v0.16b}, v5.16b
+    cmeq v4.16b, v2.16b, v4.16b
+    cmeq v5.16b, v3.16b, v5.16b
+    shrn v4.8b, v4.8h, #4
+    shrn v5.8b, v5.8h, #4
+    fmov x4, d4
+    cbnz x4, 3f
+    fmov x4, d5
+    cbnz x4, 2f
+    cmp x3, x1
+    b.eq 4f
+    add x3, x3, #32
+    cmp x3, x1
+    csel x3, x3, x1, lo
+    b 1b
+2:
+    add x3, x3, #16
+3:
+    rbit x4, x4
+    clz x4, x4
+    add x0, x3, x4, lsr #2
+    ret
+4:
+    add x0, x1, #32
+    ret
+
 .p2align 4
 .globl _scorch_find_in_slice
 _scorch_find_in_slice:

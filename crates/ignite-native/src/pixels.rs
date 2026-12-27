@@ -19,6 +19,7 @@ pub enum Decoded<'a> {
 pub enum Transform {
     Swap,
     SwapPremultiply,
+    Unmultiply { swap: bool, opaque: bool },
     Opaque { swap: bool },
 }
 
@@ -34,6 +35,8 @@ mod ffi {
         fn scorch_scale2_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
         fn scorch_decode_la8(src: *const u8, dst: *mut u8, blocks: usize) -> i32;
         fn scorch_decode_la16(src: *const u16, dst: *mut u8, blocks: usize) -> i32;
+        fn scorch_pack_rows(src: *const u8, dst: *mut u8, row: usize, rows: usize, stride: usize);
+        fn scorch_unmultiply(pixels: *mut u8, blocks: usize, flags: usize);
         fn scorch_swap_rb(pixels: *mut u8, blocks: usize);
         fn scorch_duplicate_rgba(src: *const u8, dst: *mut u8, blocks: usize);
         fn scorch_swap_premultiply(pixels: *mut u8, blocks: usize);
@@ -69,6 +72,10 @@ mod ffi {
             match op {
                 Transform::Swap => scorch_swap_rb(ptr, count),
                 Transform::SwapPremultiply => scorch_swap_premultiply(ptr, count),
+                Transform::Unmultiply { swap, opaque } => {
+                    let flags = usize::from(swap) | (usize::from(opaque) << 1);
+                    scorch_unmultiply(ptr, count, flags);
+                }
                 Transform::Opaque { swap } => scorch_force_opaque(ptr, count, usize::from(swap)),
             }
         }
@@ -186,6 +193,30 @@ mod ffi {
             dst.set_len(end);
             Some(opaque)
         }
+    }
+
+    pub(super) fn pack(src: &[u8], row: usize, rows: usize, stride: usize) -> Option<Vec<u8>> {
+        if rows < 4 || stride < row || !(32..=256).contains(&row) || !super::supported() {
+            return None;
+        }
+        // Narrow rows at identical page offsets lost to memcpy on Zen 3.
+        if row < 128 && stride.is_multiple_of(4096) {
+            return None;
+        }
+        let last = (rows - 1).checked_mul(stride)?.checked_add(row)?;
+        if last > src.len() {
+            return None;
+        }
+        let len = row.checked_mul(rows)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).ok()?;
+        // SAFETY: every source row fits, and the disjoint output is written
+        // completely. Overlapping tail stores repeat the same source bytes.
+        unsafe {
+            scorch_pack_rows(src.as_ptr(), out.as_mut_ptr(), row, rows, stride);
+            out.set_len(len);
+        }
+        Some(out)
     }
 
     pub(super) fn flip(bytes: &mut [u8], stride: usize, height: usize) {
@@ -319,6 +350,17 @@ pub fn decode_rgba16(src: &[u16]) -> Option<(Vec<u8>, bool)> {
     #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
     {
         let _ = src;
+        None
+    }
+}
+
+/// Pack a rectangle starting at the first source byte. Sizes are in bytes.
+pub fn pack_rows(src: &[u8], row: usize, rows: usize, stride: usize) -> Option<Vec<u8>> {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    return ffi::pack(src, row, rows, stride);
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    {
+        let _ = (src, row, rows, stride);
         None
     }
 }

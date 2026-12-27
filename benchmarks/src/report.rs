@@ -6,9 +6,13 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fmt::Write, fs, path::Path};
 
-const METRICS: [(&str, &str); 10] = [
+const METRICS: [(&str, &str); 14] = [
     ("startupMs", "Start"),
     ("navigationMs", "Nav"),
+    ("firstByteMs", "TTFB"),
+    ("responseMs", "Transfer"),
+    ("afterResponseMs", "To interactive"),
+    ("loadMs", "Load"),
     ("firstPaintMs", "Paint"),
     ("fcpMs", "FCP"),
     ("cpuMs", "CPU"),
@@ -18,7 +22,8 @@ const METRICS: [(&str, &str); 10] = [
     ("threeTabRssMiB", "3 tabs"),
     ("assetRequests", "GETs"),
 ];
-const PAIRS: [(&str, &str); 7] = [
+const PAIRS: [(&str, &str); 8] = [
+    ("default", "baseline"),
     ("default", "servo"),
     ("combined", "servo"),
     ("combined", "default"),
@@ -238,6 +243,19 @@ pub fn publish(
     checkpoint(dir, groups, rows, errors, manifest)?;
     let mut md=String::from("# Scorch and stock Servo\n\nMedians in ms, RSS in MiB, GETs in requests. CPU and RSS cover the main process. Blank RSS follows session creation. Peak RSS is the process high-water mark through navigation. 3 tabs shows RSS after two more verified Atlas loads, following the repeat visit. Start ends at WebDriver readiness. Nav includes WebDriver overhead. FCP is first contentful paint. Positive paired changes mean higher cost.\n");
     let mut html = String::from(HEADER);
+    if let Some(sha) = manifest["baselineCommit"].as_str() {
+        let short: String = sha
+            .chars()
+            .filter(char::is_ascii_hexdigit)
+            .take(12)
+            .collect();
+        let label = format!("Baseline runs Scorch from {short} with default settings.");
+        writeln!(md, "\n{label}")?;
+        write!(html, "<p>{label}</p>")?;
+    }
+    let timing = "TTFB measures navigation to first byte. Transfer ends at responseEnd. To interactive runs from responseEnd to domInteractive. Load ends at loadEventEnd. Missing timings stay blank.";
+    writeln!(md, "\n{timing}")?;
+    write!(html, "<p>{timing}</p>")?;
     html.push_str("<p>Nav measures navigation. Paint marks first paint. FCP marks first contentful paint. Times are medians in ms. A dash means insufficient data.</p>");
     for group in groups {
         let site = group["site"].as_str().unwrap();
@@ -290,7 +308,15 @@ pub fn publish(
                 html.push_str("<details><summary>Startup, CPU and memory</summary><p>Start ends at WebDriver readiness. CPU covers navigation. RSS is main process memory in MiB. Blank RSS follows session creation. Peak RSS is cumulative through navigation. 3 tabs follows the repeat visit and two more verified Atlas loads. GETs count image requests.</p>");
             }
             html.push_str("<table><tr><th>Mode</th><th>n</th>");
-            let primary = ["navigationMs", "firstPaintMs", "fcpMs"];
+            let primary = [
+                "navigationMs",
+                "firstByteMs",
+                "responseMs",
+                "afterResponseMs",
+                "loadMs",
+                "firstPaintMs",
+                "fcpMs",
+            ];
             let cols: Vec<_> = keys
                 .iter()
                 .copied()
@@ -366,7 +392,10 @@ pub fn publish(
                 r["site"] == site
                     && r["state"] == state
                     && r["trial"] == 0
-                    && matches!(r["mode"].as_str(), Some("servo" | "default" | "combined"))
+                    && matches!(
+                        r["mode"].as_str(),
+                        Some("servo" | "default" | "combined" | "baseline")
+                    )
             }) {
                 let mode = escape(r["mode"].as_str().unwrap());
                 let data = STANDARD.encode(fs::read(dir.join(r["screenshot"].as_str().unwrap()))?);
@@ -427,6 +456,21 @@ mod tests {
             &["servo", "default"],
             n,
         )
+    }
+    #[test]
+    fn baseline_pairs_are_distinct_from_stock() {
+        let mut samples = rows("atlas", 1);
+        let mut base = samples[0].clone();
+        base["mode"] = json!("baseline");
+        base["navigationMs"] = json!(150);
+        samples.push(base);
+        let modes = ["servo", "baseline", "default"];
+        let g = summarize(&samples, "atlas", "first", &modes, 1).unwrap();
+        let pairs = &g["comparisons"];
+        let base_ratio = &pairs["default/baseline"]["metrics"]["navigationMs"];
+        let stock_ratio = &pairs["default/servo"]["metrics"]["navigationMs"];
+        assert_eq!(base_ratio["ratio"], 0.8);
+        assert_eq!(stock_ratio["ratio"], 1.2);
     }
     #[test]
     fn pair_by_round() {

@@ -176,6 +176,15 @@ fn document_scans_and_animation() {
                 a.fill(32);
                 b.fill(32);
                 assert_eq!(native::scan::changed_span(a, b), None);
+                for data in [&mut *a, &mut *b] {
+                    data.fill(b'x');
+                    assert_eq!(native::scan::html_end(data), None);
+                    data[n - 1] = b'>';
+                    assert_eq!(native::scan::html_end(data), Some(n - 1));
+                    data[0] = 12;
+                    assert_eq!(native::scan::html_end(data), Some(0));
+                    data.fill(32);
+                }
                 // SAFETY: CPU checked above. Search needs 16 bytes, ASCII 32.
                 unsafe {
                     assert_eq!(scorch_find_in_slice(a.as_ptr(), n, b'<'), n);
@@ -322,6 +331,16 @@ fn conversion_boundaries() {
             for blocks in 0..=size / 32 {
                 let n = blocks * 32;
                 for start in [0, size - n] {
+                    page.fill(127);
+                    let data = &mut page[start..start + n];
+                    let op = native::pixels::Transform::Unmultiply {
+                        swap: true,
+                        opaque: true,
+                    };
+                    assert!(native::pixels::transform(data.as_chunks_mut::<32>().0, op));
+                    assert!(data.iter().all(|&x| x == 255));
+                    assert!(page[..start].iter().all(|&x| x == 127));
+                    assert!(page[start + n..].iter().all(|&x| x == 127));
                     page.fill(255);
                     let data = &mut page[start..start + n];
                     for (i, p) in data.chunks_exact_mut(4).enumerate() {

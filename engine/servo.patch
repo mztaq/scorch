@@ -1178,14 +1178,27 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
      let filter = match quality {
          FilterQuality::None => FilterType::Nearest,
 @@ -141,4 +149,7 @@ pub fn flip_y_rgba8_image_inplace(size: Size2D<u32>, pixels: &mut [u8]) {
- 
+
      let row_length = size.width as usize * 4;
 +    if ignite_render::convert::flip_rgba8(pixels, size.width, size.height) {
 +        return;
 +    }
      let half_height = (size.height / 2) as usize;
- 
-@@ -177,4 +188,8 @@ pub fn rgba8_get_rect(pixels: &[u8], size: Size2D<u32>, rect: Rect<u32>) -> Cow<
+
+@@ -165,4 +176,12 @@
+         return Cow::Borrowed(&pixels[start..start + area * 4]);
+     }
++    if let Some(data) = ignite_render::convert::pack_rows(
++        &pixels[first_row_start + first_column_start..],
++        rect.size.width as usize * 4,
++        rect.size.height as usize,
++        row_length,
++    ) {
++        return Cow::Owned(data);
++    }
+     let mut data = Vec::with_capacity(area * 4);
+     for row in pixels[first_row_start..]
+@@ -177,4 +196,8 @@ pub fn rgba8_get_rect(pixels: &[u8], size: Size2D<u32>, rect: Rect<u32>) -> Cow<
  // TODO(pcwalton): Speed up with SIMD, or better yet, find some way to not do this.
  pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
 +    ignite_render::convert::swap_red_blue(pixels, scorch_scalar_swap)
@@ -1194,8 +1207,8 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +fn scorch_scalar_swap(pixels: &mut [u8]) {
      assert!(pixels.len().is_multiple_of(4));
      for rgba in pixels.chunks_mut(4) {
-@@ -184,4 +199,9 @@ pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
- 
+@@ -184,4 +207,9 @@ pub fn rgba8_byte_swap_colors_inplace(pixels: &mut [u8]) {
+
  pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
 +    use ignite_render::convert::{transform, Transform};
 +    transform(pixels, Transform::SwapPremultiply, scorch_scalar_swap_premultiply)
@@ -1204,7 +1217,7 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +fn scorch_scalar_swap_premultiply(pixels: &mut [u8]) {
      assert!(pixels.len().is_multiple_of(4));
      for rgba in pixels.chunks_mut(4) {
-@@ -195,4 +215,8 @@ pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
+@@ -195,4 +223,8 @@ pub fn rgba8_byte_swap_and_premultiply_inplace(pixels: &mut [u8]) {
  /// Returns true if the pixels were found to be completely opaque.
  pub fn rgba8_premultiply_inplace(pixels: &mut [u8]) -> bool {
 +    ignite_render::premultiply_rgba8(pixels, scorch_scalar_premultiply)
@@ -1213,10 +1226,9 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {
      assert!(pixels.len().is_multiple_of(4));
      let mut is_opaque = true;
-@@ -671,4 +695,23 @@ pub fn generic_transform_inplace<
- >(
+@@ -672,4 +704,25 @@
      pixels: &mut [u8],
-+) {
+ ) {
 +    debug_assert!(pixels.len().is_multiple_of(4));
 +    if !pixels.len().is_multiple_of(4) {
 +        return scorch_scalar_transform::<MULTIPLY, SWAP_RB, CLEAR_ALPHA>(pixels);
@@ -1229,21 +1241,30 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +        (0, false, false) => {},
 +        (1, true, false) => rgba8_byte_swap_and_premultiply_inplace(pixels),
 +        (1, false, false) => { rgba8_premultiply_inplace(pixels); },
++        (2, _, _) => transform(pixels, Transform::Unmultiply { swap: SWAP_RB, opaque: CLEAR_ALPHA },
++            scorch_scalar_transform::<2, SWAP_RB, CLEAR_ALPHA>),
 +        _ => scorch_scalar_transform::<MULTIPLY, SWAP_RB, CLEAR_ALPHA>(pixels),
 +    }
 +}
 +
 +fn scorch_scalar_transform<const MULTIPLY: u8, const SWAP_RB: bool, const CLEAR_ALPHA: bool>(
 +    pixels: &mut [u8],
- ) {
++) {
      let (chunks, remainder) = pixels.as_chunks_mut::<4>();
+     debug_assert!(remainder.is_empty());
 diff --git a/components/script/css/stylesheet_loader.rs b/components/script/css/stylesheet_loader.rs
 --- a/components/script/css/stylesheet_loader.rs
 +++ b/components/script/css/stylesheet_loader.rs
-@@ -180,4 +180,13 @@ impl StylesheetContext {
- 
+@@ -105,4 +105,5 @@
+     /// The response body received to date.
+     data: BytesMut,
++    capacity_hint: usize,
+     /// The node document for elem when the load was initiated.
+     document: Trusted<Document>,
+@@ -180,4 +181,13 @@ impl StylesheetContext {
+
          let _span = profile_traits::trace_span!("ParseStylesheet").entered();
-+        if metadata.charset.is_none() &&
++        if metadata.charset.as_deref().is_none_or(|label| label.eq_ignore_ascii_case("utf-8")) &&
 +            let Some(css) = servo_base::scorch_scan::ascii_css(&self.data)
 +        {
 +            return Arc::new(Stylesheet::from_str(
@@ -1254,14 +1275,41 @@ diff --git a/components/script/css/stylesheet_loader.rs b/components/script/css/
 +        }
          Arc::new(Stylesheet::from_bytes(
              &self.data,
-@@ -446,5 +455,6 @@ impl FetchResponseListener for StylesheetContext {
- 
+@@ -366,4 +376,17 @@
+         payload: Bytes,
+     ) {
++        if payload.is_empty() { return; }
++        if self.data.is_empty() {
++            // Adopt an owned first chunk when it satisfies the length hint.
++            // Shared response bodies remain immutable in the network cache.
++            if payload.len() >= self.capacity_hint {
++                match payload.try_into_mut() {
++                    Ok(bytes) => self.data = bytes,
++                    Err(bytes) => self.data.extend_from_slice(&bytes),
++                }
++                return;
++            }
++            self.data.reserve(self.capacity_hint);
++        }
+         self.data.extend_from_slice(&payload);
+     }
+@@ -446,5 +469,9 @@ impl FetchResponseListener for StylesheetContext {
+
      fn process_content_length(&mut self, _request_id: RequestId, size: usize) {
 -        self.data.reserve(size.saturating_sub(self.data.len()));
 +        // A Content-Length is a hint, never an allocation requirement.
-+        self.data.reserve(size.min(256 * 1024).saturating_sub(self.data.len()));
++        self.capacity_hint = size.min(256 * 1024);
++        if !self.data.is_empty() {
++            self.data.reserve(self.capacity_hint.saturating_sub(self.data.len()));
++        }
      }
  }
+@@ -494,4 +521,5 @@
+             metadata: None,
+             data: BytesMut::new(),
++            capacity_hint: 0,
+             document: Trusted::new(&*document),
+             shadow_root,
 diff --git a/components/script/dom/servoparser/encoding.rs b/components/script/dom/servoparser/encoding.rs
 --- a/components/script/dom/servoparser/encoding.rs
 +++ b/components/script/dom/servoparser/encoding.rs
@@ -1275,8 +1323,29 @@ diff --git a/components/script/dom/servoparser/encoding.rs b/components/script/d
 +            position += servo_base::scorch_scan::find(rest, b'<')?;
 +        }
          let remaining_byte_stream = byte_stream.get(position..)?;
- 
-@@ -481,7 +487,5 @@ pub fn prescan_the_byte_stream_to_determine_the_encoding(
+
+@@ -383,5 +389,5 @@
+             // Step 6. Attributes: Get an attribute and its value. If no attribute was sniffed,
+             // then jump to the processing step below.
+-            while let Some(attribute) = get_an_attribute(byte_stream, &mut position) {
++            while let Some(attribute) = get_an_attribute::<true>(byte_stream, &mut position) {
+                 // Step 7 If the attribute's name is already in attribute list,
+                 // then return to the step labeled attributes.
+@@ -465,11 +471,9 @@
+             // Step 1. Advance the position pointer so that it points at the next 0x09 (HT),
+             // 0x0A (LF), 0x0C (FF), 0x0D (CR), 0x20 (SP), or 0x3E (>) byte.
+-            position += remaining_byte_stream
+-                .iter()
+-                .position(|byte| byte.is_ascii_whitespace() || *byte == b'>')?;
++            position += servo_base::scorch_scan::html_end(remaining_byte_stream)?;
+
+             // Step 2. Repeatedly get an attribute until no further attributes can be found,
+             // then jump to the step below labeled next byte.
+-            while get_an_attribute(byte_stream, &mut position).is_some() {}
++            while get_an_attribute::<false>(byte_stream, &mut position).is_some() {}
+         }
+         // A sequence of bytes starting with: 0x3C 0x21 (`<!`)
+@@ -481,7 +485,5 @@ pub fn prescan_the_byte_stream_to_determine_the_encoding(
          {
              // Advance the position pointer so that it points at the first 0x3E byte (>) that comes after the 0x3C byte that was found.
 -            position += remaining_byte_stream
@@ -1285,6 +1354,87 @@ diff --git a/components/script/dom/servoparser/encoding.rs b/components/script/d
 +            position += servo_base::scorch_scan::find(remaining_byte_stream, b'>')?;
          }
          // Any other byte
+@@ -497,5 +499,5 @@
+
+ /// <https://html.spec.whatwg.org/multipage/#concept-get-attributes-when-sniffing>
+-fn get_an_attribute(input: &[u8], position: &mut usize) -> Option<Attribute> {
++fn get_an_attribute<const KEEP: bool>(input: &[u8], position: &mut usize) -> Option<Attribute> {
+     // NOTE: If we reach the end of the input during parsing then we return "None"
+     // (because there obviously is no attribute). The caller will then also run
+@@ -516,4 +518,7 @@
+     // Step 3. Otherwise, the byte at position is the start of the attribute name.
+     // Let attribute name and attribute value be the empty string.
++    // Non-meta tags only advance the cursor. Keep the same name grammar
++    // (including an initial '=') without growing two discarded vectors.
++    let name_start = *position;
+     let mut attribute = Attribute::default();
+     let mut have_spaces = false;
+@@ -522,5 +527,5 @@
+         match *input.get(*position)? {
+             // If it is 0x3D (=), and the attribute name is longer than the empty string
+-            b'=' if !attribute.name.is_empty() => {
++            b'=' if *position != name_start => {
+                 // Advance position to the next byte and jump to the step below labeled value.
+                 *position += 1;
+@@ -546,5 +551,5 @@
+                 // Append the code point b+0x20 to attribute name (where b is the value of the byte at position).
+                 // (This converts the input to lowercase.)
+-                attribute.name.push(byte + 0x20);
++                if KEEP { attribute.name.push(byte + 0x20); }
+             },
+
+@@ -554,5 +559,5 @@
+                 // (It doesn't actually matter how bytes outside the ASCII range are handled here, since only
+                 // ASCII bytes can contribute to the detection of a character encoding.)
+-                attribute.name.push(byte);
++                if KEEP { attribute.name.push(byte); }
+             },
+         }
+@@ -585,4 +590,17 @@
+         .position(|b| !b.is_ascii_whitespace())?;
+
++    // Preserve the EOF cursor and leave unquoted delimiters for the caller.
++    // A slash in an unquoted URL is part of the value.
++    if !KEEP {
++        use servo_base::scorch_scan::{find, html_end};
++        let rest = &input[*position..];
++        let consumed = match rest[0] {
++            quote @ (b'"' | 0x27) => find(&rest[1..], quote).map(|i| i + 2),
++            _ => html_end(rest),
++        };
++        *position += consumed.unwrap_or(rest.len());
++        return consumed.map(|_| attribute);
++    }
++
+     // Step 10. Process the byte at position as follows:
+     match input[*position] {
+@@ -670,4 +688,26 @@
+     }
+ }
++
++#[test]
++fn scorch_discarded_attributes_have_identical_boundaries() {
++    for input in [
++        &b" key='x > y' / id=test/path?x=1>"[..],
++        b" ===b x= >",
++        b" /src=abc/def class=abc\x0bdef>",
++        b"  key = \"abcdefghijklmnopqrstuvwxyz0123456789\"><meta charset=utf-8>",
++        b" data-x=unclosed",
++    ] {
++        for end in 0..=input.len() {
++            let mut a = 0;
++            let mut b = 0;
++            loop {
++                let kept = get_an_attribute::<true>(&input[..end], &mut a);
++                let discarded = get_an_attribute::<false>(&input[..end], &mut b);
++                assert_eq!((a, kept.is_some()), (b, discarded.is_some()));
++                if kept.is_none() { break; }
++            }
++        }
++    }
++}
+
+ /// <https://html.spec.whatwg.org/multipage/#algorithm-for-extracting-a-character-encoding-from-a-meta-element>
 diff --git a/components/script/dom/servoparser/prefetch.rs b/components/script/dom/servoparser/prefetch.rs
 --- a/components/script/dom/servoparser/prefetch.rs
 +++ b/components/script/dom/servoparser/prefetch.rs
