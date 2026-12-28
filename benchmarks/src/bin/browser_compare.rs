@@ -691,7 +691,9 @@ fn draw_sample(kind: &str, record: &str) -> Result<Value> {
     Ok(draw)
 }
 
-const DRAW_POLICIES: [&str; 4] = ["off", "clear", "batch", "both"];
+// Only the tile comparison requests per-call GL timings and shader queries.
+const CLEAR_PAIR: [&str; 2] = ["off", "clear"];
+const TILE_PAIR: [&str; 2] = ["standard", "tall"];
 
 fn gl_trace(log: &str) -> Result<Value> {
     let mut calls = Vec::new();
@@ -710,6 +712,16 @@ fn gl_trace(log: &str) -> Result<Value> {
         let count = row["draws"].as_u64().unwrap().min(64) as usize;
         let mut draws = Vec::with_capacity(count);
         for part in parts {
+            if let Some(counts) = part.strip_prefix("targets=") {
+                ensure!(
+                    phase == "render" && row["colorTargets"].is_null() && draws.is_empty(),
+                    "Unexpected target record"
+                );
+                let (color, alpha) = counts.split_once(':').context("Missing alpha count")?;
+                row["colorTargets"] = json!(color.parse::<u64>()?);
+                row["alphaTargets"] = json!(alpha.parse::<u64>()?);
+                continue;
+            }
             let (kind, ns) = part.split_once('=').context("Malformed draw")?;
             ensure!(
                 matches!(
@@ -756,16 +768,19 @@ fn diagnostic_visit(
 ) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let log = dir.path().join("stages.log");
-    let draw_policy = DRAW_POLICIES.contains(&mode);
-    let profile_gl = matches!(mode, "gl" | "shaders") || draw_policy;
-    let mut env = environment(if profile_gl { "default" } else { mode });
+    let tile_probe = TILE_PAIR.contains(&mode);
+    let draw_policy = CLEAR_PAIR.contains(&mode) || tile_probe;
+    let profile_gl = matches!(mode, "gl" | "shaders") || tile_probe;
+    let repeat_visit = profile_gl || draw_policy;
+    let mut env = environment(if repeat_visit { "default" } else { mode });
+    let policy = if mode == "standard" { "off" } else { mode };
+    if draw_policy {
+        env.insert("SCORCH_EXPERIMENTAL_DRAW".into(), policy.into());
+    }
     if profile_gl {
         env.insert("SCORCH_BENCH_GL".into(), "1".into());
-        if mode == "shaders" {
+        if mode == "shaders" || tile_probe {
             env.insert("SCORCH_BENCH_SHADERS".into(), "1".into());
-        }
-        if draw_policy {
-            env.insert("SCORCH_EXPERIMENTAL_DRAW".into(), mode.into());
         }
         if let Some(path) = programs {
             env.insert(
@@ -791,19 +806,31 @@ fn diagnostic_visit(
     let trace = bytes.get(start..end).context("Incomplete trace")?;
     let trace = String::from_utf8_lossy(trace);
     let mut totals = stage_totals(&trace)?;
-    if profile_gl {
-        if draw_policy {
-            let expected = format!("ScorchDraw {mode}");
-            ensure!(
-                String::from_utf8_lossy(&bytes[..end])
-                    .lines()
-                    .any(|line| line == expected),
-                "Requested WebRender policy inactive"
-            );
-        }
-        totals["gl"] = gl_trace(&trace)?;
+    if repeat_visit {
         totals["startupMs"] = json!(browser.startup);
         totals["launchToSettledMs"] = json!(settled_ms);
+    }
+    if draw_policy {
+        let log = String::from_utf8_lossy(&bytes[..end]);
+        let active: BTreeSet<_> = markers(&log, "ScorchDraw ").collect();
+        ensure!(active == BTreeSet::from([policy]), "Wrong draw policy");
+        ensure!(
+            !log.lines().any(|line| line.starts_with("ScorchProgram ")),
+            "Unexpected program cache"
+        );
+        let memory = process_memory(browser.pid());
+        let rss = memory["VmRSS"].as_f64().context("Missing draw RSS")?;
+        totals["rssMiB"] = json!(rss / 1024.0);
+        totals["render"] = render_metrics(&totals)?;
+        if !profile_gl {
+            ensure!(!log.contains("ScorchGL "), "Unexpected GL timing");
+        }
+    }
+    if profile_gl {
+        totals["gl"] = gl_trace(&trace)?;
+        if tile_probe {
+            totals["tiles"] = tile_costs(&totals["gl"]["peak"])?;
+        }
         totals["programs"] = program_counts(&String::from_utf8_lossy(&bytes[..end]));
         totals["navigationPrograms"] = program_counts(&trace);
     }
@@ -831,21 +858,31 @@ fn diagnostic_visit(
             !totals["stages"]["svg.parse"].is_null(),
             "Missing Atlas SVG trace"
         );
-        if profile_gl {
+        if repeat_visit {
             let (hash, size) = browser.capture(&dir.path().join("atlas.png"))?;
             totals["pixels"] = json!(hash);
             totals["size"] = json!(size);
         }
     }
-    if profile_gl {
+    if repeat_visit {
         // Reload in this exact process and context. Exclude setup, the first
         // navigation and any screenshot work from the repeat trace.
         let offset = usize::try_from(fs::metadata(&log)?.len())?;
+        let repeat_start = std::time::Instant::now();
         browser.navigate(&url, 60)?;
-        Case::settled(&browser, origin, site == "atlas")?;
+        let page = Case::settled(&browser, origin, site == "atlas")?;
+        let repeat_ms = repeat_start.elapsed().as_secs_f64() * 1000.0;
         let data = fs::read(&log)?;
         let repeat = data.get(offset..).context("Missing repeat trace")?;
-        totals["repeatGl"] = gl_trace(&String::from_utf8_lossy(repeat))?;
+        let repeat = String::from_utf8_lossy(repeat);
+        if profile_gl {
+            totals["repeatGl"] = gl_trace(&repeat)?;
+        }
+        if draw_policy {
+            totals["repeatRender"] = render_metrics(&stage_totals(&repeat)?)?;
+            totals["repeatSettledMs"] = json!(repeat_ms);
+            totals["repeatFcpMs"] = page["fcpMs"].clone();
+        }
         if draw_policy && matches!(site, "rgb" | "atlas") {
             let (hash, size) = browser.capture(&dir.path().join("repeat.png"))?;
             totals["repeatPixels"] = json!(hash);
@@ -1187,95 +1224,206 @@ fn shader_report(rows: &[Value], sites: &[(&str, &str)], report: &mut fs::File) 
     Ok(())
 }
 
-// Each policy occupies every position once per four trials, with all
-// ordered pairs of adjacent policies represented equally.
-#[cfg(target_os = "linux")]
-fn draw_order(trial: usize) -> [&'static str; 4] {
-    [0, 1, 3, 2].map(|i| DRAW_POLICIES[(i + trial) % 4])
+fn render_metrics(totals: &Value) -> Result<Value> {
+    let stage = &totals["stages"]["paint.render"];
+    let peak = stage["maxNs"].as_u64().context("Missing render peak")?;
+    let total = stage["totalNs"].as_u64().context("Missing render time")?;
+    let calls = stage["calls"].as_u64().context("Missing render count")?;
+    Ok(json!({
+        "peakMs": peak as f64 / 1e6,
+        "totalMs": total as f64 / 1e6,
+        "calls": calls
+    }))
+}
+
+// Color targets include picture tiles and other offscreen surfaces. Draw
+// timings describe CPU time spent inside GL, including any driver waits.
+fn tile_costs(peak: &Value) -> Result<Value> {
+    let draws = peak["drawCalls"].as_array().context("Missing draws")?;
+    ensure!(
+        peak["draws"].as_u64() == Some(draws.len() as u64),
+        "Partial shader trace"
+    );
+    let mut costs = json!({
+        "color": peak["colorTargets"].as_u64().context("Missing color targets")?,
+        "alpha": peak["alphaTargets"].as_u64().context("Missing alpha targets")?,
+        "calls": draws.len()
+    });
+    for family in ["composite", "brush_solid", "ps_quad_textured"] {
+        let [first, reuse, _] = shader_costs(peak, family)?;
+        let count = draws.iter().filter(|d| d["family"] == family).count();
+        costs[family] = json!({
+            "calls": count,
+            "firstMs": first as f64 / 1e6,
+            "reuseMs": reuse as f64 / 1e6,
+            "totalMs": (first as f64 + reuse as f64) / 1e6
+        });
+    }
+    Ok(costs)
 }
 
 #[cfg(target_os = "linux")]
-fn check_draw_pixels(row: &Value) -> Result<()> {
+fn check_draw_pixels(row: &Value, [control, candidate]: [&str; 2]) -> Result<()> {
     for (pixels, size) in [("pixels", "size"), ("repeatPixels", "repeatSize")] {
-        let control = &row["off"];
         ensure!(
-            control[pixels].is_string() && control[size].is_array(),
-            "Missing draw control"
+            row[control][pixels].is_string()
+                && row[control][size].is_array()
+                && row[control][pixels] == row[candidate][pixels]
+                && row[control][size] == row[candidate][size],
+            "{candidate} changed {pixels} or capture was missing"
         );
-        for mode in DRAW_POLICIES {
-            ensure!(
-                row[mode][pixels] == control[pixels] && row[mode][size] == control[size],
-                "{mode} changed {pixels}"
-            );
-        }
     }
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
+const CLEAR_TRIALS: usize = 30;
+
+#[cfg(target_os = "linux")]
+fn paired_metric(rows: &[Value], [control, candidate]: [&str; 2], key: &str) -> Option<Value> {
+    let mut before = Vec::new();
+    let mut after = Vec::new();
+    let mut deltas = Vec::new();
+    for row in rows {
+        let read = |mode: &str| row[mode].pointer(key)?.as_f64();
+        if let (Some(a), Some(b)) = (read(control), read(candidate)) {
+            before.push(a);
+            after.push(b);
+            deltas.push(b - a);
+        }
+    }
+    if deltas.is_empty() {
+        return None;
+    }
+    deltas.sort_by(f64::total_cmp);
+    let n = deltas.len();
+    // For 30 continuous independent paired differences, ranks 10 and 21
+    // give a two-sided 95.7% sign interval for the population median.
+    let interval = (n == CLEAR_TRIALS).then(|| [deltas[9], deltas[20]]);
+    Some(json!({
+        "pairs": n,
+        "wins": deltas.iter().filter(|&&v| v < 0.0).count(),
+        "control": scorch_bench::median(before),
+        "candidate": scorch_bench::median(after),
+        "interval": interval,
+        "delta": scorch_bench::median(deltas)
+    }))
+}
+
+#[cfg(target_os = "linux")]
 fn draw_profiles(a: &Args, sites: &[(&str, &str)], report: &mut fs::File) -> Result<()> {
     use std::io::Write;
-    writeln!(report, "\n## Software draw policies (unscored)\n")?;
-    writeln!(report, "Off uses the default. Clear uses scissored clears in place of cache quads. Batch searches 32 recent opaque batches instead of 10. Both combines them. Separate processes, no shader queries or program cache. Medians in ms or counts. Paired deltas compare each trial to off, with negative values indicating less time. See draws.json.\n")?;
-    writeln!(report, "|Site|Policy|n|Settled|Peak|Draw|Calls|Binds|Clear|Repeat peak|Paired settled delta|Paired peak delta|Paired repeat delta|")?;
-    writeln!(report, "|---|---|{}", "---:|".repeat(11))?;
     let mut trials = Vec::new();
-    for &(site, origin) in sites {
-        let local = matches!(site, "atlas" | "rgb");
-        let start = trials.len();
-        'trial: for trial in 0..8 {
-            let order = draw_order(trial);
-            let mut row = json!({"site":site, "trial":trial, "order":order});
-            for mode in order {
-                match diagnostic_visit(&a.scorch, origin, site, mode, None) {
-                    Ok(visit) => row[mode] = visit,
-                    Err(error) if local => return Err(error.context(format!("{site} {mode}"))),
-                    Err(_) => {
-                        println!("::warning::Incomplete draw trial {trial} on {site} ({mode})");
-                        continue 'trial;
+    let mut summary = json!({});
+    for (modes, count, title) in [
+        (CLEAR_PAIR, CLEAR_TRIALS, "Direct cache clears"),
+        (TILE_PAIR, 8, "Taller picture tiles"),
+    ] {
+        let [control, candidate] = modes;
+        writeln!(report, "\n## {title} (unscored)\n")?;
+        if modes == CLEAR_PAIR {
+            writeln!(report, "Off versus clear in fresh processes, with stage timers only. No GL wrapper, program cache or wider batch search. First and repeat peaks are the longest render calls per visit. Settled includes startup and WebDriver setup on the first visit.\n")?;
+        } else {
+            writeln!(report, "1024 × 512 versus 1024 × 768 with the original clear policy. Both use GL tracing. Shader timings and render target counts cover the longest render only. Color targets include picture tiles and other offscreen surfaces.\n")?;
+        }
+        writeln!(report, "Medians in ms unless labelled. Totals sum all render calls in a visit. Negative paired deltas indicate lower values for the candidate. Wins count strictly lower values. The interval uses the 10th and 21st ordered differences for complete sets of 30 pairs. Missing paint timings are excluded in pairs.\n")?;
+        write!(report, "|Site|Metric|Pairs|{control}|{candidate}|")?;
+        writeln!(report, "Delta|Wins|Interval|")?;
+        writeln!(report, "|---|---|---:|---:|---:|---:|---:|---:|")?;
+        for &(site, origin) in sites {
+            let local = matches!(site, "atlas" | "rgb");
+            let start = trials.len();
+            // Alternate by completed pairs. Retry a whole live pair when a
+            // visit fails, preserving equal counts in both run orders.
+            'attempt: for attempt in 0..count + 4 {
+                let trial = trials.len() - start;
+                if trial == count {
+                    break;
+                }
+                let mut order = modes;
+                if trial % 2 == 1 {
+                    order.reverse();
+                }
+                let mut row = json!({
+                    "site": site, "trial": trial, "attempt": attempt, "order": order
+                });
+                for mode in order {
+                    match diagnostic_visit(&a.scorch, origin, site, mode, None) {
+                        Ok(visit) => row[mode] = visit,
+                        Err(error) if local => {
+                            return Err(error.context(format!("{site} {mode}")));
+                        }
+                        Err(_) => {
+                            println!("::warning::Incomplete {site} pair {attempt} ({mode})");
+                            continue 'attempt;
+                        }
                     }
                 }
-            }
-            if local {
-                check_draw_pixels(&row).with_context(|| format!("{site} draw trial {trial}"))?;
-            }
-            trials.push(row);
-        }
-        scorch_bench::save(a.output.join("draws.json"), &json!(trials))?;
-        let rows = &trials[start..];
-        if rows.is_empty() {
-            println!("::warning::No complete draw trials for {site}");
-            continue;
-        }
-        for mode in DRAW_POLICIES {
-            write!(report, "|{site}|{mode}|{}|", rows.len())?;
-            for (field, delta) in [
-                ("/launchToSettledMs", false),
-                ("/gl/peak/elapsedNs", false),
-                ("/gl/peak/drawNs", false),
-                ("/gl/peak/draws", false),
-                ("/gl/peak/binds", false),
-                ("/gl/peak/clearNs", false),
-                ("/repeatGl/peak/elapsedNs", false),
-                ("/launchToSettledMs", true),
-                ("/gl/peak/elapsedNs", true),
-                ("/repeatGl/peak/elapsedNs", true),
-            ] {
-                let mut values = Vec::new();
-                for row in rows {
-                    let read = |name: &str| {
-                        row[name]
-                            .pointer(field)
-                            .and_then(Value::as_f64)
-                            .context("Missing draw metric")
-                    };
-                    let baseline = if delta { read("off")? } else { 0.0 };
-                    values.push(read(mode)? - baseline);
+                if local {
+                    check_draw_pixels(&row, modes)
+                        .with_context(|| format!("{site} {candidate} trial {trial}"))?;
                 }
-                let scale = if field.ends_with("Ns") { 1e6 } else { 1.0 };
-                write!(report, "{:.3}|", scorch_bench::median(values) / scale)?;
+                trials.push(row);
             }
-            writeln!(report)?;
+            scorch_bench::save(a.output.join("draws.json"), &json!(trials))?;
+            let rows = &trials[start..];
+            if rows.len() < count {
+                let done = rows.len();
+                println!("::warning::Only {done} of {count} {site} {candidate} pairs");
+            }
+            let mut metrics = vec![
+                ("First peak", "/render/peakMs"),
+                ("Repeat peak", "/repeatRender/peakMs"),
+                ("First total", "/render/totalMs"),
+                ("Repeat total", "/repeatRender/totalMs"),
+                ("First render calls", "/render/calls"),
+                ("Repeat render calls", "/repeatRender/calls"),
+                ("First FCP", "/fcpMs"),
+                ("Repeat FCP", "/repeatFcpMs"),
+                ("First load", "/loadMs"),
+                ("Navigation", "/navigationMs"),
+                ("First settled", "/launchToSettledMs"),
+                ("Repeat settled", "/repeatSettledMs"),
+                ("RSS MiB", "/rssMiB"),
+            ];
+            if modes == TILE_PAIR {
+                metrics.extend([
+                    ("Color targets", "/tiles/color"),
+                    ("Alpha targets", "/tiles/alpha"),
+                    ("Draw calls", "/tiles/calls"),
+                    ("Composite calls", "/tiles/composite/calls"),
+                    ("Composite first", "/tiles/composite/firstMs"),
+                    ("Composite reuse", "/tiles/composite/reuseMs"),
+                    ("Composite total", "/tiles/composite/totalMs"),
+                    ("Solid brush", "/tiles/brush_solid/totalMs"),
+                    ("Textured quad", "/tiles/ps_quad_textured/totalMs"),
+                ]);
+            }
+            for (label, key) in metrics {
+                let Some(stat) = paired_metric(rows, modes, key) else {
+                    writeln!(report, "|{site}|{label}|0|–|–|–|–|–|")?;
+                    continue;
+                };
+                let interval = match stat["interval"].as_array() {
+                    Some(v) => {
+                        let lo = v[0].as_f64().unwrap();
+                        let hi = v[1].as_f64().unwrap();
+                        format!("{lo:.3} to {hi:.3}")
+                    }
+                    None => "–".into(),
+                };
+                writeln!(
+                    report,
+                    "|{site}|{label}|{}|{:.3}|{:.3}|{:.3}|{}|{interval}|",
+                    stat["pairs"],
+                    stat["control"].as_f64().unwrap(),
+                    stat["candidate"].as_f64().unwrap(),
+                    stat["delta"].as_f64().unwrap(),
+                    stat["wins"]
+                )?;
+                summary[candidate][site][label] = stat;
+            }
+            scorch_bench::save(a.output.join("draw-summary.json"), &summary)?;
         }
     }
     writeln!(report, "\nAll local first and repeat pixels matched.")?;
@@ -1474,39 +1622,78 @@ mod tests {
         for mode in MODES {
             assert!(!environment(mode).contains_key("SCORCH_EXPERIMENTAL_DRAW"));
             assert!(!environment(mode).contains_key("SCORCH_BENCH_SHADERS"));
-            assert!(!DRAW_POLICIES.contains(&mode));
+            assert!(!CLEAR_PAIR.contains(&mode));
+            assert!(!TILE_PAIR.contains(&mode));
         }
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn draw_trials_balance_order_and_verify_each_visit() {
-        let mut pairs = BTreeSet::new();
-        let mut row = json!({});
-        for i in 0..4 {
-            let mut positions = BTreeSet::new();
-            for trial in 0..4 {
-                let order = draw_order(trial);
-                positions.insert(order[i]);
-                if i > 0 {
-                    pairs.insert((order[i - 1], order[i]));
-                }
+    fn draw_trials_verify_both_visits() {
+        for modes in [CLEAR_PAIR, TILE_PAIR] {
+            let mut row = json!({});
+            for mode in modes {
+                row[mode] = json!({
+                    "pixels":"first", "size":[800,600],
+                    "repeatPixels":"again", "repeatSize":[800,600]
+                });
             }
-            assert_eq!(positions.len(), 4);
+            check_draw_pixels(&row, modes).unwrap();
+            for field in ["size", "pixels", "repeatSize", "repeatPixels"] {
+                let mut changed = row.clone();
+                changed[modes[1]][field] = Value::Null;
+                assert!(check_draw_pixels(&changed, modes).is_err());
+            }
         }
-        assert_eq!(pairs.len(), 12);
-        for mode in DRAW_POLICIES {
-            row[mode] = json!({
-                "pixels":"first", "size":[800,600],
-                "repeatPixels":"again", "repeatSize":[800,600]
-            });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn paired_metrics_use_within_trial_differences_and_exclude_missing_pairs() {
+        let mut rows = Vec::new();
+        for i in 0..30 {
+            let baseline = if i < 10 { 100 } else { 200 };
+            let time = baseline + 8 - i;
+            rows.push(json!({"off":{"ms":baseline}, "clear":{"ms":time}}));
         }
-        check_draw_pixels(&row).unwrap();
-        for field in ["size", "pixels", "repeatSize", "repeatPixels"] {
-            let mut changed = row.clone();
-            changed["both"][field] = Value::Null;
-            assert!(check_draw_pixels(&changed).is_err());
+        let stats = paired_metric(&rows, CLEAR_PAIR, "/ms").unwrap();
+        assert_eq!(stats["pairs"], 30);
+        assert_eq!(stats["wins"], 21);
+        assert_eq!(stats["delta"], -6.5);
+        assert_eq!(stats["interval"], json!([-12.0, -1.0]));
+        rows[29]["off"]["ms"] = Value::Null;
+        let sparse = paired_metric(&rows, CLEAR_PAIR, "/ms").unwrap();
+        assert_eq!(sparse["pairs"], 29);
+        assert_eq!(sparse["wins"], 20);
+        assert_eq!(sparse["delta"], -6.0);
+        assert!(sparse["interval"].is_null());
+        assert!(paired_metric(&rows, CLEAR_PAIR, "/missing").is_none());
+    }
+
+    #[test]
+    fn tile_probe_tracks_targets_and_separates_first_and_reused_shaders() {
+        let trace = "ScorchGL render 5000000 0 0 0 0 3000000 0 0 0 0 2 2000000 0 0 0 0 0 0 \
+                     targets=3:1 elements=2000000:composite:first elements=1000000:composite:reuse";
+        let peak = gl_trace(trace).unwrap();
+        let costs = tile_costs(&peak["peak"]).unwrap();
+        assert_eq!(costs["color"], 3);
+        assert_eq!(costs["alpha"], 1);
+        assert_eq!(costs["composite"]["calls"], 2);
+        assert_eq!(costs["composite"]["firstMs"], 2.0);
+        assert_eq!(costs["composite"]["reuseMs"], 1.0);
+        assert_eq!(costs["composite"]["totalMs"], 3.0);
+        assert_eq!(costs["ps_quad_textured"]["calls"], 0);
+        for bad in ["targets=3:1 targets=1:1", "targets=bad:1", "targets=1"] {
+            assert!(gl_trace(&trace.replace("targets=3:1", bad)).is_err());
         }
+        let old = gl_trace(&trace.replace("targets=3:1 ", "")).unwrap();
+        assert!(tile_costs(&old["peak"]).is_err());
+        let stages = stage_totals("ScorchStage paint.render 1250000 0").unwrap();
+        let metrics = render_metrics(&stages).unwrap();
+        assert_eq!(metrics["peakMs"], 1.25);
+        assert_eq!(metrics["totalMs"], 1.25);
+        assert_eq!(metrics["calls"], 1);
+        assert!(render_metrics(&json!({})).is_err());
     }
 
     #[test]
