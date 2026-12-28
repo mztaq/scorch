@@ -504,7 +504,6 @@ fn benchmark(
 const STAGES: &[&str] = &[
     "image.decode",
     "image.static",
-    "image.rgbRead",
     "reuse.rgb",
     "image.convert",
     "image.frame",
@@ -521,7 +520,6 @@ const STAGES: &[&str] = &[
     "paint.screenshots",
     "paint.clear",
     "layout.reflow",
-    "layout.display",
     "paint.update",
     "paint.render",
     "paint.coalesced",
@@ -543,9 +541,47 @@ const STAGES: &[&str] = &[
     "native.rect",
 ];
 
+// Keep these separate so older builds still report comparable copy totals.
+const PIPELINE: &[&str] = &[
+    "input.queue",
+    "input.reuse",
+    "input.copy",
+    "image.png",
+    "image.jpeg",
+    "image.webp",
+    "image.gif",
+    "image.bmp",
+    "image.ico",
+    "image.other",
+    "image.read",
+    "image.rgbRead",
+    "svg.queue",
+    "svg.filtered",
+    "svg.masked",
+    "svg.embedded",
+    "svg.complex",
+    "svg.text",
+    "svg.paths",
+    "svg.hit",
+    "svg.join",
+    "svg.cancel",
+    "layout.skip",
+    "layout.query",
+    "layout.render",
+    "layout.scroll",
+    "layout.style",
+    "layout.boxes",
+    "layout.partial",
+    "layout.retry",
+    "layout.full",
+    "layout.stack",
+    "layout.display",
+];
+
 fn stage_totals(log: &str) -> Result<Value> {
     // Only fixed names and numeric counters leave the process log.
-    let mut totals = vec![[0u64; 4]; STAGES.len()];
+    let names = STAGES.iter().chain(PIPELINE);
+    let mut totals = vec![[0u64; 4]; STAGES.len() + PIPELINE.len()];
     let mut render_ns = Vec::new();
     let mut frames = Vec::new();
     let mut pending_bytes = 0u64;
@@ -556,7 +592,7 @@ fn stage_totals(log: &str) -> Result<Value> {
         };
         let mut fields = record.split_whitespace();
         let name = fields.next().context("Missing stage")?;
-        let Some(i) = STAGES.iter().position(|&s| s == name) else {
+        let Some(i) = names.clone().position(|&s| s == name) else {
             continue;
         };
         let ns = fields.next().context("Missing duration")?.parse::<u64>()?;
@@ -595,7 +631,7 @@ fn stage_totals(log: &str) -> Result<Value> {
     let mut stages = json!({});
     let mut copies = 0u64;
     let mut allocations = 0u64;
-    for (&name, [calls, total, max, bytes]) in STAGES.iter().zip(totals) {
+    for (&name, [calls, total, max, bytes]) in names.zip(totals) {
         if calls == 0 {
             continue;
         }
@@ -1129,6 +1165,38 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         }),
         "No valid Atlas stage profiles"
     );
+    writeln!(report, "\n## Image and layout breakdown\n")?;
+    writeln!(report, "Default mode. Medians across valid visits, including zeros. Peak is the longest call per visit. Format times include conversion. SVG draw classes use the first match among filters, masks or clips, embedded images, traversal limit, text and paths. Layout goals overlap their phases. Skip, retry, hit, join and cancel are counters. Input copies are separate from the pixel copy total.\n")?;
+    writeln!(report, "|Site|Stage|Visits with calls|Calls|Total ms|Peak ms|KiB|")?;
+    writeln!(report, "|---|---|---:|---:|---:|---:|---:|")?;
+    for &(site, _) in &sites {
+        let rows: Vec<_> = samples
+            .iter()
+            .filter(|r| r["site"] == site && r["mode"] == "default" && r["missing"] != true)
+            .collect();
+        for &name in PIPELINE {
+            let active = rows.iter().filter(|r| !r["stages"][name].is_null()).count();
+            if active == 0 {
+                continue;
+            }
+            let median = |field: &str| {
+                let values = rows
+                    .iter()
+                    .map(|r| r["stages"][name][field].as_f64().unwrap_or(0.0))
+                    .collect();
+                scorch_bench::median(values)
+            };
+            let visits = rows.len();
+            let calls = median("calls");
+            let total = median("totalNs") / 1e6;
+            let peak = median("maxNs") / 1e6;
+            let kib = median("bytes") / 1024.0;
+            writeln!(
+                report,
+                "|{site}|{name}|{active}/{visits}|{calls:.1}|{total:.3}|{peak:.3}|{kib:.1}|"
+            )?;
+        }
+    }
     let native = glyph_probe(&a.scorch, local, "default")?;
     let reference = glyph_probe(&a.scorch, local, "reference")?;
     let probe = json!({"default":native,"reference":reference});
@@ -1799,6 +1867,33 @@ mod tests {
             assert!(!environment(m).contains_key("SCORCH_BENCH_GL"));
         }
     }
+    #[test]
+    fn pipeline_stages_keep_peak_time_and_separate_input_from_pixel_copies() {
+        let row = stage_totals(concat!(
+            "ScorchStage input.copy 2 100\n",
+            "ScorchStage input.reuse 1 50\n",
+            "ScorchStage image.png 300 100\n",
+            "ScorchStage image.png 100 50\n",
+            "ScorchStage svg.filtered 500 4000\n",
+            "ScorchStage svg.join 1 0\n",
+            "ScorchStage layout.full 700 0\n",
+            "ScorchStage layout.retry 1 0\n",
+            "ScorchStage svg.unknown 10 42\n",
+        ))
+        .unwrap();
+        let stages = &row["stages"];
+        assert_eq!(stages["image.png"]["maxNs"], 300);
+        assert_eq!(stages["image.png"]["totalNs"], 400);
+        assert_eq!(stages["image.png"]["bytes"], 150);
+        assert_eq!(stages["svg.filtered"]["bytes"], 4000);
+        assert_eq!(stages["svg.join"]["calls"], 1);
+        assert_eq!(stages["layout.full"]["totalNs"], 700);
+        assert_eq!(stages["layout.retry"]["calls"], 1);
+        assert!(stages["svg.unknown"].is_null());
+        assert_eq!(stages["input.copy"]["bytes"], 100);
+        assert_eq!(row["copiedBytes"], 0);
+    }
+
     #[test]
     fn profile_counts_only_known_events_and_separates_reuse() {
         let log = "ignored ScorchStage copy.rect 100 50\nScorchStage unknown 4 99\n\

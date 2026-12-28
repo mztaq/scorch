@@ -19,7 +19,11 @@ fn oracle(bytes: &mut [u8]) -> bool {
 fn rgb_decoder_reuses_its_allocation_without_padding_the_input() {
     use ignite_render::convert::{finish_rgb, rgb_buffer};
     let enabled = ignite_native::pixels::supported() && !ignite_render::reference();
-    for pixels in (64..=321).chain(2047..=2065).chain(65535..=65537) {
+    let sizes = (64..=321)
+        .chain(2047..=2065)
+        .chain(65535..=65570)
+        .chain([2_097_151, 2_097_152, 2_097_153]);
+    for pixels in sizes {
         let Some(mut data) = rgb_buffer(pixels, 1) else {
             assert!(!enabled);
             continue;
