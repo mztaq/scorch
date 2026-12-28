@@ -163,6 +163,9 @@ fn proof(m: &str, log: &str) -> Result<Value> {
         let actual = markers(log, "ScorchUpload ").collect::<BTreeSet<_>>();
         let verified = actual == BTreeSet::from([expected]);
         ensure!(verified, "Unexpected texture upload policy");
+        let draw = markers(log, "ScorchDraw ").collect::<BTreeSet<_>>();
+        ensure!(draw == BTreeSet::from(["clear"]), "Expected direct clears");
+        out["draw"] = json!("clear");
         out["upload"] = json!(expected);
     }
     for (k, msg) in [
@@ -759,6 +762,19 @@ fn program_counts(log: &str) -> Value {
     counts
 }
 
+// Both live workloads are image-rich. A single-image response was served
+// in place of the W3 page during an earlier run. Compare only complete
+// documents with the same title and image count, without storing titles.
+fn live_draw_document(page: &Value) -> Result<Value> {
+    let title = page["title"].as_str().context("Missing title")?;
+    let images = page["images"].as_u64().context("Missing image count")?;
+    ensure!(
+        images > 1 && page["decoded"] == images && page["broken"] == 0,
+        "Incomplete live draw workload"
+    );
+    Ok(json!({"titleHash":digest(title.as_bytes()), "images":images}))
+}
+
 fn diagnostic_visit(
     binary: &Path,
     origin: &str,
@@ -774,7 +790,8 @@ fn diagnostic_visit(
     let repeat_visit = profile_gl || draw_policy;
     let mut env = environment(if repeat_visit { "default" } else { mode });
     let policy = if mode == "standard" { "off" } else { mode };
-    if draw_policy {
+    // Exercise the actual default. The log must still prove it selected clear.
+    if draw_policy && mode != "clear" {
         env.insert("SCORCH_EXPERIMENTAL_DRAW".into(), policy.into());
     }
     if profile_gl {
@@ -801,6 +818,7 @@ fn diagnostic_visit(
     let nav = browser.navigate(&url, 60)?;
     let page = Case::settled(&browser, origin, site == "atlas")?;
     let settled_ms = launch.elapsed().as_secs_f64() * 1000.0;
+    let live_draw = draw_policy && !matches!(site, "rgb" | "atlas");
     let end = usize::try_from(fs::metadata(&log)?.len())?;
     let bytes = fs::read(&log)?;
     let trace = bytes.get(start..end).context("Incomplete trace")?;
@@ -822,6 +840,9 @@ fn diagnostic_visit(
         let rss = memory["VmRSS"].as_f64().context("Missing draw RSS")?;
         totals["rssMiB"] = json!(rss / 1024.0);
         totals["render"] = render_metrics(&totals)?;
+        if live_draw {
+            totals["drawDocument"] = live_draw_document(&page)?;
+        }
         if !profile_gl {
             ensure!(!log.contains("ScorchGL "), "Unexpected GL timing");
         }
@@ -877,6 +898,12 @@ fn diagnostic_visit(
         let repeat = String::from_utf8_lossy(repeat);
         if profile_gl {
             totals["repeatGl"] = gl_trace(&repeat)?;
+        }
+        if live_draw {
+            ensure!(
+                live_draw_document(&page)? == totals["drawDocument"],
+                "Live document changed on repeat"
+            );
         }
         if draw_policy {
             totals["repeatRender"] = render_metrics(&stage_totals(&repeat)?)?;
@@ -1156,8 +1183,8 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
     shader_report(&profiles, &sites, &mut report)?;
     #[cfg(target_os = "linux")]
     {
-        program_profiles(a, &sites, &mut report)?;
         draw_profiles(a, &sites, &mut report)?;
+        program_profiles(a, &sites, &mut report)?;
     }
     Ok(())
 }
@@ -1326,6 +1353,7 @@ fn draw_profiles(a: &Args, sites: &[(&str, &str)], report: &mut fs::File) -> Res
         } else {
             writeln!(report, "1024 × 512 versus 1024 × 768 with the original clear policy. Both use GL tracing. Shader timings and render target counts cover the longest render only. Color targets include picture tiles and other offscreen surfaces.\n")?;
         }
+        writeln!(report, "Live pairs require matching titles and image counts with all images decoded, including on repeat visits.\n")?;
         writeln!(report, "Medians in ms unless labelled. Totals sum all render calls in a visit. Negative paired deltas indicate lower values for the candidate. Wins count strictly lower values. The interval uses the 10th and 21st ordered differences for complete sets of 30 pairs. Missing paint timings are excluded in pairs.\n")?;
         write!(report, "|Site|Metric|Pairs|{control}|{candidate}|")?;
         writeln!(report, "Delta|Wins|Interval|")?;
@@ -1362,6 +1390,10 @@ fn draw_profiles(a: &Args, sites: &[(&str, &str)], report: &mut fs::File) -> Res
                 if local {
                     check_draw_pixels(&row, modes)
                         .with_context(|| format!("{site} {candidate} trial {trial}"))?;
+                }
+                if !local && row[control]["drawDocument"] != row[candidate]["drawDocument"] {
+                    println!("::warning::Different documents on {site} pair {attempt}");
+                    continue;
                 }
                 trials.push(row);
             }
@@ -1838,13 +1870,31 @@ mod tests {
         }
     }
     #[test]
+    fn live_draw_documents_require_complete_matching_workloads() {
+        let mut page = json!({"title":"page", "images":15, "decoded":15, "broken":0});
+        let original = live_draw_document(&page).unwrap();
+        assert!(original.get("title").is_none());
+        page["title"] = json!("other");
+        assert_ne!(live_draw_document(&page).unwrap(), original);
+        page["broken"] = json!(1);
+        assert!(live_draw_document(&page).is_err());
+        page["broken"] = json!(0);
+        page["decoded"] = json!(1);
+        assert!(live_draw_document(&page).is_err());
+        page["images"] = json!(1);
+        assert!(live_draw_document(&page).is_err());
+    }
+
+    #[test]
     fn upload_comparison_changes_one_setting_and_requires_proof() {
         let mut env = environment("immediate");
         assert_eq!(env.remove("SCORCH_BENCH_IMMEDIATE").as_deref(), Some("1"));
         assert_eq!(env, environment("default"));
         let render = "Scorch Render benchmark: optimized\n";
-        let pbo = format!("{render}ScorchUpload pbo\n");
-        let direct = format!("{render}ScorchUpload immediate\n");
+        let pbo = format!("{render}ScorchUpload pbo\nScorchDraw clear\n");
+        let direct = format!("{render}ScorchUpload immediate\nScorchDraw clear\n");
+        assert!(proof("default", &pbo.replace("clear", "off")).is_err());
+        assert!(proof("default", &pbo.replace("ScorchDraw clear", "")).is_err());
         assert_eq!(proof("default", &pbo).unwrap()["upload"], "pbo");
         assert_eq!(proof("immediate", &direct).unwrap()["upload"], "immediate");
         assert!(proof("default", &direct).is_err());
@@ -1904,8 +1954,10 @@ mod tests {
         for m in ["servo", "reference"] {
             assert!(proof(m, render).is_err());
         }
+        let default = format!("{render}ScorchUpload pbo\nScorchDraw clear\n");
+        assert_eq!(proof("default", &default).unwrap()["draw"], "clear");
         for item in [flow, graph, cache] {
-            assert!(proof("default", &format!("{render}ScorchUpload pbo\n{item}")).is_err());
+            assert!(proof("default", &format!("{default}{item}")).is_err());
         }
     }
     #[test]
