@@ -1100,10 +1100,16 @@ fn program_profiles(a: &Args, sites: &[(&str, &str)], report: &mut fs::File) -> 
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
-    writeln!(report, "\n## WebRender program cache experiment (unscored)\n")?;
+    writeln!(
+        report,
+        "\n## WebRender program cache experiment (unscored)\n"
+    )?;
     writeln!(report, "Fresh processes. Prime includes writes to an empty directory. Reuse reads that directory. Driver caches stay enabled throughout. Medians in ms or counts. Settled starts before launch and includes WebDriver setup. GL times refer to the longest render. Program GL includes binary transfers and status queries. Loads include startup. Nav loads exclude startup. See programs.json.\n")?;
     writeln!(report, "|Site|Cache|n|Startup|Navigation|Settled|Peak|Compile|Link|Program GL|Draw|Repeat peak|Stores|Loads|Nav loads|Misses|Skipped|")?;
-    writeln!(report, "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")?;
+    writeln!(
+        report,
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    )?;
     let mut trials = Vec::new();
     for &(site, origin) in sites {
         let local = matches!(site, "atlas" | "rgb");
@@ -1138,7 +1144,10 @@ fn program_profiles(a: &Args, sites: &[(&str, &str)], report: &mut fs::File) -> 
                 for entry in fs::read_dir(&path)? {
                     let entry = entry?;
                     if entry.file_type()?.is_file()
-                        && entry.file_name().to_string_lossy().starts_with("scorch-wr-v1-")
+                        && entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("scorch-wr-v1-")
                     {
                         let mut bytes = fs::read(entry.path())?;
                         *bytes.last_mut().context("Empty program record")? ^= 1;
@@ -1188,7 +1197,10 @@ fn program_profiles(a: &Args, sites: &[(&str, &str)], report: &mut fs::File) -> 
             writeln!(report)?;
         }
     }
-    writeln!(report, "\nLocal pixels matched with empty, reused and damaged program files.")?;
+    writeln!(
+        report,
+        "\nLocal pixels matched with empty, reused and damaged program files."
+    )?;
     Ok(())
 }
 
