@@ -918,35 +918,19 @@ diff --git a/components/paint/paint.rs b/components/paint/paint.rs
 +        dirty
      }
 
-@@ -765,4 +771,66 @@ impl Paint {
+@@ -765,4 +771,50 @@ impl Paint {
      #[servo_tracing::instrument(skip_all)]
      pub fn handle_messages(&self, mut messages: Vec<PaintMessage>) {
 +        if ignite_render::reference() {
 +            return self.reference_handle_messages(messages);
 +        }
-+        // Only combine neighbors in this one dispatch. Do this before
-+        // removing ready notifications so every other message is a barrier.
-+        // dedup_by passes the later element first and keeps the earlier one.
++        // Collapse adjacent frame requests before removing ready notifications.
++        // Keep each image message in its original transaction and position.
 +        messages.dedup_by(|later, earlier| match (earlier, later) {
 +            (PaintMessage::GenerateFrame(a), PaintMessage::GenerateFrame(b))
 +                if a.len() == 1 && a == b =>
 +            {
 +                let _skipped = servo_base::scorch_profile::span("paint.coalesced", 0);
-+                true
-+            },
-+            (PaintMessage::UpdateImages(a, batch), PaintMessage::UpdateImages(b, next))
-+                if a == b && !batch.is_empty() && next.len() == 1 && batch.len() < 32 =>
-+            {
-+                // External images, animations, canvas epochs and deletions
-+                // retain their own transaction and frame-delay semantics.
-+                let plain = |item: &paint_api::ImageUpdate| matches!(item,
-+                    paint_api::ImageUpdate::AddImage(_, _, paint_api::SerializableImageData::Raw(_), false)
-+                );
-+                if !plain(&next[0]) || !batch.iter().all(plain) {
-+                    return false;
-+                }
-+                batch.push(next.pop().unwrap());
-+                let _joined = servo_base::scorch_profile::span("texture.batched", 0);
 +                true
 +            },
 +            _ => false,

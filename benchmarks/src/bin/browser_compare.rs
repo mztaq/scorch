@@ -522,7 +522,6 @@ const STAGES: &[&str] = &[
     "paint.update",
     "paint.render",
     "paint.coalesced",
-    "texture.batched",
     "texture.submit",
     "texture.raw",
     "texture.replace",
@@ -733,11 +732,11 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
     writeln!(report, "\n## Separate diagnostic visits\n")?;
     writeln!(report, "Median summed milliseconds per visit. Stages overlap. Texture submission measures CPU work, excluding GPU completion. Buffer counts cover instrumented copies, allocations and growth requests. Reference uses this build with the reference renderer. First and peak refer to observed render calls. Fills and opaque SVGs are counts. See stages.json for ordered render durations and individual visits.\n")?;
     writeln!(report, "RGB uses a fixed 1025 × 769 bitmap. Reused KiB counts RGB input sharing its output allocation. SVG surface includes eligibility, allocation and drawing. Frames in stages.json associate submissions with the next render call.\n")?;
-    writeln!(report, "Submits shows texture submission calls. Joined counts adjacent image messages combined before submission. Coalesced counts duplicate frame requests removed before dispatch.\n")?;
-    writeln!(report, "|Site|Mode|Upload|n|Raster decode|Convert|Reused KiB|SVG parse|SVG surface|Alpha scan|Layout|Update|Render|First|Peak|Fills|Opaque SVGs|Texture submit|Copied KiB|Buffers|Submits|Joined|Coalesced|")?;
+    writeln!(report, "Submits shows the number of texture submission calls. Atlas expects one submission per image. Coalesced counts duplicate frame requests removed before dispatch.\n")?;
+    writeln!(report, "|Site|Mode|Upload|n|Raster decode|Convert|Reused KiB|SVG parse|SVG surface|Alpha scan|Layout|Update|Render|First|Peak|Fills|Opaque SVGs|Texture submit|Copied KiB|Buffers|Submits|Coalesced|")?;
     writeln!(
         report,
-        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     )?;
     let mut samples = vec![];
     for &(site, origin) in &sites {
@@ -794,14 +793,13 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 "copiedBytes",
                 "bufferAllocationsOrGrowth",
                 "submits",
-                "texture.batched",
                 "paint.coalesced",
             ] {
-                let batched = matches!(key, "texture.batched" | "paint.coalesced");
+                let coalesced = key == "paint.coalesced";
                 let svg = matches!(key, "native.svgFill" | "texture.svgOpaque");
-                let counter = svg || batched;
+                let counter = svg || coalesced;
                 let render_time = matches!(key, "firstRender" | "peakRender");
-                if rows.is_empty() || (mode == "baseline" && batched) {
+                if rows.is_empty() || (mode == "baseline" && coalesced) {
                     write!(report, "–|")?;
                     continue;
                 }
@@ -832,6 +830,19 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 }
             }
             writeln!(report)?;
+            if site == "atlas" && mode == "default" {
+                ensure!(rows.len() >= 5, "Insufficient Atlas submission samples");
+                for row in &rows {
+                    let raw = row["stages"]["texture.raw"]["calls"].as_u64().unwrap_or(0);
+                    let calls = &row["stages"]["texture.submit"]["calls"];
+                    let submits = calls.as_u64().unwrap_or(0);
+                    ensure!(
+                        raw == 16 && submits == 16,
+                        "Atlas trial {} expected 16 images and submissions, got {raw} and {submits}",
+                        row["trial"]
+                    );
+                }
+            }
             if site == "rgb" {
                 ensure!(rows.len() >= 5, "Insufficient RGB samples for {mode}");
                 let first = samples
