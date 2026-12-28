@@ -682,14 +682,41 @@ fn gl_trace(log: &str) -> Result<Value> {
     Ok(json!({"peak":peak,"phases":calls}))
 }
 
-fn diagnostic_visit(binary: &Path, origin: &str, site: &str, mode: &str) -> Result<Value> {
+fn program_counts(log: &str) -> Value {
+    let mut counts = json!({
+        "enabled":0, "loaded":0, "miss":0, "stored":0, "skipped":0, "rejected":0
+    });
+    for line in log.lines() {
+        if let Some(key) = line.strip_prefix("ScorchProgram ") {
+            if let Some(count) = counts.get_mut(key) {
+                *count = json!(count.as_u64().unwrap() + 1);
+            }
+        }
+    }
+    counts
+}
+
+fn diagnostic_visit(
+    binary: &Path,
+    origin: &str,
+    site: &str,
+    mode: &str,
+    programs: Option<&Path>,
+) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let log = dir.path().join("stages.log");
     let mut env = environment(if mode == "gl" { "default" } else { mode });
     if mode == "gl" {
         env.insert("SCORCH_BENCH_GL".into(), "1".into());
+        if let Some(path) = programs {
+            env.insert(
+                "SCORCH_PROGRAM_CACHE_DIR".into(),
+                path.to_str().context("Non-UTF8 cache path")?.into(),
+            );
+        }
     }
     env.insert("SCORCH_BENCH_STAGES".into(), "1".into());
+    let launch = std::time::Instant::now();
     let browser = Browser::open(binary, binary.parent().unwrap(), env, Some(&log))?;
     let start = usize::try_from(fs::metadata(&log)?.len())?;
     let url = match site {
@@ -699,6 +726,7 @@ fn diagnostic_visit(binary: &Path, origin: &str, site: &str, mode: &str) -> Resu
     };
     let nav = browser.navigate(&url, 60)?;
     let page = Case::settled(&browser, origin, site == "atlas")?;
+    let settled_ms = launch.elapsed().as_secs_f64() * 1000.0;
     let end = usize::try_from(fs::metadata(&log)?.len())?;
     let bytes = fs::read(&log)?;
     let trace = bytes.get(start..end).context("Incomplete trace")?;
@@ -706,6 +734,10 @@ fn diagnostic_visit(binary: &Path, origin: &str, site: &str, mode: &str) -> Resu
     let mut totals = stage_totals(&trace)?;
     if mode == "gl" {
         totals["gl"] = gl_trace(&trace)?;
+        totals["startupMs"] = json!(browser.startup);
+        totals["launchToSettledMs"] = json!(settled_ms);
+        totals["programs"] = program_counts(&String::from_utf8_lossy(&bytes[..end]));
+        totals["navigationPrograms"] = program_counts(&trace);
     }
     // Mode selection happens before navigation. Retain only a fixed label.
     let startup = String::from_utf8_lossy(&bytes[..start]);
@@ -731,6 +763,11 @@ fn diagnostic_visit(binary: &Path, origin: &str, site: &str, mode: &str) -> Resu
             !totals["stages"]["svg.parse"].is_null(),
             "Missing Atlas SVG trace"
         );
+        if mode == "gl" {
+            let (hash, size) = browser.capture(&dir.path().join("atlas.png"))?;
+            totals["pixels"] = json!(hash);
+            totals["size"] = json!(size);
+        }
     }
     if mode == "gl" {
         // Reload in this exact process and context. Exclude setup, the first
@@ -826,7 +863,7 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 } else {
                     &a.scorch
                 };
-                let mut row = match diagnostic_visit(binary, origin, site, mode) {
+                let mut row = match diagnostic_visit(binary, origin, site, mode, None) {
                     Ok(sample) => sample,
                     Err(_) => {
                         println!("::warning::Missing diagnostic visit for {site} {mode} {trial}");
@@ -974,11 +1011,11 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     )?;
     let mut profiles = vec![];
-    for (site, origin) in sites {
+    for &(site, origin) in &sites {
         let mut first = vec![];
         let mut repeat = vec![];
         for trial in 0..6 {
-            match diagnostic_visit(&a.scorch, origin, site, "gl") {
+            match diagnostic_visit(&a.scorch, origin, site, "gl", None) {
                 Ok(mut visit) => {
                     merge(&mut visit, json!({"site":site,"trial":trial}));
                     first.push(visit["gl"]["peak"].clone());
@@ -1006,6 +1043,164 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
             ensure!(first.len() >= 5, "Insufficient local GL traces for {site}");
         }
     }
+    #[cfg(target_os = "linux")]
+    program_profiles(a, &sites, &mut report)?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn validate_program_trial(row: &Value, local: bool) -> Result<()> {
+    let control = &row["off"];
+    let prime = &row["prime"]["programs"];
+    let reuse = &row["reuse"]["programs"];
+    ensure!(control["programs"]["enabled"] == 0, "Contaminated control");
+    ensure!(
+        prime["enabled"].as_u64().unwrap_or(0) > 0
+            && prime["stored"].as_u64().unwrap_or(0) > 0
+            && prime["loaded"] == 0,
+        "Expected an empty, writable program cache"
+    );
+    ensure!(
+        reuse["enabled"].as_u64().unwrap_or(0) > 0
+            && reuse["loaded"].as_u64().unwrap_or(0) > 0
+            && reuse["rejected"] == 0,
+        "Expected accepted program binaries"
+    );
+    if local {
+        for mode in ["prime", "reuse", "damaged"] {
+            if mode == "damaged" && row[mode].is_null() {
+                continue;
+            }
+            ensure!(
+                control["pixels"].is_string()
+                    && control["size"].is_array()
+                    && control["pixels"] == row[mode]["pixels"]
+                    && control["size"] == row[mode]["size"],
+                "Program cache changed {mode} pixels"
+            );
+        }
+    }
+    if !row["damaged"].is_null() {
+        let fallback = &row["damaged"]["programs"];
+        ensure!(
+            fallback["loaded"] == 0
+                && fallback["rejected"] == 0
+                && fallback["miss"].as_u64().unwrap_or(0) > 0
+                && fallback["stored"].as_u64().unwrap_or(0) > 0,
+            "Damaged records should miss and rebuild before GL submission"
+        );
+    }
+    Ok(())
+}
+
+// Run after all other timing. Each arm gets its own browser and profile.
+// Only the program directory crosses from prime to reuse within one trial.
+#[cfg(target_os = "linux")]
+fn program_profiles(a: &Args, sites: &[(&str, &str)], report: &mut fs::File) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    writeln!(
+        report,
+        "\n## WebRender program cache experiment (unscored)\n"
+    )?;
+    writeln!(report, "Fresh processes. Prime includes writes to an empty directory. Reuse reads that directory. Driver caches stay enabled throughout. Medians in ms or counts. Settled starts before launch and includes WebDriver setup. GL times refer to the longest render. Program GL includes binary transfers and status queries. Loads include startup. Nav loads exclude startup. See programs.json.\n")?;
+    writeln!(report, "|Site|Cache|n|Startup|Navigation|Settled|Peak|Compile|Link|Program GL|Draw|Repeat peak|Stores|Loads|Nav loads|Misses|Skipped|")?;
+    writeln!(
+        report,
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    )?;
+    let mut trials = Vec::new();
+    for &(site, origin) in sites {
+        let local = matches!(site, "atlas" | "rgb");
+        let start = trials.len();
+        for trial in 0..6 {
+            let dir = tempfile::tempdir()?;
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700))?;
+            let path = dir.path().canonicalize()?;
+            let mut row = json!({"site":site, "trial":trial});
+            // Balance control versus reuse order, always priming before reuse.
+            let order = if trial % 2 == 0 {
+                ["off", "prime", "reuse"]
+            } else {
+                ["prime", "reuse", "off"]
+            };
+            for mode in order {
+                let cache = (mode != "off").then_some(path.as_path());
+                match diagnostic_visit(&a.scorch, origin, site, "gl", cache) {
+                    Ok(visit) => row[mode] = visit,
+                    Err(error) if local => return Err(error.context(format!("{site} {mode}"))),
+                    Err(_) => {
+                        println!("::warning::Incomplete program trial {trial} on {site} ({mode})");
+                        break;
+                    }
+                }
+            }
+            if order.iter().any(|&mode| row[mode].is_null()) {
+                continue;
+            }
+            if local && trial == 0 {
+                let mut damaged = 0;
+                for entry in fs::read_dir(&path)? {
+                    let entry = entry?;
+                    if entry.file_type()?.is_file()
+                        && entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("scorch-wr-v1-")
+                    {
+                        let mut bytes = fs::read(entry.path())?;
+                        *bytes.last_mut().context("Empty program record")? ^= 1;
+                        fs::write(entry.path(), bytes)?;
+                        damaged += 1;
+                    }
+                }
+                ensure!(damaged > 0, "Missing program files");
+                row["damaged"] = diagnostic_visit(&a.scorch, origin, site, "gl", Some(&path))?;
+            }
+            trials.push(row);
+            scorch_bench::save(a.output.join("programs.json"), &json!(trials))?;
+            validate_program_trial(trials.last().unwrap(), local)
+                .with_context(|| format!("{site} trial {trial}"))?;
+        }
+        let rows = &trials[start..];
+        if rows.is_empty() {
+            println!("::warning::No complete program trials for {site}");
+            continue;
+        }
+        for mode in ["off", "prime", "reuse"] {
+            write!(report, "|{site}|{mode}|{}|", rows.len())?;
+            for field in [
+                "/startupMs",
+                "/navigationMs",
+                "/launchToSettledMs",
+                "/gl/peak/elapsedNs",
+                "/gl/peak/compileNs",
+                "/gl/peak/linkNs",
+                "/gl/peak/programNs",
+                "/gl/peak/drawNs",
+                "/repeatGl/peak/elapsedNs",
+                "/programs/stored",
+                "/programs/loaded",
+                "/navigationPrograms/loaded",
+                "/programs/miss",
+                "/programs/skipped",
+            ] {
+                let values = rows
+                    .iter()
+                    .filter_map(|row| row[mode].pointer(field)?.as_f64())
+                    .collect::<Vec<_>>();
+                ensure!(values.len() == rows.len(), "Missing program metric");
+                let scale = if field.ends_with("Ns") { 1e6 } else { 1.0 };
+                write!(report, "{:.3}|", scorch_bench::median(values) / scale)?;
+            }
+            writeln!(report)?;
+        }
+    }
+    writeln!(
+        report,
+        "\nLocal pixels matched with empty, reused and damaged program files."
+    )?;
     Ok(())
 }
 
@@ -1019,6 +1214,50 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn program_events_are_exact_and_diagnostics_only() {
+        let counts = program_counts(
+            "ScorchProgram loaded\nScorchProgram loaded\nScorchProgram unknown\n\
+             other ScorchProgram loaded\nScorchProgram loaded extra\nScorchProgram rejected\n",
+        );
+        assert_eq!(counts["loaded"], 2);
+        assert_eq!(counts["rejected"], 1);
+        assert_eq!(counts["miss"], 0);
+        assert!(counts.get("unknown").is_none());
+        for mode in MODES {
+            assert!(!environment(mode).contains_key("SCORCH_PROGRAM_CACHE_DIR"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn program_trials_require_reuse_matching_pixels_and_clean_fallback() {
+        let mut row = json!({
+            "off": {"programs":{"enabled":0}},
+            "prime": {"programs":{"enabled":1, "stored":3, "loaded":0}},
+            "reuse": {"programs":{"enabled":1, "loaded":3, "rejected":0}},
+            "damaged": {"programs":{"miss":3, "stored":3, "loaded":0, "rejected":0}}
+        });
+        for mode in ["off", "prime", "reuse", "damaged"] {
+            row[mode]["pixels"] = json!("same");
+            row[mode]["size"] = json!([800, 600]);
+        }
+        validate_program_trial(&row, true).unwrap();
+        for (field, value) in [
+            ("/off/programs/enabled", json!(1)),
+            ("/prime/programs/stored", json!(0)),
+            ("/reuse/programs/loaded", json!(0)),
+            ("/reuse/programs/rejected", json!(1)),
+            ("/damaged/programs/loaded", json!(1)),
+            ("/reuse/pixels", json!("different")),
+            ("/damaged/size", json!([600, 800])),
+        ] {
+            let mut invalid = row.clone();
+            *invalid.pointer_mut(field).unwrap() = value;
+            assert!(validate_program_trial(&invalid, true).is_err(), "{field}");
+        }
+    }
+
     #[test]
     fn gl_peak_keeps_one_frame_and_excludes_updates() {
         let trace = "ScorchGL update 930 0 0 0 900 0 0 0 0 0 0 0 0 0 0 0 0 0\n\

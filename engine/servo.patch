@@ -70,25 +70,48 @@ diff --git a/Cargo.lock b/Cargo.lock
 + "ignite-network",
   "imsz",
   "ipc-channel",
-@@ -9340,4 +9389,6 @@ name = "servo-paint"
+@@ -9340,4 +9389,7 @@ name = "servo-paint"
  version = "0.9.0"
  dependencies = [
 + "ignite-core",
 + "ignite-render",
++ "bincode",
   "bitflags 2.13.2",
   "crossbeam-channel",
-@@ -9413,4 +9464,5 @@ name = "servo-pixels"
+@@ -9346,4 +9398,5 @@ dependencies = [
+  "gleam",
+  "image",
++ "libc",
+  "log",
+  "rayon",
+@@ -9366,7 +9419,9 @@ dependencies = [
+  "servo-webxr",
+  "servo-webxr-api",
++ "sha2 0.11.1",
+  "smallvec",
+  "stylo_traits",
+  "surfman",
++ "tempfile",
+  "tracing",
+  "webrender",
+@@ -9413,4 +9468,5 @@ name = "servo-pixels"
  version = "0.9.0"
  dependencies = [
 + "ignite-render",
   "criterion",
   "euclid",
-@@ -9419,4 +9471,5 @@ dependencies = [
+@@ -9419,4 +9475,5 @@ dependencies = [
   "malloc_size_of_derive",
   "rand 0.10.4",
 + "rayon",
   "serde",
   "servo-base",
+@@ -12178,4 +12235,5 @@ dependencies = [
+  "bitflags 2.13.2",
+  "lazy_static",
++ "serde",
+ ]
+
 diff --git a/components/net/Cargo.toml b/components/net/Cargo.toml
 --- a/components/net/Cargo.toml
 +++ b/components/net/Cargo.toml
@@ -882,13 +905,27 @@ diff --git a/components/paint/Cargo.toml b/components/paint/Cargo.toml
 +ignite-core = { path = "../../@SCORCH_CRATES@/ignite-core", default-features = false }
  bitflags = { workspace = true }
  crossbeam-channel = { workspace = true }
+@@ -59,4 +61,11 @@ webxr-api = { workspace = true, optional = true }
+ wr_malloc_size_of = { workspace = true }
+
++[target.'cfg(target_os = "linux")'.dependencies]
++bincode = "1.3"
++libc = { workspace = true }
++sha2 = { workspace = true }
++tempfile = { workspace = true }
++webrender = { workspace = true, features = ["serialize_program"] }
++
+ [dev-dependencies]
+ surfman = { workspace = true }
 diff --git a/components/paint/lib.rs b/components/paint/lib.rs
 --- a/components/paint/lib.rs
 +++ b/components/paint/lib.rs
-@@ -24,4 +24,5 @@ mod tracing;
+@@ -24,4 +24,7 @@ mod tracing;
  mod paint;
  mod painter;
 +mod ignite_texture;
++#[cfg(target_os = "linux")]
++mod scorch_programs;
  mod pinch_zoom;
  mod pipeline_details;
 diff --git a/components/paint/paint.rs b/components/paint/paint.rs
@@ -1120,19 +1157,30 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        };
          let workers = Some(Arc::new(
              rayon::ThreadPoolBuilder::new()
-@@ -273,5 +383,4 @@ impl Painter {
+@@ -236,4 +346,10 @@ impl Painter {
+             Box::new(RenderNotifier::new(painter_id, paint.paint_proxy.clone())),
+             webrender::WebRenderOptions {
++                #[cfg(target_os = "linux")]
++                cached_programs: if opts::get().shaders_path.is_none() {
++                    crate::scorch_programs::open(&gl_renderer, &*webrender_gl)
++                } else {
++                    None
++                },
+                 // We force the use of optimized shaders here because rendering is broken
+                 // on Android emulators with unoptimized shaders. This is due to a known
+@@ -273,5 +389,4 @@ impl Painter {
          let webrender_document = webrender_api.add_document(rendering_context.size2d().to_i32());
 
 -        let gl_renderer = webrender_gl.get_string(gleam::gl::RENDERER);
          let gl_version = webrender_gl.get_string(gleam::gl::VERSION);
          info!("Running on {gl_renderer} with OpenGL version {gl_version}");
-@@ -291,4 +400,5 @@ impl Painter {
+@@ -291,4 +406,5 @@ impl Painter {
              webrender_document,
              webrender_gl,
 +            gl_profile,
              last_mouse_move_position: None,
              frame_delayer: Default::default(),
-@@ -314,5 +424,6 @@ impl Painter {
+@@ -314,5 +430,6 @@ impl Painter {
      pub(crate) fn perform_updates(&mut self) {
          let mut need_zoom = false;
 -        let scroll_offset_updates: Vec<_> = self
@@ -1140,14 +1188,14 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        let scroll_offset_updates: SmallVec<[ScrollResult; 1]> = self
              .webview_renderers
              .values_mut()
-@@ -329,5 +440,5 @@ impl Painter {
+@@ -329,5 +446,5 @@ impl Painter {
          self.maybe_send_scroll_and_dynamic_property_updates_transaction(
              dynamic_properties_updated,
 -            scroll_offset_updates,
 +            &scroll_offset_updates,
          );
      }
-@@ -414,10 +525,15 @@ impl Painter {
+@@ -414,10 +531,15 @@ impl Painter {
          let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
 
 +        let make_current = servo_base::scorch_profile::span("paint.current", 0);
@@ -1164,7 +1212,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        }
 
          time_profile!(
-@@ -427,13 +543,30 @@ impl Painter {
+@@ -427,13 +549,30 @@ impl Painter {
              || {
                  if let Some(renderer) = self.webrender_renderer.as_mut() {
 +                    let gl = self.gl_profile.as_ref().map(|p| (p, p.begin()));
@@ -1196,7 +1244,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +                    }
                  }
              }
-@@ -448,5 +581,7 @@ impl Painter {
+@@ -448,5 +587,7 @@ impl Painter {
          }
 
 +        let readback = servo_base::scorch_profile::span("paint.screenshots", 0);
@@ -1204,27 +1252,27 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        drop(readback);
          self.send_pending_paint_metrics_messages_after_composite();
      }
-@@ -693,5 +828,5 @@ impl Painter {
+@@ -693,5 +834,5 @@ impl Painter {
          let clip_chain_id = builder.define_clip_chain(None, [root_clip_id]);
          for webview_renderer in self.webview_renderers.values() {
 -            if webview_renderer.hidden() {
 +            if webview_renderer.hidden() || (!ignite_render::reference() && webview_renderer.rect.is_empty()) {
                  continue;
              }
-@@ -738,5 +873,5 @@ impl Painter {
+@@ -738,5 +879,5 @@ impl Painter {
          // frame even though the epoch hasn't changed.
          transaction.set_display_list(WebRenderEpoch(0), built_display_list);
 -        self.update_transaction_with_all_scroll_offsets(transaction);
 +        // The caller replays offsets once after installing all display lists.
          self.add_dynamic_properties_to_transaction(transaction);
      }
-@@ -748,4 +883,5 @@ impl Painter {
+@@ -748,4 +889,5 @@ impl Painter {
          let mut transaction = Transaction::new();
          self.send_root_pipeline_display_list_in_transaction(&mut transaction);
 +        self.update_transaction_with_all_scroll_offsets(&mut transaction);
          self.generate_frame(&mut transaction, RenderReasons::SCENE);
          self.send_transaction(transaction);
-@@ -762,4 +898,7 @@ impl Painter {
+@@ -762,4 +904,7 @@ impl Painter {
      fn update_transaction_with_all_scroll_offsets(&self, transaction: &mut Transaction) {
          for webview_renderer in self.webview_renderers.values() {
 +            if !ignite_render::reference() && (webview_renderer.hidden() || webview_renderer.rect.is_empty()) {
@@ -1232,14 +1280,14 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            }
              for details in webview_renderer.pipelines.values() {
                  for node in details.scroll_tree.nodes.iter() {
-@@ -787,5 +926,5 @@ impl Painter {
+@@ -787,5 +932,5 @@ impl Painter {
          &mut self,
          dynamic_properties_updated: bool,
 -        scroll_offset_updates: Vec<ScrollResult>,
 +        scroll_offset_updates: &[ScrollResult],
      ) {
          if scroll_offset_updates.is_empty() && !dynamic_properties_updated {
-@@ -1003,9 +1142,9 @@ impl Painter {
+@@ -1003,9 +1148,9 @@ impl Painter {
              return;
          };
 -        let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
@@ -1251,7 +1299,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            scroll_result.as_slice(),
          );
      }
-@@ -1146,10 +1285,13 @@ impl Painter {
+@@ -1146,10 +1291,13 @@ impl Painter {
          data: SerializableImageData,
          is_animated_image: bool,
 +        desc: webrender_api::ImageDescriptor,
@@ -1266,20 +1314,20 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +                        crate::ignite_texture::AnimatedTexture::new(Arc::clone(&data), desc));
                  }
                  ImageData::Raw(data)
-@@ -1160,4 +1302,6 @@ impl Painter {
+@@ -1160,4 +1308,6 @@ impl Painter {
 
      pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
 +        let _batch = servo_base::scorch_profile::span("texture.submit", 0);
 +        let mut has_updates = false;
          let mut txn = Transaction::new();
          for update in updates {
-@@ -1171,4 +1315,5 @@ impl Painter {
+@@ -1171,4 +1321,5 @@ impl Painter {
                              data,
                              is_animated_image,
 +                            description,
                          ),
                          None,
-@@ -1184,21 +1329,33 @@ impl Painter {
+@@ -1184,21 +1335,33 @@ impl Painter {
                          self.frame_delayer.update_image(key, epoch);
                      }
 +                    if let Some(entry) = self.animation_image_cache.get_mut(&key) {
@@ -1320,7 +1368,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        }
          if self.frame_delayer.needs_new_frame() {
              self.frame_delayer.set_pending_frame(false);
-@@ -1535,16 +1692,19 @@ impl Painter {
+@@ -1535,16 +1698,19 @@ impl Painter {
          };
 
 -        let Some(hit_test_result) = Self::hit_test_at_point_with_api_and_document(
@@ -1348,7 +1396,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            EmbedderToConstellationMessage::RefreshCursor(pipeline_id),
          ) {
              warn!("Sending event to constellation failed ({:?}).", error);
-@@ -1570,4 +1730,10 @@ impl Painter {
+@@ -1570,4 +1736,10 @@ impl Painter {
      }
 
 +    pub(crate) fn append_webviews_needing_repaint(&self, dirty: &mut Vec<WebViewId>) {
@@ -2417,3 +2465,157 @@ diff --git a/components/layout/display_list/mod.rs b/components/layout/display_l
 +    }
      let mut largest_advance = Au::zero();
      let mut entirely_white_space = true;
+diff --git a/components/paint/scorch_programs.rs b/components/paint/scorch_programs.rs
+new file mode 100644
+--- /dev/null
++++ b/components/paint/scorch_programs.rs
+@@ -0,0 +1,149 @@
++// SPDX-License-Identifier: MPL-2.0
++//! Opt-in llvmpipe experiment. Driver binaries belong in a dedicated, trusted
++//! directory. Never import them from a page, profile download or CI artifact.
++use std::fs::{self, File};
++use std::io::{Read, Write};
++use std::os::fd::AsRawFd;
++use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
++use std::path::PathBuf;
++use std::rc::Rc;
++use std::sync::Arc;
++
++use bincode::Options;
++use gleam::gl;
++use sha2::{Digest, Sha256};
++use webrender::{ProgramBinary, ProgramCache, ProgramCacheObserver, ProgramSourceDigest};
++
++// 256 direct-mapped slots, at most 128 MiB of committed files. A collision
++// costs a miss. Check the complete key before decoding anything.
++const LIMIT: u64 = 512 * 1024;
++const HEADER: usize = 64;
++
++struct Programs {
++    directory: File,
++    uid: u32,
++    driver: String,
++    trace: bool,
++}
++
++pub(crate) fn open(renderer: &str, gl: &dyn gl::Gl) -> Option<Rc<ProgramCache>> {
++    let path = PathBuf::from(std::env::var_os("SCORCH_PROGRAM_CACHE_DIR")?);
++    if !path.is_absolute() || !renderer.starts_with("llvmpipe") {
++        return None;
++    }
++    let directory = File::options().read(true)
++        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path).ok()?;
++    let uid = fs::metadata("/proc/self").ok()?.uid();
++    let meta = directory.metadata().ok()?;
++    if meta.uid() != uid || meta.mode() & 0o077 != 0 {
++        return None;
++    }
++    let version = gl.get_string(gl::VERSION);
++    let supported = version.starts_with("OpenGL ES 3.") ||
++        version.strip_prefix("4.").and_then(|rest| rest.split_whitespace().next())
++            .and_then(|minor| minor.parse::<u32>().ok()).is_some_and(|minor| minor >= 1);
++    if !supported {
++        return None;
++    }
++    let mut formats = [0];
++    // SAFETY: the current GL 4.1+ or ES 3 context returns one GLint for
++    // GL_NUM_PROGRAM_BINARY_FORMATS.
++    #[expect(unsafe_code)]
++    unsafe {
++        gl.get_integer_v(0x87FE, &mut formats);
++    }
++    if formats[0] <= 0 {
++        return None;
++    }
++    let vendor = gl.get_string(gl::VENDOR);
++    let observer = Programs {
++        directory,
++        uid,
++        driver: format!("wr-0.70.1-v1/optimized/{vendor}/{renderer}/{version}"),
++        trace: std::env::var_os("SCORCH_BENCH_STAGES").is_some(),
++    };
++    observer.event("enabled");
++    Some(ProgramCache::new(Some(Box::new(observer))))
++}
++
++impl Programs {
++    fn event(&self, name: &str) {
++        if self.trace {
++            eprintln!("ScorchProgram {name}");
++        }
++    }
++
++    // Pin the verified directory even if its original path gets replaced.
++    fn dir(&self) -> PathBuf {
++        PathBuf::from(format!("/proc/self/fd/{}", self.directory.as_raw_fd()))
++    }
++
++    fn slot(&self, digest: &ProgramSourceDigest) -> (PathBuf, [u8; 32]) {
++        let key: [u8; 32] = Sha256::digest(format!("{}/{digest}", self.driver).as_bytes()).into();
++        (self.dir().join(format!("scorch-wr-v1-{:02x}.bin", key[0])), key)
++    }
++
++    fn store(&self, binary: &ProgramBinary) -> Option<()> {
++        let (path, key) = self.slot(binary.source_digest());
++        let bytes = bincode::DefaultOptions::new().with_fixint_encoding()
++            .with_limit(LIMIT - HEADER as u64).serialize(binary).ok()?;
++        let mut file = tempfile::NamedTempFile::new_in(self.dir()).ok()?;
++        file.write_all(&key).ok()?;
++        file.write_all(&Sha256::digest(&bytes)).ok()?;
++        file.write_all(&bytes).ok()?;
++        file.persist(path).ok()?;
++        Some(())
++    }
++
++    fn load(&self, digest: &ProgramSourceDigest) -> Option<ProgramBinary> {
++        let (path, key) = self.slot(digest);
++        let file = File::options().read(true)
++            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
++        let meta = file.metadata().ok()?;
++        if !meta.is_file() || meta.uid() != self.uid || meta.mode() & 0o077 != 0 ||
++            meta.len() > LIMIT {
++            return None;
++        }
++        let mut record = Vec::with_capacity(meta.len() as usize);
++        file.take(LIMIT + 1).read_to_end(&mut record).ok()?;
++        if record.len() as u64 != meta.len() || record.len() <= HEADER + 20 ||
++            record[..32] != key {
++            return None;
++        }
++        let bytes = &record[HEADER..];
++        // Pinned fixed-width layout: u64 vector length, bytes, u32 format,
++        // u64 digest. Check the allocation size before deserializing.
++        let len = u64::from_le_bytes(bytes[..8].try_into().ok()?);
++        if len != (bytes.len() - 20) as u64 || record[32..HEADER] != Sha256::digest(bytes)[..] {
++            return None;
++        }
++        let binary: ProgramBinary = bincode::DefaultOptions::new().with_fixint_encoding()
++            .with_limit(LIMIT).reject_trailing_bytes().deserialize(bytes).ok()?;
++        (binary.source_digest() == digest).then_some(binary)
++    }
++}
++
++impl ProgramCacheObserver for Programs {
++    fn save_shaders_to_disk(&self, entries: Vec<Arc<ProgramBinary>>) {
++        for entry in entries {
++            self.event(if self.store(&entry).is_some() { "stored" } else { "skipped" });
++        }
++    }
++
++    fn set_startup_shaders(&self, _: Vec<Arc<ProgramBinary>>) {}
++
++    fn try_load_shader_from_disk(&self, digest: &ProgramSourceDigest, cache: &Rc<ProgramCache>) {
++        if let Some(binary) = self.load(digest) {
++            cache.load_program_binary(Arc::new(binary));
++            self.event("loaded");
++        } else {
++            self.event("miss");
++        }
++    }
++
++    fn notify_program_binary_failed(&self, binary: &Arc<ProgramBinary>) {
++        // WebRender falls back to compiling the shader source.
++        self.event("rejected");
++        let _ = fs::remove_file(self.slot(binary.source_digest()).0);
++    }
++}
