@@ -901,7 +901,7 @@ diff --git a/components/paint/paint.rs b/components/paint/paint.rs
  use std::env;
  use std::fs::create_dir_all;
 @@ -385,8 +386,13 @@ impl Paint {
- 
+
      pub fn webviews_needing_repaint(&self) -> Vec<WebViewId> {
 -        self.painters
 -            .iter()
@@ -917,13 +917,40 @@ diff --git a/components/paint/paint.rs b/components/paint/paint.rs
 +        }
 +        dirty
      }
- 
-@@ -765,4 +771,39 @@ impl Paint {
+
+@@ -765,4 +771,66 @@ impl Paint {
      #[servo_tracing::instrument(skip_all)]
      pub fn handle_messages(&self, mut messages: Vec<PaintMessage>) {
 +        if ignite_render::reference() {
 +            return self.reference_handle_messages(messages);
 +        }
++        // Only combine neighbors in this one dispatch. Do this before
++        // removing ready notifications so every other message is a barrier.
++        // dedup_by passes the later element first and keeps the earlier one.
++        messages.dedup_by(|later, earlier| match (earlier, later) {
++            (PaintMessage::GenerateFrame(a), PaintMessage::GenerateFrame(b))
++                if a.len() == 1 && a == b =>
++            {
++                let _skipped = servo_base::scorch_profile::span("paint.coalesced", 0);
++                true
++            },
++            (PaintMessage::UpdateImages(a, batch), PaintMessage::UpdateImages(b, next))
++                if a == b && !batch.is_empty() && next.len() == 1 && batch.len() < 32 =>
++            {
++                // External images, animations, canvas epochs and deletions
++                // retain their own transaction and frame-delay semantics.
++                let plain = |item: &paint_api::ImageUpdate| matches!(item,
++                    paint_api::ImageUpdate::AddImage(_, _, paint_api::SerializableImageData::Raw(_), false)
++                );
++                if !plain(&next[0]) || !batch.iter().all(plain) {
++                    return false;
++                }
++                batch.push(next.pop().unwrap());
++                let _joined = servo_base::scorch_profile::span("texture.batched", 0);
++                true
++            },
++            _ => false,
++        });
 +        // Pull out the `NewWebRenderFrameReady` messages from the list of messages and handle them
 +        // at the end of this function. This prevents overdraw when more than a single message of
 +        // this type of received. In addition, if any of these frames need a repaint, that reflected
@@ -961,14 +988,84 @@ diff --git a/components/paint/paint.rs b/components/paint/paint.rs
 diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 --- a/components/paint/painter.rs
 +++ b/components/paint/painter.rs
-@@ -128,5 +128,5 @@ pub(crate) struct Painter {
+@@ -110,4 +110,5 @@ pub(crate) struct Painter {
+     /// The GL bindings for webrender
+     webrender_gl: Rc<dyn gleam::gl::Gl>,
++    gl_profile: Option<Rc<GlProfile>>,
+
+     /// The last position in the rendered view that the mouse moved over. This becomes `None`
+@@ -128,5 +129,5 @@ pub(crate) struct Painter {
      /// A cache that stores data for all animating images uploaded to WebRender. This is used
      /// for animated images, which only need to update their offset in the data.
 -    animation_image_cache: FxHashMap<ImageKey, Arc<Vec<u8>>>,
 +    animation_image_cache: FxHashMap<ImageKey, crate::ignite_texture::AnimatedTexture>,
 
      /// A [`WebContentAnimator`] used to manage web content-derived animations. Currently this only
-@@ -208,13 +208,30 @@ impl Painter {
+@@ -138,4 +139,49 @@ pub(crate) struct Painter {
+ }
+
++// Only the dedicated GL diagnostic process installs the timing wrapper.
++// Accumulate in memory on the painter thread. Never log a shader, URL,
++// GL object identifier or individual call from the hot path.
++#[derive(Default)]
++struct GlProfile {
++    totals: Cell<[u64; 11]>,
++}
++
++impl GlProfile {
++    fn record(&self, name: &str, elapsed: std::time::Duration) {
++        let ns = elapsed.as_nanos() as u64;
++        let mut t = self.totals.get();
++        let group: usize = match name {
++            "compile_shader" => { t[7] += 1; 0 },
++            "link_program" => { t[8] += 1; 1 },
++            "get_shader_iv" | "get_program_iv" | "program_binary" |
++            "get_program_binary" | "use_program" => 2,
++            "map_buffer" | "map_buffer_range" | "unmap_buffer" |
++            "buffer_data_untyped" | "buffer_sub_data_untyped" => 3,
++            n if n.starts_with("tex_image_") || n.starts_with("tex_sub_image_") => 3,
++            n if n.starts_with("draw_arrays") || n.starts_with("draw_elements") => {
++                t[9] += 1;
++                t[10] = t[10].max(ns);
++                4
++            },
++            "finish" | "flush" | "wait_sync" | "client_wait_sync" => 5,
++            _ => 6,
++        };
++        t[group] += ns;
++        self.totals.set(t);
++    }
++
++    fn begin(&self) -> std::time::Instant {
++        self.totals.set([0; 11]);
++        std::time::Instant::now()
++    }
++
++    fn end(&self, phase: &str, elapsed: std::time::Duration) {
++        let ns = elapsed.as_nanos();
++        let [compile, link, program, transfer, draw, wait, other, compiles, links, draws, peak] =
++            self.totals.get();
++        eprintln!("ScorchGL {phase} {ns} {compile} {link} {program} {transfer} {draw} {wait} {other} {compiles} {links} {draws} {peak}");
++    }
++}
++
+ impl Drop for Painter {
+     fn drop(&mut self) {
+@@ -156,4 +202,13 @@ impl Painter {
+     pub(crate) fn new(rendering_context: Rc<dyn RenderingContext>, paint: &Paint) -> Self {
+         let webrender_gl = rendering_context.gleam_gl_api();
++        let gl_profile = (std::env::var_os("SCORCH_BENCH_GL").is_some_and(|v| v == "1") &&
++            std::env::var_os("SCORCH_BENCH_STAGES").is_some_and(|v| v == "1"))
++            .then(|| Rc::new(GlProfile::default()));
++        let webrender_gl = if let Some(profile) = gl_profile.clone() {
++            gleam::gl::ProfilingGl::wrap(webrender_gl, std::time::Duration::ZERO,
++                move |name, elapsed| profile.record(name, elapsed))
++        } else {
++            webrender_gl
++        };
+
+         // Make sure the gl context is made current.
+@@ -208,13 +263,30 @@ impl Painter {
          // Use same texture upload method as Gecko with ANGLE:
          // https://searchfox.org/mozilla-central/source/gfx/webrender_bindings/src/bindings.rs#1215-1219
 -        let upload_method = if webrender_gl.get_string(RENDERER).starts_with("ANGLE") {
@@ -1001,13 +1098,19 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        };
          let workers = Some(Arc::new(
              rayon::ThreadPoolBuilder::new()
-@@ -273,5 +290,4 @@ impl Painter {
+@@ -273,5 +345,4 @@ impl Painter {
          let webrender_document = webrender_api.add_document(rendering_context.size2d().to_i32());
 
 -        let gl_renderer = webrender_gl.get_string(gleam::gl::RENDERER);
          let gl_version = webrender_gl.get_string(gleam::gl::VERSION);
          info!("Running on {gl_renderer} with OpenGL version {gl_version}");
-@@ -314,5 +330,6 @@ impl Painter {
+@@ -291,4 +362,5 @@ impl Painter {
+             webrender_document,
+             webrender_gl,
++            gl_profile,
+             last_mouse_move_position: None,
+             frame_delayer: Default::default(),
+@@ -314,5 +386,6 @@ impl Painter {
      pub(crate) fn perform_updates(&mut self) {
          let mut need_zoom = false;
 -        let scroll_offset_updates: Vec<_> = self
@@ -1015,14 +1118,14 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        let scroll_offset_updates: SmallVec<[ScrollResult; 1]> = self
              .webview_renderers
              .values_mut()
-@@ -329,5 +346,5 @@ impl Painter {
+@@ -329,5 +402,5 @@ impl Painter {
          self.maybe_send_scroll_and_dynamic_property_updates_transaction(
              dynamic_properties_updated,
 -            scroll_offset_updates,
 +            &scroll_offset_updates,
          );
      }
-@@ -414,10 +431,15 @@ impl Painter {
+@@ -414,10 +487,15 @@ impl Painter {
          let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
 
 +        let make_current = servo_base::scorch_profile::span("paint.current", 0);
@@ -1039,13 +1142,19 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        }
 
          time_profile!(
-@@ -427,4 +449,5 @@ impl Painter {
+@@ -427,13 +505,30 @@ impl Painter {
              || {
                  if let Some(renderer) = self.webrender_renderer.as_mut() {
-+                    let _scorch_paint_update = servo_base::scorch_profile::span("paint.update", 0);
++                    let gl = self.gl_profile.as_ref().map(|p| (p, p.begin()));
++                    let timer = servo_base::scorch_profile::span("paint.update", 0);
                      renderer.update();
++                    let gl = gl.map(|(p, start)| (p, start.elapsed()));
++                    drop(timer);
++                    if let Some((p, elapsed)) = gl {
++                        p.end("update", elapsed);
++                    }
                  }
-@@ -432,7 +455,11 @@ impl Painter {
+
                  // Paint the scene.
                  // TODO(gw): Take notice of any errors the renderer returns!
 -                self.clear_background();
@@ -1055,10 +1164,17 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +                }
                  if let Some(renderer) = self.webrender_renderer.as_mut() {
                      let size = self.rendering_context.size2d().to_i32();
-+                    let _scorch_paint_render = servo_base::scorch_profile::span("paint.render", 0);
++                    let gl = self.gl_profile.as_ref().map(|p| (p, p.begin()));
++                    let timer = servo_base::scorch_profile::span("paint.render", 0);
                      renderer.render(size, 0 /* buffer_age */).ok();
++                    let gl = gl.map(|(p, start)| (p, start.elapsed()));
++                    drop(timer);
++                    if let Some((p, elapsed)) = gl {
++                        p.end("render", elapsed);
++                    }
                  }
-@@ -448,5 +475,7 @@ impl Painter {
+             }
+@@ -448,5 +543,7 @@ impl Painter {
          }
 
 +        let readback = servo_base::scorch_profile::span("paint.screenshots", 0);
@@ -1066,27 +1182,27 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        drop(readback);
          self.send_pending_paint_metrics_messages_after_composite();
      }
-@@ -693,5 +722,5 @@ impl Painter {
+@@ -693,5 +790,5 @@ impl Painter {
          let clip_chain_id = builder.define_clip_chain(None, [root_clip_id]);
          for webview_renderer in self.webview_renderers.values() {
 -            if webview_renderer.hidden() {
 +            if webview_renderer.hidden() || (!ignite_render::reference() && webview_renderer.rect.is_empty()) {
                  continue;
              }
-@@ -738,5 +767,5 @@ impl Painter {
+@@ -738,5 +835,5 @@ impl Painter {
          // frame even though the epoch hasn't changed.
          transaction.set_display_list(WebRenderEpoch(0), built_display_list);
 -        self.update_transaction_with_all_scroll_offsets(transaction);
 +        // The caller replays offsets once after installing all display lists.
          self.add_dynamic_properties_to_transaction(transaction);
      }
-@@ -748,4 +777,5 @@ impl Painter {
+@@ -748,4 +845,5 @@ impl Painter {
          let mut transaction = Transaction::new();
          self.send_root_pipeline_display_list_in_transaction(&mut transaction);
 +        self.update_transaction_with_all_scroll_offsets(&mut transaction);
          self.generate_frame(&mut transaction, RenderReasons::SCENE);
          self.send_transaction(transaction);
-@@ -762,4 +792,7 @@ impl Painter {
+@@ -762,4 +860,7 @@ impl Painter {
      fn update_transaction_with_all_scroll_offsets(&self, transaction: &mut Transaction) {
          for webview_renderer in self.webview_renderers.values() {
 +            if !ignite_render::reference() && (webview_renderer.hidden() || webview_renderer.rect.is_empty()) {
@@ -1094,14 +1210,14 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            }
              for details in webview_renderer.pipelines.values() {
                  for node in details.scroll_tree.nodes.iter() {
-@@ -787,5 +820,5 @@ impl Painter {
+@@ -787,5 +888,5 @@ impl Painter {
          &mut self,
          dynamic_properties_updated: bool,
 -        scroll_offset_updates: Vec<ScrollResult>,
 +        scroll_offset_updates: &[ScrollResult],
      ) {
          if scroll_offset_updates.is_empty() && !dynamic_properties_updated {
-@@ -1003,9 +1036,9 @@ impl Painter {
+@@ -1003,9 +1104,9 @@ impl Painter {
              return;
          };
 -        let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
@@ -1113,7 +1229,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            scroll_result.as_slice(),
          );
      }
-@@ -1146,10 +1179,13 @@ impl Painter {
+@@ -1146,10 +1247,13 @@ impl Painter {
          data: SerializableImageData,
          is_animated_image: bool,
 +        desc: webrender_api::ImageDescriptor,
@@ -1128,20 +1244,20 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +                        crate::ignite_texture::AnimatedTexture::new(Arc::clone(&data), desc));
                  }
                  ImageData::Raw(data)
-@@ -1160,4 +1196,6 @@ impl Painter {
+@@ -1160,4 +1264,6 @@ impl Painter {
 
      pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
 +        let _batch = servo_base::scorch_profile::span("texture.submit", 0);
 +        let mut has_updates = false;
          let mut txn = Transaction::new();
          for update in updates {
-@@ -1171,4 +1209,5 @@ impl Painter {
+@@ -1171,4 +1277,5 @@ impl Painter {
                              data,
                              is_animated_image,
 +                            description,
                          ),
                          None,
-@@ -1184,21 +1223,33 @@ impl Painter {
+@@ -1184,21 +1291,33 @@ impl Painter {
                          self.frame_delayer.update_image(key, epoch);
                      }
 +                    if let Some(entry) = self.animation_image_cache.get_mut(&key) {
@@ -1182,7 +1298,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        }
          if self.frame_delayer.needs_new_frame() {
              self.frame_delayer.set_pending_frame(false);
-@@ -1535,16 +1586,19 @@ impl Painter {
+@@ -1535,16 +1654,19 @@ impl Painter {
          };
 
 -        let Some(hit_test_result) = Self::hit_test_at_point_with_api_and_document(
@@ -1210,7 +1326,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            EmbedderToConstellationMessage::RefreshCursor(pipeline_id),
          ) {
              warn!("Sending event to constellation failed ({:?}).", error);
-@@ -1570,4 +1624,10 @@ impl Painter {
+@@ -1570,4 +1692,10 @@ impl Painter {
      }
 
 +    pub(crate) fn append_webviews_needing_repaint(&self, dirty: &mut Vec<WebViewId>) {
