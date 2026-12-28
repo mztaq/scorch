@@ -1247,26 +1247,28 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        };
 
          // Make sure the gl context is made current.
-@@ -208,13 +424,43 @@ impl Painter {
+@@ -208,13 +424,45 @@ impl Painter {
          // Use same texture upload method as Gecko with ANGLE:
          // https://searchfox.org/mozilla-central/source/gfx/webrender_bindings/src/bindings.rs#1215-1219
 -        let upload_method = if webrender_gl.get_string(RENDERER).starts_with("ANGLE") {
 +        let gl_renderer = webrender_gl.get_string(RENDERER);
-+        // Both switches use WebRender's existing paths. Keep Intel's quad
-+        // clear workaround and the normal lookback on all other drivers.
-+        let policy = if cfg!(target_os = "linux") && gl_renderer.starts_with("llvmpipe") {
-+            match std::env::var("SCORCH_EXPERIMENTAL_DRAW").as_deref() {
-+                Ok("clear") => "clear",
-+                Ok("tall") => "tall",
-+                Ok("batch") => "batch",
-+                Ok("both") => "both",
++        // Only Linux llvmpipe was validated for direct cache clears. Keep
++        // WebRender's quad workaround on hardware and in reference runs.
++        let bench = std::env::var_os("SCORCH_BENCH_RENDER");
++        let reference = bench.as_ref().is_some_and(|v| v == "reference");
++        let policy = if cfg!(target_os = "linux") && gl_renderer.starts_with("llvmpipe") && !reference {
++            match std::env::var_os("SCORCH_EXPERIMENTAL_DRAW").as_deref() {
++                None => "clear",
++                Some(v) if v == "clear" => "clear",
++                Some(v) if v == "tall" => "tall",
++                Some(v) if v == "batch" => "batch",
++                Some(v) if v == "both" => "both",
 +                _ => "off",
 +            }
 +        } else {
 +            "off"
 +        };
 +        // Preserve Servo's upload policy outside the paired Mesa experiment.
-+        let bench = std::env::var_os("SCORCH_BENCH_RENDER");
 +        let software = gl_renderer.starts_with("llvmpipe") || gl_renderer.starts_with("softpipe");
 +        let direct = gl_renderer.starts_with("ANGLE") ||
 +            (software && bench.as_ref().is_some_and(|v| v == "optimized") &&
@@ -1293,7 +1295,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        };
          let workers = Some(Arc::new(
              rayon::ThreadPoolBuilder::new()
-@@ -236,4 +482,21 @@ impl Painter {
+@@ -236,4 +484,21 @@ impl Painter {
              Box::new(RenderNotifier::new(painter_id, paint.paint_proxy.clone())),
              webrender::WebRenderOptions {
 +                // Test whether one 768px tile row costs less than two 512px
@@ -1315,7 +1317,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +                },
                  // We force the use of optimized shaders here because rendering is broken
                  // on Android emulators with unoptimized shaders. This is due to a known
-@@ -271,7 +534,14 @@ impl Painter {
+@@ -271,7 +536,14 @@ impl Painter {
 
          let webrender_api = webrender_api_sender.create_api_by_client(painter_id.into());
 +        if matches!(policy, "batch" | "both") {
@@ -1323,7 +1325,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            // 10 to 32. WebRender still enforces occlusion and blend order.
 +            webrender_api.send_debug_cmd(webrender::DebugCommand::SetBatchingLookback(32));
 +        }
-+        if gl_profile.is_some() || std::env::var_os("SCORCH_BENCH_STAGES").is_some_and(|v| v == "1") {
++        if bench.is_some() || gl_profile.is_some() {
 +            eprintln!("ScorchDraw {policy}");
 +        }
          let webrender_document = webrender_api.add_document(rendering_context.size2d().to_i32());
@@ -1331,13 +1333,13 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 -        let gl_renderer = webrender_gl.get_string(gleam::gl::RENDERER);
          let gl_version = webrender_gl.get_string(gleam::gl::VERSION);
          info!("Running on {gl_renderer} with OpenGL version {gl_version}");
-@@ -291,4 +561,5 @@ impl Painter {
+@@ -291,4 +563,5 @@ impl Painter {
              webrender_document,
              webrender_gl,
 +            gl_profile,
              last_mouse_move_position: None,
              frame_delayer: Default::default(),
-@@ -314,5 +585,6 @@ impl Painter {
+@@ -314,5 +587,6 @@ impl Painter {
      pub(crate) fn perform_updates(&mut self) {
          let mut need_zoom = false;
 -        let scroll_offset_updates: Vec<_> = self
@@ -1345,14 +1347,14 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        let scroll_offset_updates: SmallVec<[ScrollResult; 1]> = self
              .webview_renderers
              .values_mut()
-@@ -329,5 +601,5 @@ impl Painter {
+@@ -329,5 +603,5 @@ impl Painter {
          self.maybe_send_scroll_and_dynamic_property_updates_transaction(
              dynamic_properties_updated,
 -            scroll_offset_updates,
 +            &scroll_offset_updates,
          );
      }
-@@ -414,10 +686,15 @@ impl Painter {
+@@ -414,10 +688,15 @@ impl Painter {
          let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
 
 +        let make_current = servo_base::scorch_profile::span("paint.current", 0);
@@ -1369,7 +1371,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        }
 
          time_profile!(
-@@ -427,13 +704,33 @@ impl Painter {
+@@ -427,13 +706,33 @@ impl Painter {
              || {
                  if let Some(renderer) = self.webrender_renderer.as_mut() {
 +                    let gl = self.gl_profile.as_ref().map(|p| (p, p.begin()));
@@ -1405,7 +1407,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +                    }
                  }
              }
-@@ -448,5 +745,7 @@ impl Painter {
+@@ -448,5 +747,7 @@ impl Painter {
          }
 
 +        let readback = servo_base::scorch_profile::span("paint.screenshots", 0);
@@ -1413,27 +1415,27 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        drop(readback);
          self.send_pending_paint_metrics_messages_after_composite();
      }
-@@ -693,5 +992,5 @@ impl Painter {
+@@ -693,5 +994,5 @@ impl Painter {
          let clip_chain_id = builder.define_clip_chain(None, [root_clip_id]);
          for webview_renderer in self.webview_renderers.values() {
 -            if webview_renderer.hidden() {
 +            if webview_renderer.hidden() || (!ignite_render::reference() && webview_renderer.rect.is_empty()) {
                  continue;
              }
-@@ -738,5 +1037,5 @@ impl Painter {
+@@ -738,5 +1039,5 @@ impl Painter {
          // frame even though the epoch hasn't changed.
          transaction.set_display_list(WebRenderEpoch(0), built_display_list);
 -        self.update_transaction_with_all_scroll_offsets(transaction);
 +        // The caller replays offsets once after installing all display lists.
          self.add_dynamic_properties_to_transaction(transaction);
      }
-@@ -748,4 +1047,5 @@ impl Painter {
+@@ -748,4 +1049,5 @@ impl Painter {
          let mut transaction = Transaction::new();
          self.send_root_pipeline_display_list_in_transaction(&mut transaction);
 +        self.update_transaction_with_all_scroll_offsets(&mut transaction);
          self.generate_frame(&mut transaction, RenderReasons::SCENE);
          self.send_transaction(transaction);
-@@ -762,4 +1062,7 @@ impl Painter {
+@@ -762,4 +1064,7 @@ impl Painter {
      fn update_transaction_with_all_scroll_offsets(&self, transaction: &mut Transaction) {
          for webview_renderer in self.webview_renderers.values() {
 +            if !ignite_render::reference() && (webview_renderer.hidden() || webview_renderer.rect.is_empty()) {
@@ -1441,14 +1443,14 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            }
              for details in webview_renderer.pipelines.values() {
                  for node in details.scroll_tree.nodes.iter() {
-@@ -787,5 +1090,5 @@ impl Painter {
+@@ -787,5 +1092,5 @@ impl Painter {
          &mut self,
          dynamic_properties_updated: bool,
 -        scroll_offset_updates: Vec<ScrollResult>,
 +        scroll_offset_updates: &[ScrollResult],
      ) {
          if scroll_offset_updates.is_empty() && !dynamic_properties_updated {
-@@ -1003,9 +1306,9 @@ impl Painter {
+@@ -1003,9 +1308,9 @@ impl Painter {
              return;
          };
 -        let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
@@ -1460,7 +1462,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            scroll_result.as_slice(),
          );
      }
-@@ -1146,10 +1449,13 @@ impl Painter {
+@@ -1146,10 +1451,13 @@ impl Painter {
          data: SerializableImageData,
          is_animated_image: bool,
 +        desc: webrender_api::ImageDescriptor,
@@ -1475,20 +1477,20 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +                        crate::ignite_texture::AnimatedTexture::new(Arc::clone(&data), desc));
                  }
                  ImageData::Raw(data)
-@@ -1160,4 +1466,6 @@ impl Painter {
+@@ -1160,4 +1468,6 @@ impl Painter {
 
      pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
 +        let _batch = servo_base::scorch_profile::span("texture.submit", 0);
 +        let mut has_updates = false;
          let mut txn = Transaction::new();
          for update in updates {
-@@ -1171,4 +1479,5 @@ impl Painter {
+@@ -1171,4 +1481,5 @@ impl Painter {
                              data,
                              is_animated_image,
 +                            description,
                          ),
                          None,
-@@ -1184,21 +1493,33 @@ impl Painter {
+@@ -1184,21 +1495,33 @@ impl Painter {
                          self.frame_delayer.update_image(key, epoch);
                      }
 +                    if let Some(entry) = self.animation_image_cache.get_mut(&key) {
@@ -1529,7 +1531,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        }
          if self.frame_delayer.needs_new_frame() {
              self.frame_delayer.set_pending_frame(false);
-@@ -1535,16 +1856,19 @@ impl Painter {
+@@ -1535,16 +1858,19 @@ impl Painter {
          };
 
 -        let Some(hit_test_result) = Self::hit_test_at_point_with_api_and_document(
@@ -1557,7 +1559,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            EmbedderToConstellationMessage::RefreshCursor(pipeline_id),
          ) {
              warn!("Sending event to constellation failed ({:?}).", error);
-@@ -1570,4 +1894,10 @@ impl Painter {
+@@ -1570,4 +1896,10 @@ impl Painter {
      }
 
 +    pub(crate) fn append_webviews_needing_repaint(&self, dirty: &mut Vec<WebViewId>) {
