@@ -973,13 +973,13 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
          // https://searchfox.org/mozilla-central/source/gfx/webrender_bindings/src/bindings.rs#1215-1219
 -        let upload_method = if webrender_gl.get_string(RENDERER).starts_with("ANGLE") {
 +        let gl_renderer = webrender_gl.get_string(RENDERER);
-+        // Mesa software rendering consumes host pixels. Avoid staging them
-+        // through a pixel buffer. Preserve hardware and reference behavior.
++        // Preserve Servo's upload policy outside the paired Mesa experiment.
++        let bench = std::env::var_os("SCORCH_BENCH_RENDER");
 +        let software = gl_renderer.starts_with("llvmpipe") || gl_renderer.starts_with("softpipe");
 +        let direct = gl_renderer.starts_with("ANGLE") ||
-+            (software && !ignite_render::reference() &&
-+                !std::env::var_os("SCORCH_BENCH_PBO").is_some_and(|v| v == "1"));
-+        if std::env::var_os("SCORCH_BENCH_STAGES").is_some_and(|v| v == "1") {
++            (software && bench.as_ref().is_some_and(|v| v == "optimized") &&
++                std::env::var_os("SCORCH_BENCH_IMMEDIATE").is_some_and(|v| v == "1"));
++        if bench.is_some() {
 +            eprintln!("ScorchUpload {}", if direct { "immediate" } else { "pbo" });
 +        }
 +        let upload_method = if direct {

@@ -14,18 +14,26 @@ use std::{
     process::Command,
 };
 
-const MODES: [&str; 9] = [
+const MODES: [&str; 10] = [
     "servo",
     "reference",
     "flow",
     "graph",
     "cache",
     "default",
+    "immediate",
     "combined",
     "baseline",
     "baseCombined",
 ];
-const LIVE: [&str; 5] = ["servo", "default", "combined", "baseline", "baseCombined"];
+const LIVE: [&str; 6] = [
+    "servo",
+    "default",
+    "immediate",
+    "combined",
+    "baseline",
+    "baseCombined",
+];
 
 // Measure callback intervals while scrolling a fixed distance on the local
 // fixture. Leave network requests and the earlier RSS snapshots untouched.
@@ -97,7 +105,7 @@ return {origin: location.origin, title: document.title,
 "##;
 fn features(m: &str) -> &'static [&'static str] {
     match m {
-        "servo" | "reference" | "default" | "baseline" => &[],
+        "servo" | "reference" | "default" | "immediate" | "baseline" => &[],
         "flow" => &["FLOW"],
         "graph" => &["FLOW", "GRAPH"],
         "cache" => &["CACHE"],
@@ -109,11 +117,13 @@ fn features(m: &str) -> &'static [&'static str] {
 fn environment(m: &str) -> Env {
     let mut env = Env::from([("LIBGL_ALWAYS_SOFTWARE".into(), "1".into())]);
     if m != "servo" {
-        let painter = if matches!(m, "default" | "combined" | "baseline" | "baseCombined") {
-            "optimized"
-        } else {
-            "reference"
+        let painter = match m {
+            "default" | "immediate" | "combined" | "baseline" | "baseCombined" => "optimized",
+            _ => "reference",
         };
+        if m == "immediate" {
+            env.insert("SCORCH_BENCH_IMMEDIATE".into(), "1".into());
+        }
         env.insert("SCORCH_BENCH_RENDER".into(), painter.into());
         env.insert("SCORCH_BENCH_POLICIES".into(), "1".into());
         env.insert("SCORCH_BENCH_FLOW".into(), "1".into());
@@ -122,6 +132,13 @@ fn environment(m: &str) -> Env {
         }
     }
     env
+}
+
+fn expected_upload(mode: &str) -> &'static str {
+    match mode {
+        "immediate" => "immediate",
+        _ => "pbo",
+    }
 }
 
 fn proof(m: &str, log: &str) -> Result<Value> {
@@ -141,6 +158,13 @@ fn proof(m: &str, log: &str) -> Result<Value> {
         log,
     )?;
     out["render"] = json!(render.unwrap_or("stock"));
+    if matches!(m, "default" | "immediate") {
+        let expected = expected_upload(m);
+        let actual = markers(log, "ScorchUpload ").collect::<BTreeSet<_>>();
+        let verified = actual == BTreeSet::from([expected]);
+        ensure!(verified, "Unexpected texture upload policy");
+        out["upload"] = json!(expected);
+    }
     for (k, msg) in [
         ("GRAPH", "Scorch Graph: ranked resource"),
         ("CACHE", "Scorch Cache: partitioned key"),
@@ -373,7 +397,9 @@ fn benchmark(
     for &mode in local_modes {
         manifest["features"][mode] = json!(features(mode));
     }
-    let mut cases = vec![("atlas", local, local_modes, local_modes.len() as i32)];
+    // Rotate both directions so each upload policy goes first equally often.
+    let rounds = 2 * local_modes.len() as i32;
+    let mut cases = vec![("atlas", local, local_modes, rounds)];
     if a.live {
         for url in SITES {
             let origin = url.trim_end_matches('/');
@@ -594,10 +620,7 @@ fn stage_totals(log: &str) -> Result<Value> {
 fn diagnostic_visit(binary: &Path, origin: &str, site: &str, mode: &str) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let log = dir.path().join("stages.log");
-    let mut env = environment(if mode == "pbo" { "default" } else { mode });
-    if mode == "pbo" {
-        env.insert("SCORCH_BENCH_PBO".into(), "1".into());
-    }
+    let mut env = environment(mode);
     env.insert("SCORCH_BENCH_STAGES".into(), "1".into());
     let browser = Browser::open(binary, binary.parent().unwrap(), env, Some(&log))?;
     let start = usize::try_from(fs::metadata(&log)?.len())?;
@@ -658,7 +681,7 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         .open(a.output.join("report.md"))?;
     writeln!(report, "\n## Separate diagnostic visits\n")?;
     writeln!(report, "Median summed milliseconds per visit. Stages overlap. Texture submission measures CPU work, excluding GPU completion. Buffer counts cover instrumented copies, allocations and growth requests. Reference uses this build with the reference renderer. First and peak refer to observed render calls. Fills and opaque SVGs are counts. See stages.json for ordered render durations and individual visits.\n")?;
-    writeln!(report, "PBO uses the candidate with the original software upload policy. RGB uses a fixed 1025 × 769 bitmap. Reused KiB counts RGB input sharing its output allocation. SVG surface includes eligibility, allocation and drawing. The previous timer included logging, so it is excluded from that column. Frames in stages.json associate submissions with the next render call.\n")?;
+    writeln!(report, "RGB uses a fixed 1025 × 769 bitmap. Reused KiB counts RGB input sharing its output allocation. SVG surface includes eligibility, allocation and drawing. The previous timer included logging, so it is excluded from that column. Frames in stages.json associate submissions with the next render call.\n")?;
     writeln!(report, "|Site|Mode|Upload|n|Raster decode|Convert|Reused KiB|SVG parse|SVG surface|Alpha scan|Layout|Update|Render|First|Peak|Fills|Opaque SVGs|Texture submit|Copied KiB|Buffers|")?;
     writeln!(
         report,
@@ -667,7 +690,7 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
     let mut samples = vec![];
     for (site, origin) in sites {
         // The manual workflow's older control predates stage logging.
-        let mut modes = vec!["default", "reference", "pbo"];
+        let mut modes = vec!["default", "reference", "immediate"];
         let event = std::env::var("GITHUB_EVENT_NAME").unwrap_or_default();
         if a.baseline.is_some() && event == "pull_request" {
             modes.push("baseline");
@@ -761,16 +784,17 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                         .all(|r| r["pixels"] == first["pixels"] && r["size"] == first["size"]),
                     "RGB screenshot mismatch in {mode}"
                 );
-                if mode == "pbo" {
+                if mode != "baseline" {
+                    let expected = expected_upload(mode);
                     ensure!(
-                        rows.iter().all(|r| r["upload"] == "pbo"),
-                        "PBO control missing"
+                        rows.iter().all(|r| r["upload"] == expected),
+                        "Unexpected RGB upload policy in {mode}"
                     );
-                } else if mode == "default" && upload != "immediate" {
-                    println!("::warning::Software direct upload path unavailable");
                 }
                 #[cfg(target_arch = "x86_64")]
-                if matches!(mode, "default" | "pbo") && std::is_x86_feature_detected!("avx2") {
+                let native = matches!(mode, "default" | "immediate");
+                #[cfg(target_arch = "x86_64")]
+                if native && std::is_x86_feature_detected!("avx2") {
                     ensure!(
                         rows.iter()
                             .all(|r| r["stages"]["reuse.rgb"]["bytes"] == 1025 * 769 * 3),
@@ -867,16 +891,40 @@ mod tests {
             if m == "servo" {
                 assert_eq!(e.len(), 1);
             } else {
-                assert_eq!(
-                    e["SCORCH_BENCH_RENDER"] == "optimized",
-                    matches!(m, "default" | "combined" | "baseline" | "baseCombined")
-                );
+                assert_eq!(e["SCORCH_BENCH_RENDER"] == "optimized", LIVE.contains(&m));
             }
         }
     }
     #[test]
+    fn upload_comparison_changes_one_setting_and_requires_proof() {
+        let mut env = environment("immediate");
+        assert_eq!(env.remove("SCORCH_BENCH_IMMEDIATE").as_deref(), Some("1"));
+        assert_eq!(env, environment("default"));
+        let render = "Scorch Render benchmark: optimized\n";
+        let pbo = format!("{render}ScorchUpload pbo\n");
+        let direct = format!("{render}ScorchUpload immediate\n");
+        assert_eq!(proof("default", &pbo).unwrap()["upload"], "pbo");
+        assert_eq!(proof("immediate", &direct).unwrap()["upload"], "immediate");
+        assert!(proof("default", &direct).is_err());
+        assert!(proof("immediate", &pbo).is_err());
+        for mode in ["default", "immediate"] {
+            assert!(proof(mode, render).is_err());
+            assert!(proof(mode, &format!("{direct}{pbo}")).is_err());
+        }
+    }
+
+    #[test]
     fn balanced_rotation() {
         for modes in [&LIVE[..], &MODES[..]] {
+            let mut earlier = 0;
+            for trial in 0..2 * modes.len() as i32 {
+                let run = order(modes, trial);
+                let pos = |mode: &str| run.iter().position(|&m| m == mode).unwrap();
+                if pos("default") < pos("immediate") {
+                    earlier += 1;
+                }
+            }
+            assert_eq!(earlier, modes.len());
             for j in 0..modes.len() {
                 assert_eq!(
                     (0..modes.len())
@@ -915,7 +963,7 @@ mod tests {
             assert!(proof(m, render).is_err());
         }
         for item in [flow, graph, cache] {
-            assert!(proof("default", &format!("{render}{item}")).is_err());
+            assert!(proof("default", &format!("{render}ScorchUpload pbo\n{item}")).is_err());
         }
     }
     #[test]
@@ -976,10 +1024,11 @@ mod tests {
             |p: &str| serde_json::from_slice::<Value>(&fs::read(root.join(p)).unwrap()).unwrap();
         let manifest = read("manifest.json");
         let warm = manifest["warmups"].as_array().unwrap();
-        assert_eq!(warm.len(), 14);
+        let modes = MODES.len() - 2;
+        assert_eq!(warm.len(), 2 * modes);
         assert!(warm.iter().all(|r| r["trial"] == -1));
         let rows = read("samples.json");
-        assert_eq!(rows.as_array().unwrap().len(), 98);
+        assert_eq!(rows.as_array().unwrap().len(), 4 * modes * modes);
         assert!(rows
             .as_array()
             .unwrap()
