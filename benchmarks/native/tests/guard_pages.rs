@@ -168,6 +168,55 @@ fn readonly_inputs() {
 }
 
 #[test]
+fn glyph_runs_end_at_guard_and_match_scalar_positions() {
+    use std::mem::MaybeUninit;
+    if !native::pixels::supported() {
+        return;
+    }
+    guarded(
+        |page| {
+            for len in 32..=160 {
+                // SAFETY: page alignment is at least four and the final
+                // 16 * len bytes fit in the writable page. Disjoint ranges.
+                let (src, dst) = unsafe {
+                    let end = page.as_mut_ptr().add(page.len());
+                    let input = end.sub(4 * len).cast::<u32>();
+                    let output = end.sub(16 * len).cast::<MaybeUninit<[u32; 3]>>();
+                    (
+                        std::slice::from_raw_parts_mut(input, len),
+                        std::slice::from_raw_parts_mut(output, len),
+                    )
+                };
+                for (i, entry) in src.iter_mut().enumerate() {
+                    *entry = 0x80000000 | (i as u32).wrapping_mul(0x47f1a103);
+                }
+                src[len - 1] = u32::MAX;
+                let y = -17.25f32;
+                for x in [-(1 << 29), -61, 0, 1 << 29] {
+                    let result = native::scan::glyph_run(src, dst, x, y).unwrap();
+                    let mut pen = x;
+                    for (&entry, slot) in src.iter().zip(dst.iter()) {
+                        let expected = [entry & 65535, (pen as f32 / 60.0).to_bits(), y.to_bits()];
+                        // SAFETY: the successful run initialized the full slice.
+                        assert_eq!(unsafe { slot.assume_init() }, expected);
+                        pen += ((entry >> 16) & 16383) as i32;
+                    }
+                    assert_eq!(result, (pen, 16383));
+                }
+                for i in 0..len {
+                    src[i] ^= 1 << 31;
+                    assert!(native::scan::glyph_run(src, dst, 0, y).is_none());
+                    src[i] ^= 1 << 31;
+                }
+                assert!(native::scan::glyph_run(src, dst, i32::MAX, y).is_none());
+                assert!(native::scan::glyph_run(src, &mut dst[1..], 0, y).is_none());
+            }
+        },
+        |_| {},
+    );
+}
+
+#[test]
 fn compact_texture_strips_match_exact_byte_edges() {
     if !native::pixels::supported() {
         return;

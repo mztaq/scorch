@@ -5,11 +5,30 @@
 #[allow(unsafe_code)]
 mod ffi {
     unsafe extern "C" {
+        fn scorch_glyph_run(src: *const u32, dst: *mut u32, len: usize, origin: u64) -> u64;
         fn scorch_html_end(data: *const u8, len: usize) -> usize;
         fn scorch_find_in_slice(data: *const u8, len: usize, needle: u8) -> usize;
         fn scorch_ascii_slice(data: *const u8, len: usize) -> i32;
         fn scorch_strip_edges(a: *const u8, b: *const u8, stride: usize, rows: usize) -> u64;
         fn scorch_changed_span(a: *const u8, b: *const u8, len: usize) -> u64;
+    }
+
+    pub(super) fn glyphs(
+        words: &[u32],
+        slots: &mut [std::mem::MaybeUninit<[u32; 3]>],
+        origin: u64,
+    ) -> u64 {
+        assert!(slots.len() >= words.len());
+        // SAFETY: each input word has three exclusive output words. The
+        // caller checks SIMD support. Neither leaf accesses padding.
+        unsafe {
+            scorch_glyph_run(
+                words.as_ptr(),
+                slots.as_mut_ptr().cast(),
+                words.len(),
+                origin,
+            )
+        }
     }
 
     pub(super) fn html_end(data: &[u8]) -> usize {
@@ -42,6 +61,32 @@ mod ffi {
         // SAFETY: caller checks CPU and length. Both slices cover the entire row.
         unsafe { scorch_changed_span(a.as_ptr(), b.as_ptr(), a.len()) }
     }
+}
+
+/// Decode simple glyphs into triples of index, X bits and Y bits. On success
+/// every corresponding slot is initialized. Discard all writes on failure.
+/// Returns the next pen X and largest advance, both in app units.
+pub fn glyph_run(
+    words: &[u32],
+    slots: &mut [std::mem::MaybeUninit<[u32; 3]>],
+    x: i32,
+    y: f32,
+) -> Option<(i32, i32)> {
+    // Even 16384 maximum advances stay within Servo's saturating Au range.
+    if !(32..=16384).contains(&words.len())
+        || x.unsigned_abs() > 1 << 29
+        || slots.len() < words.len()
+    {
+        return None;
+    }
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    if crate::pixels::supported() {
+        let origin = (u64::from(y.to_bits()) << 32) | u64::from(x as u32);
+        let run = ffi::glyphs(words, slots, origin);
+        return (run != u64::MAX).then_some((run as i32, (run >> 32) as i32));
+    }
+    let _ = y;
+    None
 }
 
 /// Locate an HTML delimiter without reading past a network buffer.

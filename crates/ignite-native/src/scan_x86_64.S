@@ -586,6 +586,117 @@ SYMBOL(scorch_strip_edges):
 .Lstrip_right_hit:
     add $128, %rax
     jmp .Lstrip_right
+
+/* Convert a run of Servo simple glyphs into WebRender's interleaved
+ * {index, x, y}. Fourth argument: signed origin X in app units below
+ * the bits of Y in CSS pixels. Return max advance : final X or -1.
+ * Only xmm/ymm0-5 and volatile integer registers, including on Win64.
+ * Prefix sums stay integral until the exact division by 60. */
+.p2align 2
+.Lglyph_scale:
+    .float 60.0
+.p2align 4
+.globl SYMBOL(scorch_glyph_run)
+SYMBOL(scorch_glyph_run):
+#ifndef _WIN32
+    mov %rcx, %r9
+#endif
+    mov %r9, %rax
+    shr $32, %rax
+    vmovd %eax, %xmm5
+    vpbroadcastd %xmm5, %ymm5
+    vpxor %ymm4, %ymm4, %ymm4
+    cmp $8, THIRD
+    jb .Lg_reduce
+.p2align 4
+.Lg_loop:
+    vmovdqu (PTR), %ymm0
+    vmovmskps %ymm0, %eax
+    cmp $255, %eax
+    jne .Lg_detail
+    vpslld $2, %ymm0, %ymm1
+    vpsrld $18, %ymm1, %ymm1
+    vpmaxud %ymm1, %ymm4, %ymm4
+    vpslld $16, %ymm0, %ymm0
+    vpsrld $16, %ymm0, %ymm0
+
+    /* Inclusive sums on two four-glyph halves, then carry across lanes. */
+    vpslldq $4, %ymm1, %ymm2
+    vpaddd %ymm2, %ymm1, %ymm3
+    vpslldq $8, %ymm3, %ymm2
+    vpaddd %ymm2, %ymm3, %ymm3
+    vperm2i128 $0x08, %ymm3, %ymm3, %ymm2
+    vpshufd $255, %ymm2, %ymm2
+    vpaddd %ymm2, %ymm3, %ymm3
+    vmovd %r9d, %xmm2
+    vpbroadcastd %xmm2, %ymm2
+    vpaddd %ymm2, %ymm3, %ymm3
+    vextracti128 $1, %ymm3, %xmm2
+    vpextrd $3, %xmm2, %r9d
+    vpsubd %ymm1, %ymm3, %ymm3
+    vcvtdq2ps %ymm3, %ymm3
+    vbroadcastss .Lglyph_scale(%rip), %ymm2
+    vdivps %ymm2, %ymm3, %ymm3
+
+    /* Zip X with the indices. Insert Y in slots 2, 1, then 0 and 3. */
+    vpunpckldq %ymm3, %ymm0, %ymm1
+    vpunpckhdq %ymm3, %ymm0, %ymm0
+    vpshufd $0x84, %ymm1, %ymm2
+    vblendps $0x44, %ymm5, %ymm2, %ymm2
+    vshufps $0x43, %ymm0, %ymm1, %ymm3
+    vblendps $0x22, %ymm5, %ymm3, %ymm3
+    vpshufd $0x38, %ymm0, %ymm0
+    vblendps $0x99, %ymm5, %ymm0, %ymm0
+    vmovdqu %xmm2, (SECOND)
+    vmovdqu %xmm3, 16(SECOND)
+    vmovdqu %xmm0, 32(SECOND)
+    vextracti128 $1, %ymm2, 48(SECOND)
+    vextracti128 $1, %ymm3, 64(SECOND)
+    vextracti128 $1, %ymm0, 80(SECOND)
+    add $32, PTR
+    add $96, SECOND
+    sub $8, THIRD
+    cmp $8, THIRD
+    jae .Lg_loop
+.Lg_reduce:
+    vextracti128 $1, %ymm4, %xmm0
+    vpmaxud %xmm0, %xmm4, %xmm4
+    vpsrldq $8, %xmm4, %xmm0
+    vpmaxud %xmm0, %xmm4, %xmm4
+    vpsrldq $4, %xmm4, %xmm0
+    vpmaxud %xmm0, %xmm4, %xmm4
+    vmovd %xmm4, %r10d
+    test THIRD, THIRD
+    jz .Lg_done
+.Lg_tail:
+    mov (PTR), %eax
+    test %eax, %eax
+    jns .Lg_detail
+    movzwl %ax, %r11d
+    mov %r11d, (SECOND)
+    vcvtsi2ssl %r9d, %xmm0, %xmm0
+    vdivss .Lglyph_scale(%rip), %xmm0, %xmm0
+    vmovss %xmm0, 4(SECOND)
+    vmovd %xmm5, 8(SECOND)
+    shr $16, %eax
+    and $16383, %eax
+    add %eax, %r9d
+    cmp %eax, %r10d
+    cmovb %eax, %r10d
+    add $4, PTR
+    add $12, SECOND
+    dec THIRD
+    jnz .Lg_tail
+.Lg_done:
+    mov %r9d, %eax
+    shl $32, %r10
+    or %r10, %rax
+    vzeroupper
+    ret
+.Lg_detail:
+    mov $-1, %rax
+    vzeroupper
+    ret
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif
