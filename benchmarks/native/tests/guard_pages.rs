@@ -168,6 +168,39 @@ fn readonly_inputs() {
 }
 
 #[test]
+fn compact_texture_strips_match_exact_byte_edges() {
+    if !native::pixels::supported() {
+        return;
+    }
+    guarded(
+        |page| {
+            for stride in 32..=129 {
+                for rows in [1, 2, 7, 15] {
+                    let n = stride * rows;
+                    let (head, b) = page.split_at_mut(page.len() - n);
+                    let a = &mut head[..n];
+                    a.fill(0x55);
+                    b.fill(0x55);
+                    assert_eq!(native::scan::strip_edges(a, b, stride), None);
+                    for x in 0..stride {
+                        let y = (x * 17 + 3) % stride;
+                        a[x] ^= 128;
+                        let single = Some((x, x + 1));
+                        assert_eq!(native::scan::strip_edges(a, b, stride), single);
+                        b[n - stride + y] ^= 1;
+                        let pair = Some((x.min(y), x.max(y) + 1));
+                        assert_eq!(native::scan::strip_edges(b, a, stride), pair);
+                        a[x] ^= 128;
+                        b[n - stride + y] ^= 1;
+                    }
+                }
+            }
+        },
+        |_| {},
+    );
+}
+
+#[test]
 fn document_scans_and_animation() {
     if !native::pixels::supported() {
         return;

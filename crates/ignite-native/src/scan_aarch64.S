@@ -367,6 +367,11 @@ _scorch_strip_edges:
     cmp x2, #32
     b.lo 9f
     cbz x3, 9f
+    cmp x2, #128
+    b.hi Lstrip_general
+    cmp x3, #64
+    b.ls Lstrip_compact
+Lstrip_general:
     mov x4, x2
     mov x5, #0
     sub x9, x2, #16
@@ -444,6 +449,142 @@ Lstrip_last:
 10:
     orr x0, x4, x5, lsl #32
     ret
+
+/* OR the differences by column. Two 32- or 64-byte windows cover
+ * each row without reading any padding. The shared bytes contribute
+ * to both masks, so odd widths need no scalar remainder. */
+.p2align 4
+Lstrip_compact:
+    ldrb w4, [x0]
+    ldrb w5, [x1]
+    cmp w4, w5
+    b.eq Lstrip_reduce
+    sub x6, x2, #1
+    ldrb w4, [x0, x6]
+    ldrb w5, [x1, x6]
+    cmp w4, w5
+    b.eq Lstrip_reduce
+    lsl x0, x2, #32
+    ret
+Lstrip_reduce:
+    movi v0.16b, #0
+    movi v1.16b, #0
+    movi v2.16b, #0
+    movi v3.16b, #0
+    movi v4.16b, #0
+    movi v5.16b, #0
+    movi v6.16b, #0
+    movi v7.16b, #0
+    cmp x2, #64
+    b.hi Lstrip_wide
+    sub x6, x2, #32
+.p2align 4
+Lstrip_two:
+    add x4, x0, x6
+    add x5, x1, x6
+    ldp q16, q17, [x0]
+    ldp q18, q19, [x1]
+    ldp q20, q21, [x4]
+    ldp q22, q23, [x5]
+    eor v16.16b, v16.16b, v18.16b
+    eor v17.16b, v17.16b, v19.16b
+    eor v20.16b, v20.16b, v22.16b
+    eor v21.16b, v21.16b, v23.16b
+    orr v0.16b, v0.16b, v16.16b
+    orr v1.16b, v1.16b, v17.16b
+    orr v4.16b, v4.16b, v20.16b
+    orr v5.16b, v5.16b, v21.16b
+    add x0, x0, x2
+    add x1, x1, x2
+    subs x3, x3, #1
+    b.ne Lstrip_two
+    b Lstrip_masks
+Lstrip_wide:
+    sub x6, x2, #64
+.p2align 4
+Lstrip_four:
+    add x4, x0, x6
+    add x5, x1, x6
+    ldp q16, q17, [x0]
+    ldp q18, q19, [x1]
+    ldp q20, q21, [x0, #32]
+    ldp q22, q23, [x1, #32]
+    eor v16.16b, v16.16b, v18.16b
+    eor v17.16b, v17.16b, v19.16b
+    eor v20.16b, v20.16b, v22.16b
+    eor v21.16b, v21.16b, v23.16b
+    orr v0.16b, v0.16b, v16.16b
+    orr v1.16b, v1.16b, v17.16b
+    orr v2.16b, v2.16b, v20.16b
+    orr v3.16b, v3.16b, v21.16b
+    ldp q16, q17, [x4]
+    ldp q18, q19, [x5]
+    ldp q20, q21, [x4, #32]
+    ldp q22, q23, [x5, #32]
+    eor v16.16b, v16.16b, v18.16b
+    eor v17.16b, v17.16b, v19.16b
+    eor v20.16b, v20.16b, v22.16b
+    eor v21.16b, v21.16b, v23.16b
+    orr v4.16b, v4.16b, v16.16b
+    orr v5.16b, v5.16b, v17.16b
+    orr v6.16b, v6.16b, v20.16b
+    orr v7.16b, v7.16b, v21.16b
+    add x0, x0, x2
+    add x1, x1, x2
+    subs x3, x3, #1
+    b.ne Lstrip_four
+Lstrip_masks:
+    /* Give each nonzero byte one bit in its group of eight. Pairwise
+     * sums then concatenate the bits without carrying between groups. */
+    adr x4, Lstrip_bits
+    ldr q16, [x4]
+    cmtst v0.16b, v0.16b, v0.16b
+    cmtst v1.16b, v1.16b, v1.16b
+    cmtst v2.16b, v2.16b, v2.16b
+    cmtst v3.16b, v3.16b, v3.16b
+    cmtst v4.16b, v4.16b, v4.16b
+    cmtst v5.16b, v5.16b, v5.16b
+    cmtst v6.16b, v6.16b, v6.16b
+    cmtst v7.16b, v7.16b, v7.16b
+    and v0.16b, v0.16b, v16.16b
+    and v1.16b, v1.16b, v16.16b
+    and v2.16b, v2.16b, v16.16b
+    and v3.16b, v3.16b, v16.16b
+    and v4.16b, v4.16b, v16.16b
+    and v5.16b, v5.16b, v16.16b
+    and v6.16b, v6.16b, v16.16b
+    and v7.16b, v7.16b, v16.16b
+    addp v0.16b, v0.16b, v1.16b
+    addp v2.16b, v2.16b, v3.16b
+    addp v4.16b, v4.16b, v5.16b
+    addp v6.16b, v6.16b, v7.16b
+    addp v0.16b, v0.16b, v2.16b
+    addp v4.16b, v4.16b, v6.16b
+    addp v0.16b, v0.16b, v4.16b
+    fmov x4, d0
+    umov x5, v0.d[1]
+    orr x7, x4, x5
+    cbz x7, Lstrip_empty
+    cmp x4, #0
+    csel x7, x5, x4, eq
+    csel x8, x6, xzr, eq
+    rbit x7, x7
+    clz x7, x7
+    add x7, x7, x8
+    cmp x5, #0
+    csel x5, x4, x5, eq
+    csel x6, xzr, x6, eq
+    clz x5, x5
+    add x6, x6, #64
+    sub x6, x6, x5
+    orr x0, x7, x6, lsl #32
+    ret
+Lstrip_empty:
+    mov x0, #0
+    ret
+.p2align 4
+Lstrip_bits:
+    .byte 1,2,4,8,16,32,64,128,1,2,4,8,16,32,64,128
 
 /* The first 16 bytes on each side use the exact probe above. Only
  * compare full groups outside the current horizontal bounds. */

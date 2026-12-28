@@ -365,6 +365,12 @@ SYMBOL(scorch_strip_edges):
 #endif
     vptest %xmm5, %xmm5
     jz .Lstrip_done
+    cmp $128, THIRD
+    ja .Lstrip_general
+    vmovq %xmm5, %r9
+    cmp $64, %r9
+    jbe .Lstrip_compact
+.Lstrip_general:
     mov THIRD, %r10
     xor %r11d, %r11d
     lea -32(THIRD), %r9
@@ -453,6 +459,107 @@ SYMBOL(scorch_strip_edges):
 .Lstrip_done:
     vzeroupper
     ret
+
+/* For narrow animations, reduce columns across the entire strip. Two
+ * bounded windows overlap on odd strides. OR is idempotent, so the
+ * overlap cannot change either edge. No per-row mask extraction. */
+.p2align 4
+.Lstrip_compact:
+    /* A fully dirty first row already proves both bounds. */
+    movzbl (PTR), %r10d
+    cmpb (SECOND), %r10b
+    je .Lstrip_reduce
+    movzbl -1(PTR,THIRD), %r10d
+    cmpb -1(SECOND,THIRD), %r10b
+    je .Lstrip_reduce
+    mov THIRD, %rax
+    shl $32, %rax
+    jmp .Lstrip_done
+.Lstrip_reduce:
+    vpxor %ymm0, %ymm0, %ymm0
+    vpxor %ymm1, %ymm1, %ymm1
+    cmp $64, THIRD
+    ja .Lstrip_four
+.p2align 4
+.Lstrip_two_loop:
+    vmovdqu (PTR), %ymm4
+    vmovdqu -32(PTR,THIRD), %ymm5
+    vpxor (SECOND), %ymm4, %ymm4
+    vpxor -32(SECOND,THIRD), %ymm5, %ymm5
+    vpor %ymm4, %ymm0, %ymm0
+    vpor %ymm5, %ymm1, %ymm1
+    add THIRD, PTR
+    add THIRD, SECOND
+    dec %r9
+    jnz .Lstrip_two_loop
+    vpxor %ymm4, %ymm4, %ymm4
+    vpcmpeqb %ymm4, %ymm0, %ymm0
+    vpcmpeqb %ymm4, %ymm1, %ymm1
+    vpmovmskb %ymm0, %r10d
+    vpmovmskb %ymm1, %r11d
+    not %r10d
+    not %r11d
+    lea -32(THIRD), %r9
+    jmp .Lstrip_masks
+.Lstrip_four:
+    vpxor %ymm2, %ymm2, %ymm2
+    vpxor %ymm3, %ymm3, %ymm3
+.p2align 4
+.Lstrip_four_loop:
+    vmovdqu (PTR), %ymm4
+    vmovdqu 32(PTR), %ymm5
+    vpxor (SECOND), %ymm4, %ymm4
+    vpxor 32(SECOND), %ymm5, %ymm5
+    vpor %ymm4, %ymm0, %ymm0
+    vpor %ymm5, %ymm1, %ymm1
+    vmovdqu -64(PTR,THIRD), %ymm4
+    vmovdqu -32(PTR,THIRD), %ymm5
+    vpxor -64(SECOND,THIRD), %ymm4, %ymm4
+    vpxor -32(SECOND,THIRD), %ymm5, %ymm5
+    vpor %ymm4, %ymm2, %ymm2
+    vpor %ymm5, %ymm3, %ymm3
+    add THIRD, PTR
+    add THIRD, SECOND
+    dec %r9
+    jnz .Lstrip_four_loop
+    vpxor %ymm4, %ymm4, %ymm4
+    vpcmpeqb %ymm4, %ymm0, %ymm0
+    vpcmpeqb %ymm4, %ymm1, %ymm1
+    vpcmpeqb %ymm4, %ymm2, %ymm2
+    vpcmpeqb %ymm4, %ymm3, %ymm3
+    vpmovmskb %ymm0, %r10d
+    vpmovmskb %ymm1, %r9d
+    shl $32, %r9
+    or %r9, %r10
+    vpmovmskb %ymm2, %r11d
+    vpmovmskb %ymm3, %r9d
+    shl $32, %r9
+    or %r9, %r11
+    not %r10
+    not %r11
+    lea -64(THIRD), %r9
+.Lstrip_masks:
+    /* r10 and r11 contain one bit per differing byte. The high
+     * window begins at r9. Only scan nonzero masks. */
+    test %r10, %r10
+    jnz .Lstrip_low
+    test %r11, %r11
+    jz .Lstrip_done
+    bsf %r11, %rax
+    add %r9, %rax
+    jmp .Lstrip_high
+.Lstrip_low:
+    bsf %r10, %rax
+    test %r11, %r11
+    jnz .Lstrip_high
+    mov %r10, %r11
+    xor %r9d, %r9d
+.Lstrip_high:
+    bsr %r11, %r11
+    lea 1(%r9,%r11), %r11
+    shl $32, %r11
+    or %r11, %rax
+    jmp .Lstrip_done
 
 /* Probe the outermost vector first for rows with changes on both
  * edges. Reach these loops only after seeing 32 unchanged bytes.

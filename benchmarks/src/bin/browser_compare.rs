@@ -521,6 +521,7 @@ const STAGES: &[&str] = &[
     "layout.display",
     "paint.update",
     "paint.render",
+    "paint.coalesced",
     "texture.submit",
     "texture.raw",
     "texture.replace",
@@ -617,10 +618,55 @@ fn stage_totals(log: &str) -> Result<Value> {
     }))
 }
 
+// The painter emits one fixed-size record per phase. Keep driver calls
+// separate from wall time, which also includes WebRender's own CPU work.
+const GL_FIELDS: [&str; 12] = [
+    "elapsedNs",
+    "compileNs",
+    "linkNs",
+    "programNs",
+    "transferNs",
+    "drawNs",
+    "syncNs",
+    "otherNs",
+    "compiles",
+    "links",
+    "draws",
+    "maxDrawNs",
+];
+
+fn gl_trace(log: &str) -> Result<Value> {
+    let mut calls = Vec::new();
+    for line in log.lines() {
+        let Some(record) = line.strip_prefix("ScorchGL ") else {
+            continue;
+        };
+        let mut parts = record.split_whitespace();
+        let phase = parts.next().context("Missing GL phase")?;
+        ensure!(matches!(phase, "render" | "update"), "Invalid GL phase");
+        let mut row = json!({"phase":phase});
+        for key in GL_FIELDS {
+            let field = parts.next().context("Incomplete GL event")?;
+            row[key] = json!(field.parse::<u64>()?);
+        }
+        ensure!(parts.next().is_none(), "Unexpected GL field");
+        calls.push(row);
+    }
+    let peak = calls
+        .iter()
+        .filter(|row| row["phase"] == "render")
+        .max_by_key(|row| row["elapsedNs"].as_u64())
+        .context("Missing GL render trace")?;
+    Ok(json!({"peak":peak,"phases":calls}))
+}
+
 fn diagnostic_visit(binary: &Path, origin: &str, site: &str, mode: &str) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let log = dir.path().join("stages.log");
-    let mut env = environment(mode);
+    let mut env = environment(if mode == "gl" { "default" } else { mode });
+    if mode == "gl" {
+        env.insert("SCORCH_BENCH_GL".into(), "1".into());
+    }
     env.insert("SCORCH_BENCH_STAGES".into(), "1".into());
     let browser = Browser::open(binary, binary.parent().unwrap(), env, Some(&log))?;
     let start = usize::try_from(fs::metadata(&log)?.len())?;
@@ -634,7 +680,11 @@ fn diagnostic_visit(binary: &Path, origin: &str, site: &str, mode: &str) -> Resu
     let end = usize::try_from(fs::metadata(&log)?.len())?;
     let bytes = fs::read(&log)?;
     let trace = bytes.get(start..end).context("Incomplete trace")?;
-    let mut totals = stage_totals(&String::from_utf8_lossy(trace))?;
+    let trace = String::from_utf8_lossy(trace);
+    let mut totals = stage_totals(&trace)?;
+    if mode == "gl" {
+        totals["gl"] = gl_trace(&trace)?;
+    }
     // Mode selection happens before navigation. Retain only a fixed label.
     let startup = String::from_utf8_lossy(&bytes[..start]);
     totals["upload"] = json!(startup.lines().find_map(|line| match line {
@@ -681,14 +731,15 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         .open(a.output.join("report.md"))?;
     writeln!(report, "\n## Separate diagnostic visits\n")?;
     writeln!(report, "Median summed milliseconds per visit. Stages overlap. Texture submission measures CPU work, excluding GPU completion. Buffer counts cover instrumented copies, allocations and growth requests. Reference uses this build with the reference renderer. First and peak refer to observed render calls. Fills and opaque SVGs are counts. See stages.json for ordered render durations and individual visits.\n")?;
-    writeln!(report, "RGB uses a fixed 1025 × 769 bitmap. Reused KiB counts RGB input sharing its output allocation. SVG surface includes eligibility, allocation and drawing. The previous timer included logging, so it is excluded from that column. Frames in stages.json associate submissions with the next render call.\n")?;
-    writeln!(report, "|Site|Mode|Upload|n|Raster decode|Convert|Reused KiB|SVG parse|SVG surface|Alpha scan|Layout|Update|Render|First|Peak|Fills|Opaque SVGs|Texture submit|Copied KiB|Buffers|")?;
+    writeln!(report, "RGB uses a fixed 1025 × 769 bitmap. Reused KiB counts RGB input sharing its output allocation. SVG surface includes eligibility, allocation and drawing. Frames in stages.json associate submissions with the next render call.\n")?;
+    writeln!(report, "Submits shows the number of texture submission calls. Atlas expects one submission per image. Coalesced counts duplicate frame requests removed before dispatch.\n")?;
+    writeln!(report, "|Site|Mode|Upload|n|Raster decode|Convert|Reused KiB|SVG parse|SVG surface|Alpha scan|Layout|Update|Render|First|Peak|Fills|Opaque SVGs|Texture submit|Copied KiB|Buffers|Submits|Coalesced|")?;
     writeln!(
         report,
-        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     )?;
     let mut samples = vec![];
-    for (site, origin) in sites {
+    for &(site, origin) in &sites {
         // The manual workflow's older control predates stage logging.
         let mut modes = vec!["default", "reference", "immediate"];
         let event = std::env::var("GITHUB_EVENT_NAME").unwrap_or_default();
@@ -741,12 +792,14 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 "texture.submit",
                 "copiedBytes",
                 "bufferAllocationsOrGrowth",
+                "submits",
+                "paint.coalesced",
             ] {
-                let counter = matches!(key, "native.svgFill" | "texture.svgOpaque");
+                let coalesced = key == "paint.coalesced";
+                let svg = matches!(key, "native.svgFill" | "texture.svgOpaque");
+                let counter = svg || coalesced;
                 let render_time = matches!(key, "firstRender" | "peakRender");
-                if rows.is_empty()
-                    || (mode == "baseline" && matches!(key, "svg.surface" | "reuse.rgb"))
-                {
+                if rows.is_empty() || (mode == "baseline" && coalesced) {
                     write!(report, "–|")?;
                     continue;
                 }
@@ -758,6 +811,10 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                         "peakRender" => {
                             let peak = row["stages"]["paint.render"]["maxNs"].as_f64();
                             peak.unwrap_or(0.0) / 1e6
+                        }
+                        "submits" => {
+                            let count = &row["stages"]["texture.submit"]["calls"];
+                            count.as_f64().unwrap_or(0.0)
                         }
                         _ if counter => row["stages"][key]["calls"].as_f64().unwrap_or(0.0),
                         "reuse.rgb" => row["stages"][key]["bytes"].as_f64().unwrap_or(0.0) / 1024.0,
@@ -773,6 +830,19 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 }
             }
             writeln!(report)?;
+            if site == "atlas" && mode == "default" {
+                ensure!(rows.len() >= 5, "Insufficient Atlas submission samples");
+                for row in &rows {
+                    let raw = row["stages"]["texture.raw"]["calls"].as_u64().unwrap_or(0);
+                    let calls = &row["stages"]["texture.submit"]["calls"];
+                    let submits = calls.as_u64().unwrap_or(0);
+                    ensure!(
+                        raw == 16 && submits == 16,
+                        "Atlas trial {} expected 16 images and submissions, got {raw} and {submits}",
+                        row["trial"]
+                    );
+                }
+            }
             if site == "rgb" {
                 ensure!(rows.len() >= 5, "Insufficient RGB samples for {mode}");
                 let first = samples
@@ -812,6 +882,44 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         }),
         "No valid Atlas stage profiles"
     );
+    // GL timing wraps each GL entry point. Never mix these runs into
+    // scored visits or into the normal stage comparison above.
+    writeln!(report, "\n## Longest WebRender call per diagnostic visit\n")?;
+    writeln!(report, "Medians in ms except counts. GL timings measure elapsed time inside GL calls on the paint thread, including waits. Drivers sometimes defer shader work until a draw. Columns overlap and the medians need not add up. See gl.json for all update and render phases.\n")?;
+    writeln!(report, "|Site|n|Render|Compile|Link|Program|Transfer|Draw|Sync|Other GL|Compiles|Links|Draws|Longest draw|")?;
+    writeln!(
+        report,
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    )?;
+    let mut profiles = vec![];
+    for (site, origin) in sites {
+        let mut peaks = vec![];
+        for trial in 0..6 {
+            match diagnostic_visit(&a.scorch, origin, site, "gl") {
+                Ok(mut visit) => {
+                    merge(&mut visit, json!({"site":site,"trial":trial}));
+                    peaks.push(visit["gl"]["peak"].clone());
+                    profiles.push(visit);
+                }
+                Err(_) => println!("::warning::Missing GL trace for {site} trial {trial}"),
+            }
+        }
+        scorch_bench::save(a.output.join("gl.json"), &json!(profiles))?;
+        write!(report, "|{site}|{}|", peaks.len())?;
+        for key in GL_FIELDS {
+            if peaks.is_empty() {
+                write!(report, "–|")?;
+                continue;
+            }
+            let values = peaks.iter().filter_map(|p| p[key].as_f64()).collect();
+            let scale = if key.ends_with("Ns") { 1e6 } else { 1.0 };
+            write!(report, "{:.3}|", scorch_bench::median(values) / scale)?;
+        }
+        writeln!(report)?;
+        if matches!(site, "atlas" | "rgb") {
+            ensure!(peaks.len() >= 5, "Insufficient local GL traces for {site}");
+        }
+    }
     Ok(())
 }
 
@@ -825,6 +933,23 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gl_peak_keeps_one_frame_and_excludes_updates() {
+        let trace = "ScorchGL update 930 0 0 0 900 0 0 0 0 0 0 0\n\
+                     ScorchGL render 100 10 5 0 0 50 0 0 2 1 5 40\n\
+                     ScorchGL render 200 0 0 2 7 180 0 0 0 0 3 120\n";
+        let row = gl_trace(trace).unwrap();
+        assert_eq!(row["peak"]["elapsedNs"], 200);
+        assert_eq!(row["peak"]["compiles"], 0);
+        assert_eq!(row["peak"]["maxDrawNs"], 120);
+        assert_eq!(row["phases"][1]["links"], 1);
+        assert!(gl_trace("ScorchGL render 20 0").is_err());
+        assert!(gl_trace("ScorchGL unknown 0").is_err());
+        assert!(gl_trace("unrelated output").is_err());
+        for m in MODES {
+            assert!(!environment(m).contains_key("SCORCH_BENCH_GL"));
+        }
+    }
     #[test]
     fn profile_counts_only_known_events_and_separates_reuse() {
         let log = "ignored ScorchStage copy.rect 100 50\nScorchStage unknown 4 99\n\
