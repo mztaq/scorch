@@ -14,18 +14,26 @@ use std::{
     process::Command,
 };
 
-const MODES: [&str; 9] = [
+const MODES: [&str; 10] = [
     "servo",
     "reference",
     "flow",
     "graph",
     "cache",
     "default",
+    "immediate",
     "combined",
     "baseline",
     "baseCombined",
 ];
-const LIVE: [&str; 5] = ["servo", "default", "combined", "baseline", "baseCombined"];
+const LIVE: [&str; 6] = [
+    "servo",
+    "default",
+    "immediate",
+    "combined",
+    "baseline",
+    "baseCombined",
+];
 
 // Measure callback intervals while scrolling a fixed distance on the local
 // fixture. Leave network requests and the earlier RSS snapshots untouched.
@@ -97,7 +105,7 @@ return {origin: location.origin, title: document.title,
 "##;
 fn features(m: &str) -> &'static [&'static str] {
     match m {
-        "servo" | "reference" | "default" | "baseline" => &[],
+        "servo" | "reference" | "default" | "immediate" | "baseline" => &[],
         "flow" => &["FLOW"],
         "graph" => &["FLOW", "GRAPH"],
         "cache" => &["CACHE"],
@@ -109,11 +117,13 @@ fn features(m: &str) -> &'static [&'static str] {
 fn environment(m: &str) -> Env {
     let mut env = Env::from([("LIBGL_ALWAYS_SOFTWARE".into(), "1".into())]);
     if m != "servo" {
-        let painter = if matches!(m, "default" | "combined" | "baseline" | "baseCombined") {
-            "optimized"
-        } else {
-            "reference"
+        let painter = match m {
+            "default" | "immediate" | "combined" | "baseline" | "baseCombined" => "optimized",
+            _ => "reference",
         };
+        if m == "immediate" {
+            env.insert("SCORCH_BENCH_IMMEDIATE".into(), "1".into());
+        }
         env.insert("SCORCH_BENCH_RENDER".into(), painter.into());
         env.insert("SCORCH_BENCH_POLICIES".into(), "1".into());
         env.insert("SCORCH_BENCH_FLOW".into(), "1".into());
@@ -122,6 +132,13 @@ fn environment(m: &str) -> Env {
         }
     }
     env
+}
+
+fn expected_upload(mode: &str) -> &'static str {
+    match mode {
+        "immediate" => "immediate",
+        _ => "pbo",
+    }
 }
 
 fn proof(m: &str, log: &str) -> Result<Value> {
@@ -141,6 +158,13 @@ fn proof(m: &str, log: &str) -> Result<Value> {
         log,
     )?;
     out["render"] = json!(render.unwrap_or("stock"));
+    if matches!(m, "default" | "immediate") {
+        let expected = expected_upload(m);
+        let actual = markers(log, "ScorchUpload ").collect::<BTreeSet<_>>();
+        let verified = actual == BTreeSet::from([expected]);
+        ensure!(verified, "Unexpected texture upload policy");
+        out["upload"] = json!(expected);
+    }
     for (k, msg) in [
         ("GRAPH", "Scorch Graph: ranked resource"),
         ("CACHE", "Scorch Cache: partitioned key"),
@@ -373,7 +397,9 @@ fn benchmark(
     for &mode in local_modes {
         manifest["features"][mode] = json!(features(mode));
     }
-    let mut cases = vec![("atlas", local, local_modes, local_modes.len() as i32)];
+    // Rotate both directions so each upload policy goes first equally often.
+    let rounds = 2 * local_modes.len() as i32;
+    let mut cases = vec![("atlas", local, local_modes, rounds)];
     if a.live {
         for url in SITES {
             let origin = url.trim_end_matches('/');
@@ -475,16 +501,21 @@ fn benchmark(
 const STAGES: &[&str] = &[
     "image.decode",
     "image.static",
+    "image.rgbRead",
+    "reuse.rgb",
     "image.convert",
     "image.frame",
     "image.alpha",
     "image.resize",
     "svg.parse",
     "svg.raster",
+    "svg.surface",
     "svg.classify",
     "native.svgFill",
     "texture.svgOpaque",
     "paint.prepare",
+    "paint.current",
+    "paint.screenshots",
     "paint.clear",
     "layout.reflow",
     "layout.display",
@@ -511,6 +542,9 @@ fn stage_totals(log: &str) -> Result<Value> {
     // Only fixed names and numeric counters leave the process log.
     let mut totals = vec![[0u64; 4]; STAGES.len()];
     let mut render_ns = Vec::new();
+    let mut frames = Vec::new();
+    let mut pending_bytes = 0u64;
+    let mut updates = 0u64;
     for line in log.lines() {
         let Some(record) = line.strip_prefix("ScorchStage ") else {
             continue;
@@ -526,8 +560,26 @@ fn stage_totals(log: &str) -> Result<Value> {
             .context("Missing byte count")?
             .parse::<u64>()?;
         ensure!(fields.next().is_none(), "Invalid stage event");
-        if name == "paint.render" {
-            render_ns.push(ns);
+        // Correlate submissions with the next observed render call. WebRender
+        // queues asynchronously, so these are not GPU completion timestamps.
+        match name {
+            "texture.raw" | "texture.replace" => {
+                pending_bytes = pending_bytes
+                    .checked_add(bytes)
+                    .context("Texture overflow")?;
+            }
+            "paint.update" => {
+                updates = updates.checked_add(ns).context("Update overflow")?;
+            }
+            "paint.render" => {
+                frames.push(
+                    json!({"renderNs":ns, "updateNs":updates, "submittedBytes":pending_bytes}),
+                );
+                render_ns.push(ns);
+                pending_bytes = 0;
+                updates = 0;
+            }
+            _ => {}
         }
         let t = &mut totals[i];
         t[0] += 1;
@@ -560,32 +612,49 @@ fn stage_totals(log: &str) -> Result<Value> {
         "copiedBytes": copies,
         "bufferAllocationsOrGrowth": allocations,
         "renderNs": render_ns,
+        "frames": frames,
+        "pendingTextureBytes": pending_bytes,
     }))
 }
 
-fn diagnostic_visit(binary: &Path, origin: &str, local: bool, mode: &str) -> Result<Value> {
+fn diagnostic_visit(binary: &Path, origin: &str, site: &str, mode: &str) -> Result<Value> {
     let dir = tempfile::tempdir()?;
     let log = dir.path().join("stages.log");
     let mut env = environment(mode);
     env.insert("SCORCH_BENCH_STAGES".into(), "1".into());
     let browser = Browser::open(binary, binary.parent().unwrap(), env, Some(&log))?;
     let start = usize::try_from(fs::metadata(&log)?.len())?;
-    let url = if local {
-        format!("{origin}/atlas?visit=profile")
-    } else {
-        format!("{origin}/")
+    let url = match site {
+        "atlas" => format!("{origin}/atlas?visit=profile"),
+        "rgb" => format!("{origin}/rgb"),
+        _ => format!("{origin}/"),
     };
     let nav = browser.navigate(&url, 60)?;
-    let page = Case::settled(&browser, origin, local)?;
+    let page = Case::settled(&browser, origin, site == "atlas")?;
     let end = usize::try_from(fs::metadata(&log)?.len())?;
     let bytes = fs::read(&log)?;
     let trace = bytes.get(start..end).context("Incomplete trace")?;
     let mut totals = stage_totals(&String::from_utf8_lossy(trace))?;
+    // Mode selection happens before navigation. Retain only a fixed label.
+    let startup = String::from_utf8_lossy(&bytes[..start]);
+    totals["upload"] = json!(startup.lines().find_map(|line| match line {
+        "ScorchUpload immediate" => Some("immediate"),
+        "ScorchUpload pbo" => Some("pbo"),
+        _ => None,
+    }));
     ensure!(
         !totals["stages"]["layout.reflow"].is_null(),
         "Missing layout trace"
     );
-    if local {
+    if site == "rgb" {
+        ensure!(
+            page["title"] == "RGB surface" && page["decoded"] == 1 && page["broken"] == 0,
+            "Incomplete RGB fixture"
+        );
+        let (hash, size) = browser.capture(&dir.path().join("rgb.png"))?;
+        totals["pixels"] = json!(hash);
+        totals["size"] = json!(size);
+    } else if site == "atlas" {
         ensure!(
             !totals["stages"]["svg.parse"].is_null(),
             "Missing Atlas SVG trace"
@@ -600,7 +669,7 @@ fn diagnostic_visit(binary: &Path, origin: &str, local: bool, mode: &str) -> Res
 
 fn stage_profiles(a: &Args, local: &str) -> Result<()> {
     use std::io::Write;
-    let mut sites = vec![("atlas", local)];
+    let mut sites = vec![("atlas", local), ("rgb", local)];
     if a.live {
         for url in SITES {
             let origin = url.trim_end_matches('/');
@@ -612,15 +681,16 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         .open(a.output.join("report.md"))?;
     writeln!(report, "\n## Separate diagnostic visits\n")?;
     writeln!(report, "Median summed milliseconds per visit. Stages overlap. Texture submission measures CPU work, excluding GPU completion. Buffer counts cover instrumented copies, allocations and growth requests. Reference uses this build with the reference renderer. First and peak refer to observed render calls. Fills and opaque SVGs are counts. See stages.json for ordered render durations and individual visits.\n")?;
-    writeln!(report, "|Site|Mode|n|Raster decode|SVG parse|SVG raster|Layout|Render|First|Peak|Fills|Opaque SVGs|Texture submit|Copied KiB|Buffers|")?;
+    writeln!(report, "RGB uses a fixed 1025 × 769 bitmap. Reused KiB counts RGB input sharing its output allocation. SVG surface includes eligibility, allocation and drawing. The previous timer included logging, so it is excluded from that column. Frames in stages.json associate submissions with the next render call.\n")?;
+    writeln!(report, "|Site|Mode|Upload|n|Raster decode|Convert|Reused KiB|SVG parse|SVG surface|Alpha scan|Layout|Update|Render|First|Peak|Fills|Opaque SVGs|Texture submit|Copied KiB|Buffers|")?;
     writeln!(
         report,
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     )?;
     let mut samples = vec![];
     for (site, origin) in sites {
         // The manual workflow's older control predates stage logging.
-        let mut modes = vec!["default", "reference"];
+        let mut modes = vec!["default", "reference", "immediate"];
         let event = std::env::var("GITHUB_EVENT_NAME").unwrap_or_default();
         if a.baseline.is_some() && event == "pull_request" {
             modes.push("baseline");
@@ -632,7 +702,7 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 } else {
                     &a.scorch
                 };
-                let mut row = match diagnostic_visit(binary, origin, site == "atlas", mode) {
+                let mut row = match diagnostic_visit(binary, origin, site, mode) {
                     Ok(sample) => sample,
                     Err(_) => {
                         println!("::warning::Missing diagnostic visit for {site} {mode} {trial}");
@@ -649,12 +719,20 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 .iter()
                 .filter(|r| r["site"] == site && r["mode"] == mode && r["missing"] != true)
                 .collect();
-            write!(report, "|{site}|{mode}|{}|", rows.len())?;
+            let upload = rows
+                .first()
+                .and_then(|r| r["upload"].as_str())
+                .unwrap_or("–");
+            write!(report, "|{site}|{mode}|{upload}|{}|", rows.len())?;
             for key in [
                 "image.decode",
+                "image.convert",
+                "reuse.rgb",
                 "svg.parse",
-                "svg.raster",
+                "svg.surface",
+                "svg.classify",
                 "layout.reflow",
+                "paint.update",
                 "paint.render",
                 "firstRender",
                 "peakRender",
@@ -666,7 +744,9 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
             ] {
                 let counter = matches!(key, "native.svgFill" | "texture.svgOpaque");
                 let render_time = matches!(key, "firstRender" | "peakRender");
-                if rows.is_empty() || (counter && mode == "baseline") {
+                if rows.is_empty()
+                    || (mode == "baseline" && matches!(key, "svg.surface" | "reuse.rgb"))
+                {
                     write!(report, "–|")?;
                     continue;
                 }
@@ -680,6 +760,7 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                             peak.unwrap_or(0.0) / 1e6
                         }
                         _ if counter => row["stages"][key]["calls"].as_f64().unwrap_or(0.0),
+                        "reuse.rgb" => row["stages"][key]["bytes"].as_f64().unwrap_or(0.0) / 1024.0,
                         "copiedBytes" => row[key].as_f64().unwrap() / 1024.0,
                         "bufferAllocationsOrGrowth" => row[key].as_f64().unwrap(),
                         _ => row["stages"][key]["totalNs"].as_f64().unwrap_or(0.0) / 1e6,
@@ -692,6 +773,35 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                 }
             }
             writeln!(report)?;
+            if site == "rgb" {
+                ensure!(rows.len() >= 5, "Insufficient RGB samples for {mode}");
+                let first = samples
+                    .iter()
+                    .find(|s| s["site"] == "rgb" && s["missing"] != true)
+                    .context("Missing RGB capture")?;
+                ensure!(
+                    rows.iter()
+                        .all(|r| r["pixels"] == first["pixels"] && r["size"] == first["size"]),
+                    "RGB screenshot mismatch in {mode}"
+                );
+                if mode != "baseline" {
+                    let expected = expected_upload(mode);
+                    ensure!(
+                        rows.iter().all(|r| r["upload"] == expected),
+                        "Unexpected RGB upload policy in {mode}"
+                    );
+                }
+                #[cfg(target_arch = "x86_64")]
+                let native = matches!(mode, "default" | "immediate");
+                #[cfg(target_arch = "x86_64")]
+                if native && std::is_x86_feature_detected!("avx2") {
+                    ensure!(
+                        rows.iter()
+                            .all(|r| r["stages"]["reuse.rgb"]["bytes"] == 1025 * 769 * 3),
+                        "Missing in-place RGB expansion in {mode}"
+                    );
+                }
+            }
         }
     }
     ensure!(
@@ -733,6 +843,25 @@ mod tests {
     }
 
     #[test]
+    fn render_call_only_collects_intervening_submissions() {
+        let row = stage_totals(
+            "ScorchStage texture.raw 3 128\nScorchStage paint.update 8 0\n\
+             ScorchStage texture.replace 4 64\nScorchStage paint.render 30 0\n\
+             ScorchStage paint.render 21 0\nScorchStage texture.raw 3 32\n\
+             ScorchStage reuse.rgb 1 96\nScorchStage svg.surface 11 4096",
+        )
+        .unwrap();
+        assert_eq!(row["frames"][0]["submittedBytes"], 192);
+        assert_eq!(row["frames"][0]["updateNs"], 8);
+        assert_eq!(row["frames"][1]["submittedBytes"], 0);
+        assert_eq!(row["frames"][1]["updateNs"], 0);
+        assert_eq!(row["pendingTextureBytes"], 32);
+        assert_eq!(row["stages"]["svg.surface"]["totalNs"], 11);
+        assert_eq!(row["stages"]["reuse.rgb"]["bytes"], 96);
+        assert_eq!(row["copiedBytes"], 0);
+    }
+
+    #[test]
     fn profile_preserves_render_order_and_distinguishes_svg_fills() {
         let trace = "ScorchStage paint.render 42 0\nScorchStage native.svgFill 7 1024\n\
                      ScorchStage texture.svgOpaque 1 1024\nScorchStage paint.render 90 0";
@@ -762,16 +891,40 @@ mod tests {
             if m == "servo" {
                 assert_eq!(e.len(), 1);
             } else {
-                assert_eq!(
-                    e["SCORCH_BENCH_RENDER"] == "optimized",
-                    matches!(m, "default" | "combined" | "baseline" | "baseCombined")
-                );
+                assert_eq!(e["SCORCH_BENCH_RENDER"] == "optimized", LIVE.contains(&m));
             }
         }
     }
     #[test]
+    fn upload_comparison_changes_one_setting_and_requires_proof() {
+        let mut env = environment("immediate");
+        assert_eq!(env.remove("SCORCH_BENCH_IMMEDIATE").as_deref(), Some("1"));
+        assert_eq!(env, environment("default"));
+        let render = "Scorch Render benchmark: optimized\n";
+        let pbo = format!("{render}ScorchUpload pbo\n");
+        let direct = format!("{render}ScorchUpload immediate\n");
+        assert_eq!(proof("default", &pbo).unwrap()["upload"], "pbo");
+        assert_eq!(proof("immediate", &direct).unwrap()["upload"], "immediate");
+        assert!(proof("default", &direct).is_err());
+        assert!(proof("immediate", &pbo).is_err());
+        for mode in ["default", "immediate"] {
+            assert!(proof(mode, render).is_err());
+            assert!(proof(mode, &format!("{direct}{pbo}")).is_err());
+        }
+    }
+
+    #[test]
     fn balanced_rotation() {
         for modes in [&LIVE[..], &MODES[..]] {
+            let mut earlier = 0;
+            for trial in 0..2 * modes.len() as i32 {
+                let run = order(modes, trial);
+                let pos = |mode: &str| run.iter().position(|&m| m == mode).unwrap();
+                if pos("default") < pos("immediate") {
+                    earlier += 1;
+                }
+            }
+            assert_eq!(earlier, modes.len());
             for j in 0..modes.len() {
                 assert_eq!(
                     (0..modes.len())
@@ -810,7 +963,7 @@ mod tests {
             assert!(proof(m, render).is_err());
         }
         for item in [flow, graph, cache] {
-            assert!(proof("default", &format!("{render}{item}")).is_err());
+            assert!(proof("default", &format!("{render}ScorchUpload pbo\n{item}")).is_err());
         }
     }
     #[test]
@@ -871,10 +1024,11 @@ mod tests {
             |p: &str| serde_json::from_slice::<Value>(&fs::read(root.join(p)).unwrap()).unwrap();
         let manifest = read("manifest.json");
         let warm = manifest["warmups"].as_array().unwrap();
-        assert_eq!(warm.len(), 14);
+        let modes = MODES.len() - 2;
+        assert_eq!(warm.len(), 2 * modes);
         assert!(warm.iter().all(|r| r["trial"] == -1));
         let rows = read("samples.json");
-        assert_eq!(rows.as_array().unwrap().len(), 98);
+        assert_eq!(rows.as_array().unwrap().len(), 4 * modes * modes);
         assert!(rows
             .as_array()
             .unwrap()

@@ -25,8 +25,10 @@ const METRICS: [(&str, &str); 17] = [
     ("scrollP95Ms", "Scroll p95"),
     ("assetRequests", "GETs"),
 ];
-const PAIRS: [(&str, &str); 10] = [
+const PAIRS: [(&str, &str); 12] = [
     ("default", "baseline"),
+    ("immediate", "default"),
+    ("immediate", "baseline"),
     ("default", "servo"),
     ("combined", "servo"),
     ("combined", "default"),
@@ -248,6 +250,9 @@ pub fn publish(
     checkpoint(dir, groups, rows, errors, manifest)?;
     let mut md=String::from("# Scorch and stock Servo\n\nMedians in ms, RSS in MiB, GETs in requests. CPU and RSS cover the main process. Blank RSS follows session creation. Peak RSS is the process high-water mark through navigation. 3 and 10 tabs show RSS after verified Atlas loads following the repeat visit. Start ends at WebDriver readiness. Nav includes WebDriver overhead. FCP is first contentful paint. Positive paired changes mean higher cost.\n");
     let mut html = String::from(HEADER);
+    let uploads = "Default uses pixel buffer objects on Mesa software rendering. Immediate uses the same build with direct texture uploads. Both keep native RGB conversion enabled on supported CPUs. Compare immediate/default to isolate uploads and default/baseline to check the proposed release.";
+    writeln!(md, "\n{uploads}")?;
+    write!(html, "<p>{uploads}</p>")?;
     if let Some(sha) = manifest["baselineCommit"].as_str() {
         let short: String = sha
             .chars()
@@ -351,23 +356,29 @@ pub fn publish(
                 html.push_str("</details>");
             }
         }
-        html.push_str("<details><summary>Paired changes</summary><p>Positive values mean higher cost. Ratios require five matching pairs.</p><table><tr><th>Mode / control</th><th>Pairs</th><th>Nav</th><th>FCP</th></tr>");
+        html.push_str("<details><summary>Paired changes</summary><p>Positive values mean higher cost. Ratios require five matching pairs.</p><table><tr><th>Mode / control</th><th>Pairs</th><th>Nav</th><th>FCP</th><th>Nav delta (ms)</th><th>Slower nav pairs</th></tr>");
         writeln!(
             md,
-            "\n|Candidate / control|Pairs|Nav|FCP|Changed screenshots|\n|---|---:|---:|---:|---:|"
+            "\n|Candidate / control|Pairs|Nav|FCP|Changed screenshots|Nav delta (ms)|Slower nav pairs|\n|---|---:|---:|---:|---:|---:|---:|"
         )?;
         for (name, pair) in group["comparisons"].as_object().unwrap() {
             let n = format!("{}/{}", pair["n"], group["rounds"]);
-            let nav = change(&pair["metrics"]["navigationMs"]);
+            let timing = &pair["metrics"]["navigationMs"];
+            let nav = change(timing);
+            let delta = number(&timing["medianDelta"]);
+            let slower = match (timing["slower"].as_u64(), timing["n"].as_u64()) {
+                (Some(count), Some(total)) => format!("{count}/{total}"),
+                _ => "–".into(),
+            };
             let fcp = change(&pair["metrics"]["fcpMs"]);
             writeln!(
                 md,
-                "|{name}|{n}|{nav}|{fcp}|{}|",
+                "|{name}|{n}|{nav}|{fcp}|{}|{delta}|{slower}|",
                 len(&pair["differentPixels"])
             )?;
             write!(
                 html,
-                "<tr><td>{}</td><td>{n}</td><td>{nav}</td><td>{fcp}</td></tr>",
+                "<tr><td>{}</td><td>{n}</td><td>{nav}</td><td>{fcp}</td><td>{delta}</td><td>{slower}</td></tr>",
                 escape(name)
             )?;
             let bad = len(&pair["incompatible"]);
@@ -479,6 +490,27 @@ mod tests {
         assert_eq!(base_ratio["ratio"], 0.8);
         assert_eq!(stock_ratio["ratio"], 1.2);
     }
+    #[test]
+    fn repeat_visits_compare_uploads_on_the_same_build() {
+        let mut samples = rows("atlas", 1);
+        samples[0]["mode"] = json!("baseline");
+        let mut direct = samples[1].clone();
+        direct["mode"] = json!("immediate");
+        direct["navigationMs"] = json!(150);
+        samples.push(direct);
+        for sample in &mut samples {
+            sample["state"] = json!("repeat");
+            sample["assetRequests"] = json!(0);
+        }
+        let modes = ["default", "immediate", "baseline"];
+        let group = summarize(&samples, "atlas", "repeat", &modes, 1).unwrap();
+        let pairs = &group["comparisons"];
+        let ratio = |name: &str| pairs[name]["metrics"]["navigationMs"]["ratio"].as_f64();
+        assert_eq!(ratio("immediate/default"), Some(1.25));
+        assert_eq!(ratio("default/baseline"), Some(1.2));
+        assert_eq!(ratio("immediate/baseline"), Some(1.5));
+    }
+
     #[test]
     fn compare_combined_with_the_same_settings_on_base() {
         let mut samples = rows("atlas", 1);

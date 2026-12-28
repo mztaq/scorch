@@ -16,6 +16,45 @@ fn oracle(bytes: &mut [u8]) -> bool {
 }
 
 #[test]
+fn rgb_decoder_reuses_its_allocation_without_padding_the_input() {
+    use ignite_render::convert::{finish_rgb, rgb_buffer};
+    let enabled = ignite_native::pixels::supported() && !ignite_render::reference();
+    for pixels in (64..=321).chain(2047..=2065).chain(65535..=65537) {
+        let Some(mut data) = rgb_buffer(pixels, 1) else {
+            assert!(!enabled);
+            continue;
+        };
+        assert!(enabled);
+        let address = data.as_ptr();
+        assert_eq!(data.len(), pixels as usize * 3);
+        for (i, byte) in data.iter_mut().enumerate() {
+            *byte = (i * 73 + i / 17) as u8;
+        }
+        let (triples, remainder) = data.as_chunks::<3>();
+        assert!(remainder.is_empty());
+        let mut expected = Vec::with_capacity(pixels as usize * 4);
+        for &[r, g, b] in triples {
+            expected.extend_from_slice(&[r, g, b, 255]);
+        }
+        assert!(finish_rgb(&mut data));
+        assert_eq!(address, data.as_ptr());
+        assert_eq!(data, expected);
+    }
+    for (w, h) in [(0, 1), (63, 1), (u32::MAX, u32::MAX)] {
+        assert!(rgb_buffer(w, h).is_none());
+    }
+    for len in [0, 3, 192, 193] {
+        let mut data = vec![7; len];
+        assert!(!finish_rgb(&mut data));
+        assert_eq!(data, vec![7; len]);
+    }
+    let mut malformed = Vec::with_capacity(256);
+    malformed.resize(193, 5);
+    assert!(!finish_rgb(&mut malformed));
+    assert_eq!(malformed, vec![5; 193]);
+}
+
+#[test]
 fn svg_fill_and_opacity_cover_every_boundary() {
     use ignite_render::convert::{solid_svg, svg_opaque};
     let enabled = ignite_native::pixels::supported() && !ignite_render::reference();

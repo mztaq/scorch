@@ -57,6 +57,7 @@ mod ffi {
         fn scorch_expand_l8(src: *const u8, dst: *mut u8, blocks: usize);
         fn scorch_expand_la8(src: *const u8, dst: *mut u8, blocks: usize);
         fn scorch_expand_rgb(src: *const u8, dst: *mut u8, blocks: usize);
+        fn scorch_rgb_in_place(base: *mut u8, pixels: usize);
         fn scorch_expand_l16(src: *const u16, dst: *mut u8, blocks: usize);
         fn scorch_expand_la16(src: *const u16, dst: *mut u8, blocks: usize);
         fn scorch_expand_rgb16(src: *const u16, dst: *mut u8, blocks: usize);
@@ -141,6 +142,20 @@ mod ffi {
             out.set_len(len);
         }
         Some(out)
+    }
+
+    pub(super) fn rgb_in_place(data: &mut Vec<u8>) -> bool {
+        let pixels = data.len() / 3;
+        if !data.len().is_multiple_of(3) || pixels < 64 || pixels > data.capacity() / 4 {
+            return false;
+        }
+        // SAFETY: dispatch checked the ISA. Only the first 3*n bytes are read.
+        // The backwards kernel initializes all 4*n bytes in this allocation.
+        unsafe {
+            scorch_rgb_in_place(data.as_mut_ptr(), pixels);
+            data.set_len(pixels * 4);
+        }
+        true
     }
 
     pub(super) fn expand(input: Decoded<'_>) -> Option<Vec<u8>> {
@@ -352,6 +367,17 @@ mod ffi {
             scorch_duplicate_rgba(src.as_ptr().cast(), dst.as_mut_ptr().cast(), src.len());
         }
         true
+    }
+}
+
+/// Expand a packed RGB prefix into spare capacity. False leaves it untouched.
+pub fn rgb_in_place(data: &mut Vec<u8>) -> bool {
+    #[cfg(any(ignite_native_neon, ignite_native_x86))]
+    return supported() && ffi::rgb_in_place(data);
+    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
+    {
+        let _ = data;
+        false
     }
 }
 

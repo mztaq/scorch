@@ -28,6 +28,7 @@ unsafe extern "C" {
     #[cfg_attr(target_arch = "aarch64", link_name = "scorch_premultiply_neon")]
     fn premultiply(data: *mut u8, blocks: usize) -> i32;
     fn scorch_expand_rgb(src: *const u8, dst: *mut u8, blocks: usize);
+    fn scorch_rgb_in_place(data: *mut u8, pixels: usize);
     fn scorch_expand_l8(src: *const u8, dst: *mut u8, blocks: usize);
     fn scorch_expand_la8(src: *const u8, dst: *mut u8, blocks: usize);
     fn scorch_expand_l16(src: *const u8, dst: *mut u8, blocks: usize);
@@ -459,6 +460,35 @@ fn fused_decode_and_scale_at_both_page_edges() {
                     // SAFETY: reversing the buffers halves both doubled dimensions.
                     unsafe { scorch_half_rgba(dst.as_ptr(), src.as_mut_ptr(), width, 3) };
                     assert_eq!(src, expected.as_slice());
+                }
+            }
+        },
+        |_| {},
+    );
+}
+
+#[test]
+fn rgb_expands_backwards_at_guard_pages() {
+    if !native::pixels::supported() {
+        return;
+    }
+    guarded(
+        |page| {
+            for n in 64..=513 {
+                for start in [0, page.len() - n * 4, n % 32] {
+                    page.fill(37);
+                    let data = &mut page[start..start + n * 4];
+                    for (i, byte) in data[..n * 3].iter_mut().enumerate() {
+                        *byte = (i * 73 + i / 17) as u8;
+                    }
+                    let src = data[..n * 3].to_vec();
+                    // SAFETY: supported CPU, initialized triples and 4*n writable bytes.
+                    unsafe { scorch_rgb_in_place(data.as_mut_ptr(), n) };
+                    for (p, q) in src.chunks_exact(3).zip(data.chunks_exact(4)) {
+                        assert_eq!(q, [p[0], p[1], p[2], 255]);
+                    }
+                    assert!(page[..start].iter().all(|&b| b == 37));
+                    assert!(page[start + n * 4..].iter().all(|&b| b == 37));
                 }
             }
         },
