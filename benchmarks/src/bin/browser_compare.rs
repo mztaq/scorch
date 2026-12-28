@@ -522,6 +522,7 @@ const STAGES: &[&str] = &[
     "paint.update",
     "paint.render",
     "paint.coalesced",
+    "native.glyph",
     "texture.submit",
     "texture.raw",
     "texture.replace",
@@ -620,7 +621,7 @@ fn stage_totals(log: &str) -> Result<Value> {
 
 // The painter emits one fixed-size record per phase. Keep driver calls
 // separate from wall time, which also includes WebRender's own CPU work.
-const GL_FIELDS: [&str; 12] = [
+const GL_FIELDS: [&str; 18] = [
     "elapsedNs",
     "compileNs",
     "linkNs",
@@ -633,6 +634,12 @@ const GL_FIELDS: [&str; 12] = [
     "links",
     "draws",
     "maxDrawNs",
+    "blitNs",
+    "clearNs",
+    "stateNs",
+    "afterBindNs",
+    "afterBindDraws",
+    "binds",
 ];
 
 fn gl_trace(log: &str) -> Result<Value> {
@@ -649,7 +656,22 @@ fn gl_trace(log: &str) -> Result<Value> {
             let field = parts.next().context("Incomplete GL event")?;
             row[key] = json!(field.parse::<u64>()?);
         }
-        ensure!(parts.next().is_none(), "Unexpected GL field");
+        let count = row["draws"].as_u64().unwrap().min(64) as usize;
+        let mut draws = Vec::with_capacity(count);
+        for part in parts {
+            let (kind, ns) = part.split_once('=').context("Malformed draw")?;
+            ensure!(
+                matches!(
+                    kind,
+                    "arrays" | "arraysInstanced" | "elements" | "elementsInstanced" | "other"
+                ),
+                "Unknown draw"
+            );
+            ensure!(draws.len() < count, "Excess draw records");
+            draws.push(json!({"kind":kind,"ns":ns.parse::<u64>()?}));
+        }
+        ensure!(draws.len() == count, "Missing draw records");
+        row["drawCalls"] = json!(draws);
         calls.push(row);
     }
     let peak = calls
@@ -710,11 +732,62 @@ fn diagnostic_visit(binary: &Path, origin: &str, site: &str, mode: &str) -> Resu
             "Missing Atlas SVG trace"
         );
     }
+    if mode == "gl" {
+        // Reload in this exact process and context. Exclude setup, the first
+        // navigation and any screenshot work from the repeat trace.
+        let offset = usize::try_from(fs::metadata(&log)?.len())?;
+        browser.navigate(&url, 60)?;
+        Case::settled(&browser, origin, site == "atlas")?;
+        let data = fs::read(&log)?;
+        let repeat = data.get(offset..).context("Missing repeat trace")?;
+        totals["repeatGl"] = gl_trace(&String::from_utf8_lossy(repeat))?;
+    }
     totals["navigationMs"] = json!(nav);
     for key in ["loadMs", "fcpMs", "images", "decoded", "broken"] {
         totals[key] = page[key].clone();
     }
     Ok(totals)
+}
+
+// Draw the same long runs on both paths, outside all timed visits.
+fn glyph_probe(binary: &Path, local: &str, mode: &str) -> Result<Value> {
+    let dir = tempfile::tempdir()?;
+    let log = dir.path().join("glyph.log");
+    let mut env = environment(mode);
+    env.insert("SCORCH_BENCH_STAGES".into(), "1".into());
+    let browser = Browser::open(binary, binary.parent().unwrap(), env, Some(&log))?;
+    browser.navigate(&format!("{local}/atlas?visit=glyph"), 15)?;
+    Case::settled(&browser, local, true)?;
+    let start = usize::try_from(fs::metadata(&log)?.len())?;
+    browser.execute(
+        r#"document.body.innerHTML = '';
+        document.body.style.cssText = 'background:white;color:black;display:block;margin:0';
+        for (const length of [31,32,33,35,39,40,47,64,72]) {
+            const line = document.createElement('pre');
+            line.style.cssText = 'margin:0 0 0 3.25px;font:13px monospace;line-height:24px';
+            line.textContent = '1234567890'.repeat(8).slice(0,length);
+            document.body.appendChild(line);
+        }
+        window.readyGlyphs = false;
+        requestAnimationFrame(()=>requestAnimationFrame(()=>window.readyGlyphs=true));
+        return true;"#,
+        json!([]),
+    )?;
+    browser.wait("return window.readyGlyphs;", 10)?;
+    let (hash, size) = browser.capture(&dir.path().join("glyphs.png"))?;
+    let data = fs::read(&log)?;
+    let tail = data.get(start..).context("Missing glyph log")?;
+    let result = stage_totals(&String::from_utf8_lossy(tail))?;
+    let bytes = result["stages"]["native.glyph"]["bytes"].as_u64();
+    let glyphs = bytes.unwrap_or(0) / 12;
+    if mode == "reference" {
+        ensure!(glyphs == 0, "Reference used native glyph preparation");
+    }
+    #[cfg(target_arch = "x86_64")]
+    if mode == "default" && std::is_x86_feature_detected!("avx2") {
+        ensure!(glyphs >= 32, "Glyph probe missed the AVX2 path");
+    }
+    Ok(json!({"hash":hash,"size":size,"nativeGlyphs":glyphs}))
 }
 
 fn stage_profiles(a: &Args, local: &str) -> Result<()> {
@@ -882,42 +955,55 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         }),
         "No valid Atlas stage profiles"
     );
+    let native = glyph_probe(&a.scorch, local, "default")?;
+    let reference = glyph_probe(&a.scorch, local, "reference")?;
+    let probe = json!({"default":native,"reference":reference});
+    scorch_bench::save(a.output.join("glyphs.json"), &probe)?;
+    ensure!(
+        native["hash"] == reference["hash"] && native["size"] == reference["size"],
+        "Native glyph pixel mismatch"
+    );
+    writeln!(report, "\nGlyph pixels matched. Native glyphs processed in the local probe (including repaints) = {}.", native["nativeGlyphs"])?;
     // GL timing wraps each GL entry point. Never mix these runs into
     // scored visits or into the normal stage comparison above.
     writeln!(report, "\n## Longest WebRender call per diagnostic visit\n")?;
-    writeln!(report, "Medians in ms except counts. GL timings measure elapsed time inside GL calls on the paint thread, including waits. Drivers sometimes defer shader work until a draw. Columns overlap and the medians need not add up. See gl.json for all update and render phases.\n")?;
-    writeln!(report, "|Site|n|Render|Compile|Link|Program|Transfer|Draw|Sync|Other GL|Compiles|Links|Draws|Longest draw|")?;
+    writeln!(report, "Medians in ms except counts. First and repeat share a browser process. The repeat includes page and driver cache effects. After bind counts the first draw following use_program in the same phase and overlaps Draw. State includes selected binding, blending, uniform and viewport calls. gl.json records the first 64 draws per phase. Times include waits on the paint thread.\n")?;
+    writeln!(report, "|Site|Visit|n|Render|Compile|Link|Program|Transfer|Draw|Sync|Other GL|Compiles|Links|Draws|Longest draw|Blit|Clear|State|After bind|After bind draws|Program binds|")?;
     writeln!(
         report,
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     )?;
     let mut profiles = vec![];
     for (site, origin) in sites {
-        let mut peaks = vec![];
+        let mut first = vec![];
+        let mut repeat = vec![];
         for trial in 0..6 {
             match diagnostic_visit(&a.scorch, origin, site, "gl") {
                 Ok(mut visit) => {
                     merge(&mut visit, json!({"site":site,"trial":trial}));
-                    peaks.push(visit["gl"]["peak"].clone());
+                    first.push(visit["gl"]["peak"].clone());
+                    repeat.push(visit["repeatGl"]["peak"].clone());
                     profiles.push(visit);
                 }
                 Err(_) => println!("::warning::Missing GL trace for {site} trial {trial}"),
             }
         }
         scorch_bench::save(a.output.join("gl.json"), &json!(profiles))?;
-        write!(report, "|{site}|{}|", peaks.len())?;
-        for key in GL_FIELDS {
-            if peaks.is_empty() {
-                write!(report, "–|")?;
-                continue;
+        for (visit, peaks) in [("first", &first), ("repeat", &repeat)] {
+            write!(report, "|{site}|{visit}|{}|", peaks.len())?;
+            for key in GL_FIELDS {
+                if peaks.is_empty() {
+                    write!(report, "–|")?;
+                    continue;
+                }
+                let values = peaks.iter().filter_map(|p| p[key].as_f64()).collect();
+                let scale = if key.ends_with("Ns") { 1e6 } else { 1.0 };
+                write!(report, "{:.3}|", scorch_bench::median(values) / scale)?;
             }
-            let values = peaks.iter().filter_map(|p| p[key].as_f64()).collect();
-            let scale = if key.ends_with("Ns") { 1e6 } else { 1.0 };
-            write!(report, "{:.3}|", scorch_bench::median(values) / scale)?;
+            writeln!(report)?;
         }
-        writeln!(report)?;
         if matches!(site, "atlas" | "rgb") {
-            ensure!(peaks.len() >= 5, "Insufficient local GL traces for {site}");
+            ensure!(first.len() >= 5, "Insufficient local GL traces for {site}");
         }
     }
     Ok(())
@@ -935,14 +1021,18 @@ mod tests {
     use super::*;
     #[test]
     fn gl_peak_keeps_one_frame_and_excludes_updates() {
-        let trace = "ScorchGL update 930 0 0 0 900 0 0 0 0 0 0 0\n\
-                     ScorchGL render 100 10 5 0 0 50 0 0 2 1 5 40\n\
-                     ScorchGL render 200 0 0 2 7 180 0 0 0 0 3 120\n";
+        let trace = "ScorchGL update 930 0 0 0 900 0 0 0 0 0 0 0 0 0 0 0 0 0\n\
+                     ScorchGL render 100 10 5 0 0 50 0 0 2 1 2 40 0 0 0 40 1 1 arrays=40 elements=10\n\
+                     ScorchGL render 200 0 0 2 7 180 0 0 0 0 2 120 1 0 0 120 1 1 arraysInstanced=120 elements=60\n";
         let row = gl_trace(trace).unwrap();
         assert_eq!(row["peak"]["elapsedNs"], 200);
         assert_eq!(row["peak"]["compiles"], 0);
         assert_eq!(row["peak"]["maxDrawNs"], 120);
         assert_eq!(row["phases"][1]["links"], 1);
+        assert_eq!(row["peak"]["drawCalls"][0]["kind"], "arraysInstanced");
+        assert_eq!(row["peak"]["afterBindNs"], 120);
+        assert!(gl_trace(&trace.replace("elements=60", "unknown=60")).is_err());
+        assert!(gl_trace(&trace.replace("elements=60", "")).is_err());
         assert!(gl_trace("ScorchGL render 20 0").is_err());
         assert!(gl_trace("ScorchGL unknown 0").is_err());
         assert!(gl_trace("unrelated output").is_err());

@@ -985,15 +985,18 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +    animation_image_cache: FxHashMap<ImageKey, crate::ignite_texture::AnimatedTexture>,
 
      /// A [`WebContentAnimator`] used to manage web content-derived animations. Currently this only
-@@ -138,4 +139,49 @@ pub(crate) struct Painter {
+@@ -138,4 +139,87 @@ pub(crate) struct Painter {
  }
 
 +// Only the dedicated GL diagnostic process installs the timing wrapper.
 +// Accumulate in memory on the painter thread. Never log a shader, URL,
-+// GL object identifier or individual call from the hot path.
++// GL object identifier or driver-supplied string.
 +#[derive(Default)]
 +struct GlProfile {
-+    totals: Cell<[u64; 11]>,
++    totals: Cell<[u64; 17]>,
++    program_bound: Cell<bool>,
++    // Only fixed operation names and elapsed times, capped per phase.
++    draws: std::cell::RefCell<Vec<(&'static str, u64)>>,
 +}
 +
 +impl GlProfile {
@@ -1004,11 +1007,36 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            "compile_shader" => { t[7] += 1; 0 },
 +            "link_program" => { t[8] += 1; 1 },
 +            "get_shader_iv" | "get_program_iv" | "program_binary" |
-+            "get_program_binary" | "use_program" => 2,
++            "get_program_binary" => 2,
++            "use_program" => {
++                self.program_bound.set(true);
++                t[16] += 1;
++                2
++            },
++            "blit_framebuffer" => 11,
++            "clear" | "clear_color" | "clear_depth" | "clear_stencil" => 12,
++            "enable" | "disable" | "scissor" | "viewport" | "active_texture" |
++            "color_mask" | "depth_mask" | "depth_func" => 13,
++            n if n.starts_with("bind_") || n.starts_with("blend_") ||
++                n.starts_with("uniform_") || n.starts_with("vertex_attrib_") => 13,
 +            "map_buffer" | "map_buffer_range" | "unmap_buffer" |
 +            "buffer_data_untyped" | "buffer_sub_data_untyped" => 3,
 +            n if n.starts_with("tex_image_") || n.starts_with("tex_sub_image_") => 3,
 +            n if n.starts_with("draw_arrays") || n.starts_with("draw_elements") => {
++                if self.program_bound.replace(false) {
++                    t[14] += ns;
++                    t[15] += 1;
++                }
++                if t[9] < 64 {
++                    let kind = match n {
++                        "draw_arrays" => "arrays",
++                        "draw_arrays_instanced" => "arraysInstanced",
++                        "draw_elements" => "elements",
++                        "draw_elements_instanced" => "elementsInstanced",
++                        _ => "other",
++                    };
++                    self.draws.borrow_mut().push((kind, ns));
++                }
 +                t[9] += 1;
 +                t[10] = t[10].max(ns);
 +                4
@@ -1021,21 +1049,31 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +    }
 +
 +    fn begin(&self) -> std::time::Instant {
-+        self.totals.set([0; 11]);
++        self.totals.set([0; 17]);
++        self.program_bound.set(false);
++        self.draws.borrow_mut().clear();
 +        std::time::Instant::now()
 +    }
 +
 +    fn end(&self, phase: &str, elapsed: std::time::Duration) {
 +        let ns = elapsed.as_nanos();
-+        let [compile, link, program, transfer, draw, wait, other, compiles, links, draws, peak] =
-+            self.totals.get();
-+        eprintln!("ScorchGL {phase} {ns} {compile} {link} {program} {transfer} {draw} {wait} {other} {compiles} {links} {draws} {peak}");
++        use std::fmt::Write;
++        // Keep formatting and stderr outside the timed section. One line
++        // per phase prevents trace interleaving across threads.
++        let mut line = format!("ScorchGL {phase} {ns}");
++        for value in self.totals.get() {
++            let _ = write!(line, " {value}");
++        }
++        for (kind, time) in self.draws.borrow().iter() {
++            let _ = write!(line, " {kind}={time}");
++        }
++        eprintln!("{line}");
 +    }
 +}
 +
  impl Drop for Painter {
      fn drop(&mut self) {
-@@ -156,4 +202,13 @@ impl Painter {
+@@ -156,4 +240,13 @@ impl Painter {
      pub(crate) fn new(rendering_context: Rc<dyn RenderingContext>, paint: &Paint) -> Self {
          let webrender_gl = rendering_context.gleam_gl_api();
 +        let gl_profile = (std::env::var_os("SCORCH_BENCH_GL").is_some_and(|v| v == "1") &&
@@ -1049,7 +1087,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        };
 
          // Make sure the gl context is made current.
-@@ -208,13 +263,30 @@ impl Painter {
+@@ -208,13 +301,30 @@ impl Painter {
          // Use same texture upload method as Gecko with ANGLE:
          // https://searchfox.org/mozilla-central/source/gfx/webrender_bindings/src/bindings.rs#1215-1219
 -        let upload_method = if webrender_gl.get_string(RENDERER).starts_with("ANGLE") {
@@ -1082,19 +1120,19 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        };
          let workers = Some(Arc::new(
              rayon::ThreadPoolBuilder::new()
-@@ -273,5 +345,4 @@ impl Painter {
+@@ -273,5 +383,4 @@ impl Painter {
          let webrender_document = webrender_api.add_document(rendering_context.size2d().to_i32());
 
 -        let gl_renderer = webrender_gl.get_string(gleam::gl::RENDERER);
          let gl_version = webrender_gl.get_string(gleam::gl::VERSION);
          info!("Running on {gl_renderer} with OpenGL version {gl_version}");
-@@ -291,4 +362,5 @@ impl Painter {
+@@ -291,4 +400,5 @@ impl Painter {
              webrender_document,
              webrender_gl,
 +            gl_profile,
              last_mouse_move_position: None,
              frame_delayer: Default::default(),
-@@ -314,5 +386,6 @@ impl Painter {
+@@ -314,5 +424,6 @@ impl Painter {
      pub(crate) fn perform_updates(&mut self) {
          let mut need_zoom = false;
 -        let scroll_offset_updates: Vec<_> = self
@@ -1102,14 +1140,14 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        let scroll_offset_updates: SmallVec<[ScrollResult; 1]> = self
              .webview_renderers
              .values_mut()
-@@ -329,5 +402,5 @@ impl Painter {
+@@ -329,5 +440,5 @@ impl Painter {
          self.maybe_send_scroll_and_dynamic_property_updates_transaction(
              dynamic_properties_updated,
 -            scroll_offset_updates,
 +            &scroll_offset_updates,
          );
      }
-@@ -414,10 +487,15 @@ impl Painter {
+@@ -414,10 +525,15 @@ impl Painter {
          let notified_refresh_driver_observers = refresh_driver.notify_will_paint(self);
 
 +        let make_current = servo_base::scorch_profile::span("paint.current", 0);
@@ -1126,7 +1164,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        }
 
          time_profile!(
-@@ -427,13 +505,30 @@ impl Painter {
+@@ -427,13 +543,30 @@ impl Painter {
              || {
                  if let Some(renderer) = self.webrender_renderer.as_mut() {
 +                    let gl = self.gl_profile.as_ref().map(|p| (p, p.begin()));
@@ -1158,7 +1196,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +                    }
                  }
              }
-@@ -448,5 +543,7 @@ impl Painter {
+@@ -448,5 +581,7 @@ impl Painter {
          }
 
 +        let readback = servo_base::scorch_profile::span("paint.screenshots", 0);
@@ -1166,27 +1204,27 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        drop(readback);
          self.send_pending_paint_metrics_messages_after_composite();
      }
-@@ -693,5 +790,5 @@ impl Painter {
+@@ -693,5 +828,5 @@ impl Painter {
          let clip_chain_id = builder.define_clip_chain(None, [root_clip_id]);
          for webview_renderer in self.webview_renderers.values() {
 -            if webview_renderer.hidden() {
 +            if webview_renderer.hidden() || (!ignite_render::reference() && webview_renderer.rect.is_empty()) {
                  continue;
              }
-@@ -738,5 +835,5 @@ impl Painter {
+@@ -738,5 +873,5 @@ impl Painter {
          // frame even though the epoch hasn't changed.
          transaction.set_display_list(WebRenderEpoch(0), built_display_list);
 -        self.update_transaction_with_all_scroll_offsets(transaction);
 +        // The caller replays offsets once after installing all display lists.
          self.add_dynamic_properties_to_transaction(transaction);
      }
-@@ -748,4 +845,5 @@ impl Painter {
+@@ -748,4 +883,5 @@ impl Painter {
          let mut transaction = Transaction::new();
          self.send_root_pipeline_display_list_in_transaction(&mut transaction);
 +        self.update_transaction_with_all_scroll_offsets(&mut transaction);
          self.generate_frame(&mut transaction, RenderReasons::SCENE);
          self.send_transaction(transaction);
-@@ -762,4 +860,7 @@ impl Painter {
+@@ -762,4 +898,7 @@ impl Painter {
      fn update_transaction_with_all_scroll_offsets(&self, transaction: &mut Transaction) {
          for webview_renderer in self.webview_renderers.values() {
 +            if !ignite_render::reference() && (webview_renderer.hidden() || webview_renderer.rect.is_empty()) {
@@ -1194,14 +1232,14 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            }
              for details in webview_renderer.pipelines.values() {
                  for node in details.scroll_tree.nodes.iter() {
-@@ -787,5 +888,5 @@ impl Painter {
+@@ -787,5 +926,5 @@ impl Painter {
          &mut self,
          dynamic_properties_updated: bool,
 -        scroll_offset_updates: Vec<ScrollResult>,
 +        scroll_offset_updates: &[ScrollResult],
      ) {
          if scroll_offset_updates.is_empty() && !dynamic_properties_updated {
-@@ -1003,9 +1104,9 @@ impl Painter {
+@@ -1003,9 +1142,9 @@ impl Painter {
              return;
          };
 -        let (pinch_zoom_result, scroll_results) = webview_renderer.scroll_viewport_by_delta(delta);
@@ -1213,7 +1251,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            scroll_result.as_slice(),
          );
      }
-@@ -1146,10 +1247,13 @@ impl Painter {
+@@ -1146,10 +1285,13 @@ impl Painter {
          data: SerializableImageData,
          is_animated_image: bool,
 +        desc: webrender_api::ImageDescriptor,
@@ -1228,20 +1266,20 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +                        crate::ignite_texture::AnimatedTexture::new(Arc::clone(&data), desc));
                  }
                  ImageData::Raw(data)
-@@ -1160,4 +1264,6 @@ impl Painter {
+@@ -1160,4 +1302,6 @@ impl Painter {
 
      pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
 +        let _batch = servo_base::scorch_profile::span("texture.submit", 0);
 +        let mut has_updates = false;
          let mut txn = Transaction::new();
          for update in updates {
-@@ -1171,4 +1277,5 @@ impl Painter {
+@@ -1171,4 +1315,5 @@ impl Painter {
                              data,
                              is_animated_image,
 +                            description,
                          ),
                          None,
-@@ -1184,21 +1291,33 @@ impl Painter {
+@@ -1184,21 +1329,33 @@ impl Painter {
                          self.frame_delayer.update_image(key, epoch);
                      }
 +                    if let Some(entry) = self.animation_image_cache.get_mut(&key) {
@@ -1282,7 +1320,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +        }
          if self.frame_delayer.needs_new_frame() {
              self.frame_delayer.set_pending_frame(false);
-@@ -1535,16 +1654,19 @@ impl Painter {
+@@ -1535,16 +1692,19 @@ impl Painter {
          };
 
 -        let Some(hit_test_result) = Self::hit_test_at_point_with_api_and_document(
@@ -1310,7 +1348,7 @@ diff --git a/components/paint/painter.rs b/components/paint/painter.rs
 +            EmbedderToConstellationMessage::RefreshCursor(pipeline_id),
          ) {
              warn!("Sending event to constellation failed ({:?}).", error);
-@@ -1570,4 +1692,10 @@ impl Painter {
+@@ -1570,4 +1730,10 @@ impl Painter {
      }
 
 +    pub(crate) fn append_webviews_needing_repaint(&self, dirty: &mut Vec<WebViewId>) {
@@ -2244,3 +2282,138 @@ diff --git a/components/net/tests/image_cache.rs b/components/net/tests/image_ca
 +
  fn svg_image_bytes() -> Vec<u8> {
      br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+diff --git a/components/fonts/glyph.rs b/components/fonts/glyph.rs
+--- a/components/fonts/glyph.rs
++++ b/components/fonts/glyph.rs
+@@ -26,4 +26,5 @@ use crate::{GlyphShapingResult, ShapedGlyph, ShapingOptions};
+ /// offsets), we create a DetailedGlyphEntry for the glyph and pack its index into the GlyphEntry.
+ #[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
++#[repr(transparent)]
+ pub struct GlyphEntry {
+     value: u32,
+@@ -595,4 +596,37 @@ pub struct ShapedTextSlice {
+
+ impl ShapedTextSlice {
++    /// Borrow one contiguous sequence in exactly the order glyphs() yields.
++    /// The native decoder checks every tag before the result becomes visible.
++    #[expect(unsafe_code)]
++    pub fn scorch_run(slices: &[Arc<Self>]) -> Option<(&[u32], bool)> {
++        const _: () = {
++            assert!(FLAG_IS_SIMPLE_GLYPH == 0x80000000);
++            assert!(GLYPH_ADVANCE_MASK == 0x3fff0000 && GLYPH_ADVANCE_SHIFT == 16);
++            assert!(GLYPH_ID_MASK == 0xffff);
++        };
++        let first = slices.first()?;
++        if first.is_rtl() {
++            return None;
++        }
++        let mut range = first.glyph_range.clone();
++        let mut white = first.all_white_space;
++        for next in &slices[1..] {
++            if range.end != next.glyph_range.start ||
++                !Arc::ptr_eq(&first.shaped_text, &next.shaped_text)
++            {
++                return None;
++            }
++            range.end = next.glyph_range.end;
++            white &= next.all_white_space;
++        }
++        let entries = &first.shaped_text.glyphs[range];
++        // SAFETY: transparent GlyphEntry has exactly one u32. The borrow
++        // keeps the Arc alive, and no mutable alias is created.
++        let words = unsafe {
++            std::slice::from_raw_parts(entries.as_ptr().cast::<u32>(), entries.len())
++        };
++        Some((words, white))
++    }
++
+     /// Return the number of glyphs represented by this [`ShapedTextSlice`].
+     #[inline]
+diff --git a/components/layout/display_list/mod.rs b/components/layout/display_list/mod.rs
+--- a/components/layout/display_list/mod.rs
++++ b/components/layout/display_list/mod.rs
+@@ -1258,12 +1258,16 @@ impl Fragment {
+             parent_style.resolve_color(parent_style.get__webkit_text_fill_color());
+
+-        builder.webrender_display_list_builder.push_text(
+-            &common,
+-            glyph_bounds,
+-            &builder.glyph_buffer,
+-            fragment.font_key,
+-            rgba(glyph_fill_color),
+-            None,
+-        );
++        // Cursor-only fragments still need their selection, decoration and
++        // timing work. They have no glyph instances for WebRender to draw.
++        if !builder.glyph_buffer.is_empty() {
++            builder.webrender_display_list_builder.push_text(
++                &common,
++                glyph_bounds,
++                &builder.glyph_buffer,
++                fragment.font_key,
++                rgba(glyph_fill_color),
++                None,
++            );
++        }
+
+         if builder
+@@ -2528,4 +2532,48 @@ fn rgba(color: AbsoluteColor) -> wr::ColorF {
+ }
+
++// Emit into the spare portion only. A single detailed glyph anywhere in
++// the run leaves the Vec empty, so Servo can replay the original iterator.
++#[expect(unsafe_code)]
++fn scorch_glyphs(
++    glyphs: &mut Vec<GlyphInstance>,
++    slices: &[Arc<ShapedTextSlice>],
++    origin: &PhysicalPoint<Au>,
++) -> Option<(Au, bool)> {
++    use std::mem::{MaybeUninit, align_of, offset_of, size_of};
++    const _: () = {
++        assert!(AU_PER_PX == 60);
++        assert!(size_of::<GlyphInstance>() == 12);
++        assert!(align_of::<GlyphInstance>() == align_of::<u32>());
++        assert!(offset_of!(GlyphInstance, index) == 0);
++        assert!(offset_of!(GlyphInstance, point) == 4);
++        assert!(offset_of!(LayoutPoint, x) == 0 && offset_of!(LayoutPoint, y) == 4);
++    };
++    static REFERENCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    if *REFERENCE.get_or_init(|| std::env::var_os("SCORCH_BENCH_RENDER").is_some_and(|m| m == "reference")) {
++        return None;
++    }
++    let (words, white) = ShapedTextSlice::scorch_run(slices)?;
++    if !(32..=16384).contains(&words.len()) {
++        return None;
++    }
++    debug_assert!(glyphs.is_empty());
++    glyphs.reserve(words.len());
++    // SAFETY: the layout assertions above cover all initialized fields.
++    // The destination contains only spare capacity until the leaf succeeds.
++    let slots = unsafe {
++        std::slice::from_raw_parts_mut(
++            glyphs.spare_capacity_mut().as_mut_ptr().cast::<MaybeUninit<[u32; 3]>>(),
++            words.len(),
++        )
++    };
++    let (_, max) = servo_base::scorch_scan::glyph_run(
++        words, slots, origin.x.0, origin.y.to_f32_px(),
++    )?;
++    // SAFETY: each successful record is one u32 and two initialized f32s.
++    unsafe { glyphs.set_len(words.len()) };
++    let _native = servo_base::scorch_profile::span("native.glyph", words.len() * 12);
++    Some((Au(max), white))
++}
++
+ /// Clear `glyphs` and fill it with a [`GlyphInstance`] for every glyph in the given
+ /// `shaped_text_slices`. Return a tuple that contains:
+@@ -2540,4 +2588,10 @@ fn collect_glyphs(
+ ) -> (Au, bool) {
+     glyphs.clear();
++    if justification_adjustment == Au::zero() &&
++        (shaped_text_slices.len() > 1 || shaped_text_slices.first().is_some_and(|s| s.glyph_count() >= 32)) &&
++        let Some(result) = scorch_glyphs(glyphs, shaped_text_slices, &baseline_origin)
++    {
++        return result;
++    }
+     let mut largest_advance = Au::zero();
+     let mut entirely_white_space = true;

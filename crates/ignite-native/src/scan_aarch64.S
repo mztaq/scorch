@@ -612,3 +612,72 @@ Lstrip_backward:
 Lstrip_hit:
     add x6, x6, #48
     b 5b
+
+/* Servo packed glyphs -> WebRender index/X/Y. The high word of x3
+ * already contains Y in pixels. Do the scan in app units to avoid
+ * accumulating rounding error. Only volatile SIMD registers are used. */
+.p2align 4
+.globl _scorch_glyph_run
+_scorch_glyph_run:
+    lsr x4, x3, #32
+    dup v2.4s, w4
+    mov w5, #60
+    scvtf s6, w5
+    dup v6.4s, v6.s[0]
+    movi v7.4s, #0
+    movi v16.4s, #0
+    cmp x2, #4
+    b.lo Lg_reduce
+.p2align 4
+Lg_loop:
+    ldr q0, [x0], #16
+    /* All simple entries have the top bit set, including separators. */
+    uminv s17, v0.4s
+    fmov w5, s17
+    tbz w5, #31, Lg_detail
+    shl v3.4s, v0.4s, #2
+    ushr v3.4s, v3.4s, #18
+    umax v7.4s, v7.4s, v3.4s
+    shl v0.4s, v0.4s, #16
+    ushr v0.4s, v0.4s, #16
+    ext v4.16b, v16.16b, v3.16b, #12
+    add v4.4s, v4.4s, v3.4s
+    ext v5.16b, v16.16b, v4.16b, #8
+    add v4.4s, v4.4s, v5.4s
+    dup v5.4s, w3
+    add v4.4s, v4.4s, v5.4s
+    umov w3, v4.s[3]
+    sub v1.4s, v4.4s, v3.4s
+    scvtf v1.4s, v1.4s
+    fdiv v1.4s, v1.4s, v6.4s
+    st3 {v0.4s, v1.4s, v2.4s}, [x1], #48
+    sub x2, x2, #4
+    cmp x2, #4
+    b.hs Lg_loop
+Lg_reduce:
+    umaxv s7, v7.4s
+    fmov w6, s7
+    cbz x2, Lg_done
+Lg_tail:
+    ldr w5, [x0], #4
+    tbz w5, #31, Lg_detail
+    uxth w7, w5
+    str w7, [x1]
+    scvtf s1, w3
+    fdiv s1, s1, s6
+    str s1, [x1, #4]
+    str w4, [x1, #8]
+    ubfx w5, w5, #16, #14
+    add w3, w3, w5
+    cmp w6, w5
+    csel w6, w6, w5, hs
+    add x1, x1, #12
+    subs x2, x2, #1
+    b.ne Lg_tail
+Lg_done:
+    mov w0, w3
+    orr x0, x0, x6, lsl #32
+    ret
+Lg_detail:
+    mov x0, #-1
+    ret
