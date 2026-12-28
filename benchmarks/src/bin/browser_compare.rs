@@ -1167,7 +1167,10 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
     );
     writeln!(report, "\n## Image and layout breakdown\n")?;
     writeln!(report, "Default mode. Medians across valid visits, including zeros. Peak is the longest call per visit. Format times include conversion. SVG draw classes use the first match among filters, masks or clips, embedded images, traversal limit, text and paths. Layout goals overlap their phases. Skip, retry, hit, join and cancel are counters. Input copies are separate from the pixel copy total.\n")?;
-    writeln!(report, "|Site|Stage|Visits with calls|Calls|Total ms|Peak ms|KiB|")?;
+    writeln!(
+        report,
+        "|Site|Stage|Visits with calls|Calls|Total ms|Peak ms|KiB|"
+    )?;
     writeln!(report, "|---|---|---:|---:|---:|---:|---:|")?;
     for &(site, _) in &sites {
         let rows: Vec<_> = samples
