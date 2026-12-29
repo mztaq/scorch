@@ -59,6 +59,52 @@ fn rgb_decoder_reuses_its_allocation_without_padding_the_input() {
 }
 
 #[test]
+fn indexed_png_handles_padding_transparency_and_bad_indices() {
+    use ignite_render::convert::{indexed_png, native_png_rows};
+
+    for (depth, count) in [(1, 2), (2, 4), (4, 16), (8, 17), (8, 25), (8, 256)] {
+        let rgb: Vec<u8> = (0..count * 3).map(|i| (i * 71 + 11) as u8).collect();
+        let alpha: Vec<u8> = (0..count - 1).map(|i| (i * 13) as u8).collect();
+        for width in 8usize..=75 {
+            let stride = (width * depth).div_ceil(8);
+            let mut input = vec![0; stride * 9];
+            let mut expected = Vec::new();
+            for y in 0..9 {
+                for x in 0..width {
+                    let index = (x * 13 + y * 7) % count;
+                    let bit = x * depth;
+                    input[y * stride + bit / 8] |= (index as u8) << (8 - depth - bit % 8);
+                    expected.extend_from_slice(&rgb[3 * index..3 * index + 3]);
+                    expected.push(alpha.get(index).copied().unwrap_or(255));
+                }
+            }
+            let opaque = oracle(&mut expected);
+            let actual = indexed_png(&input, width, depth, &rgb, &alpha);
+            if native_png_rows() {
+                assert_eq!(actual, Some((expected, opaque)));
+            } else {
+                assert!(actual.is_none());
+            }
+        }
+    }
+    for position in [0, 7, 8] {
+        let mut input = [0; 9];
+        input[position] = 17;
+        assert!(indexed_png(&input, 9, 8, &[0; 51], &[]).is_none());
+    }
+    assert!(indexed_png(&[0; 8], 8, 8, &[0; 4], &[]).is_none());
+    assert!(indexed_png(&[0; 8], 8, 8, &[0; 3], &[0, 255]).is_none());
+    assert!(indexed_png(&[0; 8], 8, 3, &[0; 3], &[]).is_none());
+    assert!(indexed_png(&[0; 7], 8, 8, &[0; 3], &[]).is_none());
+    assert!(indexed_png(&[0; 7], usize::MAX, 8, &[0; 3], &[]).is_none());
+    if native_png_rows() {
+        let colors = [0, 1, 2, 3, 4, 5];
+        let (_, opaque) = indexed_png(&[255], 8, 1, &colors, &[0]).unwrap();
+        assert!(opaque);
+    }
+}
+
+#[test]
 fn png_filters_restore_rows_in_place() {
     use ignite_render::convert::{finish_png_rows, native_png_rows};
 

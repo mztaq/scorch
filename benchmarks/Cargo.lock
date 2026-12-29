@@ -583,6 +583,7 @@ dependencies = [
  "base64",
  "clap",
  "image",
+ "png",
  "serde_json",
  "sha2",
  "tempfile",

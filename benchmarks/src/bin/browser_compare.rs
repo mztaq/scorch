@@ -546,6 +546,13 @@ const PIPELINE: &[&str] = &[
     "png.inflateAttempt",
     "png.rows",
     "native.png",
+    "native.pngIndexed",
+    "native.pngRgb",
+    "png.indexRead",
+    "png.fallback",
+    "png.limit",
+    "png.format",
+    "png.interlaced",
     "svg.hasBlur",
     "svg.hasShadow",
     "svg.hasNoise",
@@ -824,27 +831,54 @@ fn live_draw_document(page: &Value) -> Result<Value> {
     Ok(json!({"titleHash":digest(title.as_bytes()), "images":images}))
 }
 
-// The same RGBA bytes and compressed stream are used for each browser.
-// Odd dimensions exercise both the vector loop and its final pixel.
-fn pipeline_png() -> Result<String> {
+// Exercise the metadata and packed formats found on live sites using
+// reproducible images. The 17th color forces a byte per palette index.
+fn pipeline_png(color: png::ColorType, width: u32, height: u32) -> Result<String> {
     use base64::Engine;
-    use image::ImageEncoder;
+    use png::ColorType::{Indexed, Rgb, Rgba};
 
-    let mut raw = Vec::with_capacity(513 * 257 * 4);
-    for y in 0..257 {
-        for x in 0..513 {
-            raw.extend_from_slice(&[x as u8, y as u8, (x / 8) as u8, (x + y) as u8]);
+    let mut raw = Vec::new();
+    for y in 0..height {
+        for x in 0..width {
+            match color {
+                Indexed => raw.push(((x / 7 + y / 3) % 17) as u8),
+                Rgb => raw.extend_from_slice(&[x as u8, y as u8, 123]),
+                Rgba => {
+                    let pixel = [x as u8, y as u8, (x / 8) as u8, (x + y) as u8];
+                    raw.extend_from_slice(&pixel);
+                }
+                _ => unreachable!(),
+            }
         }
     }
     let mut encoded = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut encoded).write_image(
-        &raw,
-        513,
-        257,
-        image::ExtendedColorType::Rgba8,
-    )?;
+    {
+        let mut encoder = png::Encoder::new(&mut encoded, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.add_text_chunk("Title".into(), "Scorch fixture".into())?;
+        if color == Indexed {
+            let palette: Vec<u8> = (0..51).map(|i| (i * 73) as u8).collect();
+            encoder.set_palette(palette);
+            encoder.set_trns(vec![0, 63, 128, 254]);
+        }
+        let mut writer = encoder.write_header()?;
+        writer.write_chunk(png::chunk::tIME, &[7, 234, 1, 1, 0, 0, 0])?;
+        writer.write_image_data(&raw)?;
+        writer.finish()?;
+    }
     let body = base64::engine::general_purpose::STANDARD.encode(encoded);
     Ok(format!("data:image/png;base64,{body}"))
+}
+
+fn png_counts(stages: &Value) -> [u64; 4] {
+    [
+        "image.png",
+        "native.png",
+        "native.pngIndexed",
+        "native.pngRgb",
+    ]
+    .map(|key| stages[key]["calls"].as_u64().unwrap_or(0))
 }
 
 fn diagnostic_visit(
@@ -890,9 +924,14 @@ fn diagnostic_visit(
     };
     let nav = browser.navigate(&url, 60)?;
     if site == "pipeline" {
+        let urls = [
+            pipeline_png(png::ColorType::Rgba, 513, 257)?,
+            pipeline_png(png::ColorType::Indexed, 241, 73)?,
+            pipeline_png(png::ColorType::Rgb, 247, 73)?,
+        ];
         browser.execute(
-            "document.getElementById('rows').src = arguments[0]; return true;",
-            json!([pipeline_png()?]),
+            "['rows','palette','rgb'].forEach((id,i)=>document.getElementById(id).src=arguments[i]); return true;",
+            json!(urls),
         )?;
         browser.wait(
             "return Array.from(document.images).every(i => i.complete && i.naturalWidth > 0);",
@@ -951,7 +990,7 @@ fn diagnostic_visit(
     );
     if site == "pipeline" {
         ensure!(
-            page["title"] == "Image pipeline" && page["decoded"] == 2 && page["broken"] == 0,
+            page["title"] == "Image pipeline" && page["decoded"] == 4 && page["broken"] == 0,
             "Incomplete image pipeline fixture"
         );
         let (hash, size) = browser.capture(&dir.path().join("pipeline.png"))?;
@@ -1196,19 +1235,22 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                     );
                     let stages = &row["stages"];
                     ensure!(
-                        stages["svg.filtered"]["calls"] == 1 && stages["image.png"]["calls"] == 1,
-                        "Expected one filtered SVG and one PNG in {mode}"
+                        stages["svg.filtered"]["calls"] == 1 && stages["image.png"]["calls"] == 3,
+                        "Expected a filtered SVG and three PNGs in {mode}"
                     );
                     if mode == "reference" {
-                        ensure!(stages["native.png"].is_null(), "Expected fallback");
+                        ensure!(png_counts(stages) == [3, 0, 0, 0], "Expected fallback");
                     }
                     #[cfg(target_arch = "x86_64")]
                     if matches!(mode, "default" | "immediate")
                         && std::is_x86_feature_detected!("avx2")
                     {
                         ensure!(
-                            stages["native.png"]["bytes"] == 513 * 257 * 4,
-                            "Missing AVX2 PNG in {mode}"
+                            png_counts(stages) == [3, 1, 1, 1]
+                                && stages["native.png"]["bytes"] == 513 * 257 * 4
+                                && stages["native.pngIndexed"]["bytes"] == 241 * 73 * 4
+                                && stages["native.pngRgb"]["bytes"] == 247 * 73 * 4,
+                            "Missing or incorrect AVX2 PNG output in {mode}"
                         );
                     }
                 }
@@ -1253,8 +1295,34 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         }),
         "No valid Atlas stage profiles"
     );
+    writeln!(report, "\n## PNG coverage\n")?;
+    writeln!(report, "Totals across default diagnostic visits. RGBA uses assembly row reconstruction. Indexed uses palette expansion. RGB uses the existing in-place conversion. Other includes unsupported images and failed decodes.\n")?;
+    writeln!(report, "|Site|PNGs|RGBA|Indexed|RGB|Other|")?;
+    writeln!(report, "|---|---:|---:|---:|---:|---:|")?;
+    for &(site, _) in &diagnostics {
+        let mut counts = [0u64; 4];
+        for sample in &samples {
+            let valid = sample["mode"] == "default" && sample["missing"] != true;
+            if valid && sample["site"] == site {
+                for (counter, n) in counts.iter_mut().zip(png_counts(&sample["stages"])) {
+                    *counter += n;
+                }
+            }
+        }
+        let [total, rgba, indexed, rgb] = counts;
+        if total > 0 {
+            let other = total.saturating_sub(rgba + indexed + rgb);
+            writeln!(report, "|{site}|{total}|{rgba}|{indexed}|{rgb}|{other}|")?;
+            #[cfg(target_arch = "x86_64")]
+            let live = matches!(site, "servo.org" | "www.w3.org");
+            #[cfg(target_arch = "x86_64")]
+            if live && std::is_x86_feature_detected!("avx2") {
+                ensure!(other < total, "No native PNG coverage on {site}");
+            }
+        }
+    }
     writeln!(report, "\n## Image and layout breakdown\n")?;
-    writeln!(report, "Pipeline uses a 513 × 257 RGBA PNG and a 512 × 280 blurred SVG. Captures must agree across modes. SVG presence counters show which primitives occur in each draw’s filter definitions. They overlap and do not measure primitive time. PNG inflate attempts include fallbacks.\n")?;
+    writeln!(report, "Pipeline uses tagged RGBA, indexed and RGB PNGs plus a 512 × 280 blurred SVG. Captures must agree across modes. SVG presence counters show which primitives occur in each draw’s filter definitions. They overlap and do not measure primitive time. PNG inflate attempts include fallbacks.\n")?;
     writeln!(report, "Default mode. Medians across valid visits, including zeros. Peak is the longest call per visit. Format times include conversion. SVG draw classes use the first match among filters, masks or clips, embedded images, traversal limit, text and paths. Layout goals overlap their phases. Skip, retry, hit, join and cancel are counters. Input copies are separate from the pixel copy total.\n")?;
     writeln!(
         report,
@@ -1959,6 +2027,24 @@ mod tests {
             assert!(!environment(m).contains_key("SCORCH_BENCH_GL"));
         }
     }
+    #[test]
+    fn png_coverage_counts_outputs_once_and_excludes_fallbacks() {
+        let row = stage_totals(concat!(
+            "ScorchStage image.png 10 250\n",
+            "ScorchStage image.png 20 300\n",
+            "ScorchStage image.png 30 400\n",
+            "ScorchStage image.png 40 500\n",
+            "ScorchStage png.inflateAttempt 10 250\n",
+            "ScorchStage native.png 1 600\n",
+            "ScorchStage native.pngIndexed 1 700\n",
+            "ScorchStage native.pngRgb 1 800\n",
+            "ScorchStage png.fallback 1 500\n",
+        ))
+        .unwrap();
+        assert_eq!(png_counts(&row["stages"]), [4, 1, 1, 1]);
+        assert_eq!(png_counts(&json!({})), [0; 4]);
+    }
+
     #[test]
     fn pipeline_stages_keep_peak_time_and_separate_input_from_pixel_copies() {
         let row = stage_totals(concat!(

@@ -2079,7 +2079,7 @@ diff --git a/components/pixels/Cargo.toml b/components/pixels/Cargo.toml
 diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 --- a/components/pixels/decoding.rs
 +++ b/components/pixels/decoding.rs
-@@ -254,10 +254,265 @@ impl<'a> ServoImageDecoder<'a> for DefaultImageDecoder<'a> {
+@@ -254,10 +254,402 @@ impl<'a> ServoImageDecoder<'a> for DefaultImageDecoder<'a> {
  }
 
 +#[test]
@@ -2131,6 +2131,52 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +            // IDAT corruption must not produce a native surface.
 +            let at = encoded.windows(4).position(|p| p == b"IDAT").unwrap();
 +            encoded[at + 5] ^= 1;
++            assert!(scorch_png(&encoded, CorsStatus::Safe).is_none());
++        }
++        // Match web PNGs with comments, timestamps, short rows and
++        // palette transparency. Compare against image-rs without dispatch.
++        for (color, depth, entries) in [
++            (ColorType::Rgba, BitDepth::Eight, 0),
++            (ColorType::Rgb, BitDepth::Eight, 0),
++            (ColorType::Indexed, BitDepth::One, 2),
++            (ColorType::Indexed, BitDepth::Two, 4),
++            (ColorType::Indexed, BitDepth::Four, 16),
++            (ColorType::Indexed, BitDepth::Eight, 17),
++            (ColorType::Indexed, BitDepth::Eight, 256),
++        ] {
++            let (w, h) = (81usize, 29usize);
++            let stride = match color {
++                ColorType::Rgba => w * 4,
++                ColorType::Rgb => w * 3,
++                _ => (w * depth as usize).div_ceil(8),
++            };
++            let pixels: Vec<u8> = (0..stride * h).map(|i| {
++                if entries == 17 { (i % 17) as u8 } else { (i * 43) as u8 }
++            }).collect();
++            let mut encoded = Vec::new();
++            {
++                let mut encoder = Encoder::new(&mut encoded, w as u32, h as u32);
++                encoder.set_depth(depth);
++                encoder.set_color(color);
++                if color == ColorType::Indexed {
++                    encoder.set_palette((0..entries * 3).map(|i| (i * 73) as u8).collect::<Vec<_>>());
++                    encoder.set_trns(vec![0, 128]);
++                }
++                encoder.add_text_chunk("Title".into(), "Test".into()).unwrap();
++                encoder.add_ztxt_chunk("Info".into(), "Compressed".into()).unwrap();
++                encoder.add_itxt_chunk("Label".into(), "Title".into()).unwrap();
++                let mut writer = encoder.write_header().unwrap();
++                writer.write_chunk(::png::chunk::tIME, &[7, 234, 1, 1, 0, 0, 0]).unwrap();
++                writer.write_image_data(&pixels).unwrap();
++                writer.finish().unwrap();
++            }
++            let stock = png::PngDecoder::new(Cursor::new(encoded.as_slice())).unwrap();
++            let expected = decode_static_image(CorsStatus::Safe, stock).unwrap();
++            let actual = scorch_png(&encoded, CorsStatus::Safe).expect("unexpected PNG fallback");
++            assert_eq!(actual.is_opaque, expected.is_opaque);
++            assert_eq!(actual.bytes.as_slice(), expected.bytes.as_slice());
++            let pos = encoded.windows(4).position(|p| p == b"IDAT").unwrap();
++            encoded[pos + 4] ^= 1;
 +            assert!(scorch_png(&encoded, CorsStatus::Safe).is_none());
 +        }
 +        let mut animated = Vec::new();
@@ -2221,20 +2267,107 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +    assert_eq!(actual, expected);
 +}
 +
-+// Use the pinned png decoder for chunk parsing, checksums and inflation.
-+// Only plain, static RGBA8 surfaces are eligible. The extra byte after
-+// the last row detects oversized output without growing the allocation.
-+pub(crate) fn scorch_png(mut input: &[u8], cors: CorsStatus) -> Option<RasterImage> {
-+    use ::png::{Decoded, StreamingDecoder, UnfilterRegion, chunk};
-+    use ignite_render::convert::{finish_png_rows, native_png_rows};
++// Keep PNG parsing, decompression and checksums in the pinned decoder.
++// Every refusal goes back to the ordinary image decoder with the original
++// input. Only count native work after constructing the complete raster.
++pub(crate) fn scorch_png(input: &[u8], cors: CorsStatus) -> Option<RasterImage> {
++    if !ignite_render::convert::native_png_rows() {
++        return None;
++    }
++    let reject = |name| {
++        let _reason = servo_base::scorch_profile::span(name, input.len());
++        None
++    };
++    if input.len() > 32 * 1024 * 1024 {
++        return reject("png.limit");
++    }
++    let Some(header) = input.get(24..29) else { return reject("png.format") };
++    let (result, stage) = match header {
++        [8, 6, 0, 0, 0] => (scorch_rgba_png(input, cors), "native.png"),
++        [1 | 2 | 4 | 8, 3, 0, 0, 0] => (scorch_packed_png(input, cors), "native.pngIndexed"),
++        [8, 2, 0, 0, 0] => (scorch_packed_png(input, cors), "native.pngRgb"),
++        [_, _, _, _, 1] => return reject("png.interlaced"),
++        _ => return reject("png.format"),
++    };
++    let Some(raster) = result else {
++        return reject("png.fallback");
++    };
++    let _proof = servo_base::scorch_profile::span(stage, raster.bytes.len());
++    Some(raster)
++}
 +
-+    if input.len() > 32 * 1024 * 1024 || input.get(24..29)? != [8, 6, 0, 0, 0] ||
-+        !native_png_rows()
++// Decode indices without expanding them to RGBA first. RGB uses the
++// existing in-place expansion, not the four-channel row kernel.
++fn scorch_packed_png(input: &[u8], cors: CorsStatus) -> Option<RasterImage> {
++    use ::png::{BitDepth, ColorType, Decoder};
++    use ignite_render::convert::{finish_rgb, indexed_png, rgb_buffer};
++
++    let mut decoder = Decoder::new_with_limits(Cursor::new(input), ::png::Limits {
++        bytes: 32 * 1024 * 1024,
++    });
++    decoder.ignore_checksums(false);
++    decoder.set_ignore_text_chunk(true);
++    decoder.set_ignore_iccp_chunk(true);
++    let mut reader = decoder.read_info().ok()?;
++    let info = reader.info();
++    let (width, height) = (info.width, info.height);
++    let indexed = info.color_type == ColorType::Indexed;
++    if info.interlaced || info.animation_control.is_some() || info.frame_control.is_some() ||
++        info.exif_metadata.is_some() || !(8..=16384).contains(&width) ||
++        !(1..=16384).contains(&height) || width * height > 8 * 1024 * 1024 ||
++        (!indexed && (info.color_type != ColorType::Rgb ||
++            info.bit_depth != BitDepth::Eight || info.trns.is_some()))
 +    {
 +        return None;
 +    }
++    let size = reader.output_buffer_size()?;
++    let mut bytes = if indexed {
++        let mut packed = Vec::new();
++        packed.try_reserve_exact(size).ok()?;
++        packed.resize(size, 0);
++        packed
++    } else {
++        rgb_buffer(width, height)?
++    };
++    if size != bytes.len() {
++        return None;
++    }
++    let read = servo_base::scorch_profile::span(
++        if indexed { "png.indexRead" } else { "image.rgbRead" }, size,
++    );
++    let frame = reader.next_frame(&mut bytes).ok()?;
++    reader.finish().ok()?;
++    drop(read);
++    if frame.width != width || frame.height != height || reader.info().exif_metadata.is_some() {
++        return None;
++    }
++    let convert = servo_base::scorch_profile::span("image.convert", size);
++    let (rgba, opaque) = if indexed {
++        let info = reader.info();
++        indexed_png(
++            &bytes, width as usize, frame.bit_depth as usize,
++            info.palette.as_deref()?, info.trns.as_deref().unwrap_or_default(),
++        )?
++    } else {
++        if !finish_rgb(&mut bytes) {
++            return None;
++        }
++        let _reuse = servo_base::scorch_profile::span("reuse.rgb", size);
++        (bytes, true)
++    };
++    drop(convert);
++    let _output = servo_base::scorch_profile::span("alloc.rgba", rgba.len());
++    scorch_static_raster(cors, image::RgbaImage::from_raw(width, height, rgba)?, opaque)
++}
++
++// The extra byte detects oversized output without growing the allocation.
++fn scorch_rgba_png(mut input: &[u8], cors: CorsStatus) -> Option<RasterImage> {
++    use ::png::{Decoded, StreamingDecoder, UnfilterRegion, chunk};
++
 +    let mut decoder = StreamingDecoder::new();
 +    decoder.set_ignore_adler32(false);
++    decoder.set_ignore_text_chunk(true);
++    decoder.set_ignore_iccp_chunk(true);
 +    let mut region = UnfilterRegion::default();
 +    let mut bytes = Vec::new();
 +    let mut flushed = false;
@@ -2259,14 +2392,14 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +                        let info = decoder.info()?;
 +                        if info.color_type != ::png::ColorType::Rgba ||
 +                            info.bit_depth != ::png::BitDepth::Eight || info.interlaced ||
-+                            !(64..=16384).contains(&info.width) ||
++                            !(8..=16384).contains(&info.width) ||
 +                            !(1..=16384).contains(&info.height)
 +                        {
 +                            return None;
 +                        }
 +                        let row = info.width as usize * 4 + 1;
 +                        expected = row.checked_mul(info.height as usize)?;
-+                        if !(262144..=32 * 1024 * 1024).contains(&expected) {
++                        if !(256..=32 * 1024 * 1024).contains(&expected) {
 +                            return None;
 +                        }
 +                        bytes.try_reserve_exact(expected + 1).ok()?;
@@ -2274,8 +2407,10 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +                    },
 +                    chunk::IHDR | chunk::IDAT | chunk::IEND | chunk::sRGB | chunk::gAMA |
 +                    chunk::cHRM | chunk::pHYs | chunk::sBIT | chunk::bKGD => {},
-+                    // Leave animation, EXIF orientation, profiles and other
-+                    // metadata to the existing image decoder.
++                    // These chunks do not affect Servo's RGBA pixels. The
++                    // parser skips their payloads without inflating text.
++                    chunk::tEXt | chunk::iTXt | chunk::zTXt | chunk::tIME | chunk::iCCP => {},
++                    // Keep APNG, EXIF and unknown semantics on the stock path.
 +                    _ => return None,
 +                }
 +            },
@@ -2284,6 +2419,9 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +                continue;
 +            },
 +            Decoded::ChunkComplete(chunk::IEND) => break,
++            Decoded::SkippedAncillaryChunk(
++                chunk::tEXt | chunk::iTXt | chunk::zTXt | chunk::tIME | chunk::iCCP,
++            ) => {},
 +            Decoded::BadAncillaryChunk(_) | Decoded::SkippedAncillaryChunk(_) => return None,
 +            _ => {},
 +        }
@@ -2300,7 +2438,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +    drop(inflate);
 +    bytes.truncate(expected);
 +    let rows = servo_base::scorch_profile::span("png.rows", expected);
-+    if !finish_png_rows(&mut bytes, width as usize * 4) {
++    if !ignite_render::convert::finish_png_rows(&mut bytes, width as usize * 4) {
 +        return None;
 +    }
 +    drop(rows);
@@ -2308,7 +2446,6 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +    let opaque = scorch_decode_alpha(&mut bytes);
 +    drop(convert);
 +    let _output = servo_base::scorch_profile::span("alloc.rgba", bytes.len());
-+    let _native = servo_base::scorch_profile::span("native.png", bytes.len());
 +    scorch_static_raster(cors, image::RgbaImage::from_raw(width, height, bytes)?, opaque)
 +}
 +
@@ -2345,13 +2482,13 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +    let read = servo_base::scorch_profile::span("image.read", 0);
      let Ok(mut dynamic_image) = DynamicImage::from_decoder(image_decoder) else {
          debug!("Image decoding error");
-@@ -265,4 +520,5 @@ pub(crate) fn decode_static_image(
+@@ -265,4 +657,5 @@ pub(crate) fn decode_static_image(
      };
 
 +    drop(read);
      if let Ok(orientation) = orientation {
          dynamic_image.apply_orientation(orientation);
-@@ -271,11 +527,48 @@ pub(crate) fn decode_static_image(
+@@ -271,11 +664,48 @@ pub(crate) fn decode_static_image(
      // Without an alpha channel every pixel is opaque, so premultiplying would change nothing.
      let has_alpha = dynamic_image.color().has_alpha();
 -    let mut rgba = dynamic_image.into_rgba8();
@@ -2382,22 +2519,22 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +        let mut rgba = expanded
 +            .and_then(|bytes| image::RgbaImage::from_raw(width, height, bytes))
 +            .unwrap_or_else(|| dynamic_image.into_rgba8());
++
++        let is_opaque = !has_alpha || scorch_decode_alpha(&mut rgba);
++        (rgba, is_opaque)
++    };
 
 -    // Store pre-multiplied data as that prevents having to do conversions of the data at later
 -    // times. This does cause an issue with some canvas APIs. See:
 -    // https://github.com/servo/servo/issues/40257
 -    let is_opaque = !has_alpha || rgba8_premultiply_inplace(&mut rgba);
-+        let is_opaque = !has_alpha || scorch_decode_alpha(&mut rgba);
-+        (rgba, is_opaque)
-+    };
-
 +    drop(_scorch_image_convert);
 +    if needs_rgba {
 +        let _output = servo_base::scorch_profile::span("alloc.rgba", rgba.len());
 +    }
 +    scorch_static_raster(cors_status, rgba, is_opaque)
 +}
-+
+
 +fn scorch_static_raster(
 +    cors_status: CorsStatus,
 +    rgba: image::RgbaImage,
@@ -2405,7 +2542,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +) -> Option<RasterImage> {
      let frame = ImageFrame {
          delay: None,
-@@ -300,4 +593,20 @@ pub(crate) fn decode_static_image(
+@@ -300,4 +730,20 @@ pub(crate) fn decode_static_image(
  }
 
 +fn scorch_decode_alpha(bytes: &mut [u8]) -> bool {
@@ -2426,7 +2563,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +
  pub(crate) fn decode_animated_image<'a, T>(
      cors_status: CorsStatus,
-@@ -313,6 +622,6 @@ where
+@@ -313,6 +759,6 @@ where
      // send the frame iterator into an infinite loop. See
      // <https://github.com/image-rs/image/issues/2442>.
 -    let mut frame_data = vec![];
@@ -2435,7 +2572,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +    let mut total_number_of_bytes = 0usize;
      let mut is_opaque = true;
      let loop_count = match animated_image_decoder.loop_count() {
-@@ -331,11 +640,7 @@ where
+@@ -331,11 +777,7 @@ where
              };
 
 -            // Store pre-multiplied data as that prevents having to do conversions of the data at later
@@ -2449,7 +2586,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +            total_number_of_bytes = frame_start.checked_add(animated_frame.buffer().len())?;
 
              // The image size should be at least as large as the largest frame.
-@@ -352,5 +657,25 @@ where
+@@ -352,5 +794,25 @@ where
              };
 
 -            frame_data.push(animated_frame);
@@ -2476,7 +2613,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +            }
 
              Some(frame)
-@@ -363,8 +688,7 @@ where
+@@ -363,8 +825,7 @@ where
      }
 
 -    // Coalesce the frame data into one single shared memory region.
