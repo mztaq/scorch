@@ -21,10 +21,12 @@ const RGB_PAGE: &str = r#"<!doctype html><title>RGB surface</title>
 <img src="/rgb.bmp" width="1025" height="769" alt="">
 <p>Deterministic RGB surface for comparing texture uploads and pixel conversion.</p>"#;
 
-// The diagnostic harness supplies a generated RGBA PNG in the first slot.
+// The harness supplies a tagged RGBA surface, a palette icon and an RGB image.
 const IMAGE_PAGE: &str = r#"<!doctype html><title>Image pipeline</title>
 <style>body{margin:0;background:white}img{display:block}</style>
 <img id="rows" width="513" height="257" alt="">
+<div style="display:flex"><img id="palette" width="241" height="73" alt="">
+<img id="rgb" width="247" height="73" alt=""></div>
 <img src="/blur.svg" width="512" height="280" alt="">
 <p>Fixed image surfaces for checking row reconstruction and SVG filters.</p>"#;
 const BLUR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="280">

@@ -59,6 +59,16 @@ mod ffi {
         fn scorch_expand_rgb(src: *const u8, dst: *mut u8, blocks: usize);
         #[cfg(ignite_native_x86)]
         fn scorch_png_row4(src: *const u8, dst: *mut u8, bytes: usize, prev: *const u8);
+        #[cfg(ignite_native_x86)]
+        fn scorch_png_index1(src: *const u8, dst: *mut u8, blocks: usize, lut: *const u32) -> u32;
+        #[cfg(ignite_native_x86)]
+        fn scorch_png_index2(src: *const u8, dst: *mut u8, blocks: usize, lut: *const u32) -> u32;
+        #[cfg(ignite_native_x86)]
+        fn scorch_png_index4(src: *const u8, dst: *mut u8, blocks: usize, lut: *const u32) -> u32;
+        #[cfg(ignite_native_x86)]
+        fn scorch_png_small(src: *const u8, dst: *mut u8, blocks: usize, lut: *const u32) -> u32;
+        #[cfg(ignite_native_x86)]
+        fn scorch_png_index8(src: *const u8, dst: *mut u8, blocks: usize, lut: *const u32) -> u32;
         fn scorch_rgb_in_place(base: *mut u8, pixels: usize);
         fn scorch_expand_l16(src: *const u16, dst: *mut u8, blocks: usize);
         fn scorch_expand_la16(src: *const u16, dst: *mut u8, blocks: usize);
@@ -164,6 +174,58 @@ mod ffi {
                 scorch_png_row4(base.add(y * (stride + 1)), dst, stride, prev);
             }
         }
+    }
+
+    #[cfg(ignite_native_x86)]
+    pub(super) fn indexed_png(
+        input: &[u8],
+        width: usize,
+        depth: usize,
+        palette: &[u32],
+    ) -> Option<Vec<u8>> {
+        type Expand = unsafe extern "C" fn(*const u8, *mut u8, usize, *const u32) -> u32;
+        let expand: Expand = match depth {
+            1 => scorch_png_index1,
+            2 => scorch_png_index2,
+            4 => scorch_png_index4,
+            8 if palette.len() <= 24 => scorch_png_small,
+            8 => scorch_png_index8,
+            _ => return None,
+        };
+        if width < 8 || palette.is_empty() || palette.len() > 1 << depth {
+            return None;
+        }
+        let stride = width.checked_mul(depth)?.div_ceil(8);
+        if input.is_empty() || !input.len().is_multiple_of(stride) {
+            return None;
+        }
+        let row = width.checked_mul(4)?;
+        let len = row.checked_mul(input.len() / stride)?;
+        if len > 32 * 1024 * 1024 {
+            return None;
+        }
+        let mut table = [0u32; 256];
+        table[..palette.len()].copy_from_slice(palette);
+        let mut out = vec![0; len];
+        let blocks = width / 8;
+        let mask = u8::MAX >> (8 - depth);
+        for (src, dst) in input.chunks_exact(stride).zip(out.chunks_exact_mut(row)) {
+            // SAFETY: AVX2 checked by the caller. Each group reads depth
+            // bytes and writes 32. Indices are zero-extended bytes into a
+            // fully initialized 256-entry table, including on bad inputs.
+            let max = unsafe { expand(src.as_ptr(), dst.as_mut_ptr(), blocks, table.as_ptr()) };
+            if max as usize >= palette.len() {
+                return None;
+            }
+            for x in blocks * 8..width {
+                let bit = x * depth;
+                let shift = 8 - depth - bit % 8;
+                let index = (src[bit / 8] >> shift) & mask;
+                let color = palette.get(usize::from(index))?;
+                dst[x * 4..x * 4 + 4].copy_from_slice(&color.to_le_bytes());
+            }
+        }
+        Some(out)
     }
 
     pub(super) fn rgb_in_place(data: &mut Vec<u8>) -> bool {
@@ -417,6 +479,17 @@ pub fn png_rows_rgba8(data: &mut Vec<u8>, stride: usize) -> bool {
         let _ = (data, stride);
         false
     }
+}
+
+/// Expand MSB-first packed rows using a premultiplied little-endian RGBA table.
+pub fn indexed_png(input: &[u8], width: usize, depth: usize, palette: &[u32]) -> Option<Vec<u8>> {
+    #[cfg(ignite_native_x86)]
+    if crate::avx2_available() {
+        return ffi::indexed_png(input, width, depth, palette);
+    }
+    #[cfg(not(ignite_native_x86))]
+    let _ = (input, width, depth, palette);
+    None
 }
 
 /// Expand a packed RGB prefix into spare capacity. False leaves it untouched.

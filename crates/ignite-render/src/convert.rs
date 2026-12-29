@@ -25,6 +25,32 @@ pub fn finish_png_rows(data: &mut Vec<u8>, stride: usize) -> bool {
     native_png_rows() && pixels::png_rows_rgba8(data, stride)
 }
 
+/// Convert each palette entry once instead of multiplying every pixel.
+pub fn indexed_png(
+    input: &[u8],
+    width: usize,
+    depth: usize,
+    rgb: &[u8],
+    alpha: &[u8],
+) -> Option<(Vec<u8>, bool)> {
+    let (colors, rest) = rgb.as_chunks::<3>();
+    if !native_png_rows() || !rest.is_empty() || colors.len() > 256 {
+        return None;
+    }
+    if alpha.len() > colors.len() {
+        return None;
+    }
+    let mut palette = [0u32; 256];
+    for (i, &[r, g, b]) in colors.iter().enumerate() {
+        let a = alpha.get(i).copied().unwrap_or(255);
+        let scale = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
+        palette[i] = u32::from_le_bytes([scale(r), scale(g), scale(b), a]);
+    }
+    let bytes = pixels::indexed_png(input, width, depth, &palette[..colors.len()])?;
+    let opaque = alpha.iter().all(|&a| a == 255) || pixels::svg_opaque(&bytes);
+    Some((bytes, opaque))
+}
+
 /// Decode into the RGB prefix of the final surface. The decoder expects
 /// initialized bytes, but the last quarter needs no initial clear.
 pub fn rgb_buffer(width: u32, height: u32) -> Option<Vec<u8>> {

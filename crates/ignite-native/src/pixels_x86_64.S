@@ -1510,6 +1510,179 @@ SYMBOL(scorch_png_row4):
     ret
 #undef PREV
 
+/* Expand indexed PNG rows, MSB first, eight pixels per iteration.
+ * (src, dst, blocks, table). The table has 256 initialized RGBA entries,
+ * including padding. Return the largest index so the caller can reject
+ * pixels outside the declared palette. Partial blocks stay in Rust. */
+#ifdef _WIN32
+#define PAL %r9
+#else
+#define PAL %rcx
+#endif
+.p2align 5
+.Lpng_bits1:
+    .long 7,6,5,4,3,2,1,0
+.Lpng_bits2:
+    .long 6,4,2,0,14,12,10,8
+.Lpng_bits4:
+    .long 4,0,12,8,20,16,28,24
+
+.p2align 4
+.globl SYMBOL(scorch_png_index1)
+SYMBOL(scorch_png_index1):
+    vpxor %ymm5, %ymm5, %ymm5
+    test COUNT, COUNT
+    jz .Lpng_index_max
+    vmovdqu (PAL), %ymm2
+    vmovdqa .Lpng_bits1(%rip), %ymm3
+    vpcmpeqd %ymm4, %ymm4, %ymm4
+    vpsrld $31, %ymm4, %ymm4
+.p2align 4
+1:
+    vpbroadcastb (SRC), %ymm0
+    vpsrlvd %ymm3, %ymm0, %ymm0
+    vpand %ymm4, %ymm0, %ymm0
+    vpmaxub %ymm0, %ymm5, %ymm5
+    vpermd %ymm2, %ymm0, %ymm1
+    vmovdqu %ymm1, (DST)
+    add $1, SRC
+    add $32, DST
+    dec COUNT
+    jnz 1b
+    jmp .Lpng_index_max
+
+.p2align 4
+.globl SYMBOL(scorch_png_index2)
+SYMBOL(scorch_png_index2):
+    vpxor %ymm5, %ymm5, %ymm5
+    test COUNT, COUNT
+    jz .Lpng_index_max
+    vmovdqu (PAL), %ymm2
+    vmovdqa .Lpng_bits2(%rip), %ymm3
+    vpcmpeqd %ymm4, %ymm4, %ymm4
+    vpsrld $30, %ymm4, %ymm4
+.p2align 4
+1:
+    vpbroadcastw (SRC), %ymm0
+    vpsrlvd %ymm3, %ymm0, %ymm0
+    vpand %ymm4, %ymm0, %ymm0
+    vpmaxub %ymm0, %ymm5, %ymm5
+    vpermd %ymm2, %ymm0, %ymm1
+    vmovdqu %ymm1, (DST)
+    add $2, SRC
+    add $32, DST
+    dec COUNT
+    jnz 1b
+    jmp .Lpng_index_max
+
+.p2align 4
+.globl SYMBOL(scorch_png_index4)
+SYMBOL(scorch_png_index4):
+    vpxor %ymm5, %ymm5, %ymm5
+    test COUNT, COUNT
+    jz .Lpng_index_max
+    vmovdqa .Lpng_bits4(%rip), %ymm3
+    vpcmpeqd %ymm4, %ymm4, %ymm4
+    vpsrld $28, %ymm4, %ymm4
+.p2align 4
+1:
+    vpbroadcastd (SRC), %ymm0
+    vpsrlvd %ymm3, %ymm0, %ymm0
+    vpand %ymm4, %ymm0, %ymm0
+    vpmaxub %ymm0, %ymm5, %ymm5
+    vpermd (PAL), %ymm0, %ymm1
+    vpermd 32(PAL), %ymm0, %ymm2
+    vpslld $28, %ymm0, %ymm0
+    vblendvps %ymm0, %ymm2, %ymm1, %ymm1
+    vmovdqu %ymm1, (DST)
+    add $4, SRC
+    add $32, DST
+    dec COUNT
+    jnz 1b
+    jmp .Lpng_index_max
+
+/* Many flat-color icons have 17 entries, forcing 8-bit indices.
+ * Keep this case in three eight-color banks. Invalid indices are
+ * detected by the returned maximum, even when the lookup wraps. */
+.p2align 4
+.globl SYMBOL(scorch_png_small)
+SYMBOL(scorch_png_small):
+    vpxor %ymm5, %ymm5, %ymm5
+    test COUNT, COUNT
+    jz .Lpng_index_max
+    vpcmpeqd %ymm3, %ymm3, %ymm3
+    vpsrld $28, %ymm3, %ymm3
+.p2align 4
+1:
+    vpmovzxbd (SRC), %ymm0
+    vpmaxub %ymm0, %ymm5, %ymm5
+    vpermd (PAL), %ymm0, %ymm1
+    vpermd 32(PAL), %ymm0, %ymm2
+    vpslld $28, %ymm0, %ymm4
+    vblendvps %ymm4, %ymm2, %ymm1, %ymm1
+    vpermd 64(PAL), %ymm0, %ymm2
+    vpcmpgtd %ymm3, %ymm0, %ymm0
+    vblendvps %ymm0, %ymm2, %ymm1, %ymm1
+    vmovdqu %ymm1, (DST)
+    add $8, SRC
+    add $32, DST
+    dec COUNT
+    jnz 1b
+    jmp .Lpng_index_max
+
+.p2align 4
+.globl SYMBOL(scorch_png_index8)
+SYMBOL(scorch_png_index8):
+    vpxor %ymm5, %ymm5, %ymm5
+    test COUNT, COUNT
+    jz .Lpng_index_max
+.p2align 4
+1:
+    vpmovzxbd (SRC), %ymm0
+    vpmaxub %ymm0, %ymm5, %ymm5
+    /* Independent loads avoid gather latency on 256-color tables. */
+    movzbl 0(SRC), %eax
+    movzbl 1(SRC), %r10d
+    mov (PAL,%rax,4), %eax
+    mov (PAL,%r10,4), %r10d
+    mov %eax, 0(DST)
+    mov %r10d, 4(DST)
+    movzbl 2(SRC), %eax
+    movzbl 3(SRC), %r10d
+    mov (PAL,%rax,4), %eax
+    mov (PAL,%r10,4), %r10d
+    mov %eax, 8(DST)
+    mov %r10d, 12(DST)
+    movzbl 4(SRC), %eax
+    movzbl 5(SRC), %r10d
+    mov (PAL,%rax,4), %eax
+    mov (PAL,%r10,4), %r10d
+    mov %eax, 16(DST)
+    mov %r10d, 20(DST)
+    movzbl 6(SRC), %eax
+    movzbl 7(SRC), %r10d
+    mov (PAL,%rax,4), %eax
+    mov (PAL,%r10,4), %r10d
+    mov %eax, 24(DST)
+    mov %r10d, 28(DST)
+    add $8, SRC
+    add $32, DST
+    dec COUNT
+    jnz 1b
+    jmp .Lpng_index_max
+
+.Lpng_index_max:
+    vextracti128 $1, %ymm5, %xmm0
+    vpmaxub %xmm0, %xmm5, %xmm5
+    vpshufd $0x4e, %xmm5, %xmm0
+    vpmaxub %xmm0, %xmm5, %xmm5
+    vpshufd $0xb1, %xmm5, %xmm0
+    vpmaxub %xmm0, %xmm5, %xmm5
+    vmovd %xmm5, %eax
+    vzeroupper
+    ret
+#undef PAL
+
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif
