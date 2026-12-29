@@ -131,38 +131,88 @@ function updateLabels(){
         $('[data-action=next]').disabled=!active.next&&active.n+1>=active.hist.length
     }
 }
-let transfer=null
-function transferCard(){
-    if(!transfer)return ''
-    const {name,state,active,done,total,lanes}=transfer
-    const size=n=>(n/1048576).toFixed(1)+' MiB'
-    const bytes=total?size(done)+' / '+size(total):size(done)
-    const detail=lanes?bytes+(active?' · Up to '+esc(lanes)+(lanes==='1'?' connection':' connections'):''):''
-    return '<div class="chip"><b>'+esc(name)+'</b><p>'+esc(state)+'</p>'+
-        (active&&total?'<progress aria-label="Download progress" value="'+Number(done)+'" max="'+Number(total)+'"></progress>':'')+
-        (detail?'<p>'+detail+'</p>':'')+(active?act('pauseDownload','Pause'):'')+'</div>'
+let transfers=[],cancelId=null
+function bytesLabel(n){
+    if(n<1024)return n+' B'
+    const unit=Math.min(4,Math.floor(Math.log2(n)/10))
+    return (n/1024**unit).toFixed(1)+' '+['B','KiB','MiB','GiB','TiB'][unit]
+}
+function remaining(seconds){
+    if(seconds<60)return seconds+'s left'
+    if(seconds<3600)return Math.floor(seconds/60)+'m '+seconds%60+'s left'
+    return Math.floor(seconds/3600)+'h '+Math.floor(seconds/60)%60+'m left'
+}
+function progressText(job){
+    const {state,active,done,total,lanes,rate,eta}=job
+    const info=[state]
+    if(active||state==='Paused'||state==='Stopped'){
+        info.push(bytesLabel(done)+(total?' / '+bytesLabel(total):''))
+    }
+    if(active&&rate>0&&state==='Downloading'){
+        info.push(bytesLabel(rate)+'/s')
+        if(eta>=0)info.push(remaining(eta))
+    }
+    if(active&&lanes)info.push('Up to '+lanes+(lanes==='1'?' connection':' connections'))
+    return info.join(' · ')
+}
+function transferCard(job){
+    const {name,id,state,active,registered,done,total,resumable}=job
+    const button=(op,label)=>act(op+'-'+id,label)
+    const controls=[]
+    if(registered&&cancelId===id){
+        controls.push(button('discardDownload','Delete partial file'),button('keepDownload','Keep'))
+    }else{
+        if(registered){
+            controls.push(active?button('pauseDownload','Pause'):button('continueDownload',resumable===false?'Restart':'Resume'))
+            controls.push(button('cancelDownload','Cancel'))
+        }
+        if(state!=='Cancelled')controls.push(button('openFolder','Open folder'))
+    }
+    return '<section class="chip" id="job-'+id+'"><b>'+esc(name)+'</b>'+
+        '<p class="stats">'+esc(progressText(job))+'</p>'+
+        (active?'<progress aria-label="Download progress" '+(total?'value="'+done+'" max="'+total+'"':'')+'></progress>':'')+
+        (resumable===false&&registered?'<p>Restarting this file starts from zero.</p>':'')+
+        (state==='Stopped'&&!registered?'<p>Check the save location and choose a new filename.</p>':'')+
+        '<div class="fileActions">'+controls.join('')+'</div></section>'
+}
+function cards(){return transfers.slice().reverse().map(transferCard).join('')}
+function drawTransfers(next){
+    const shape=items=>JSON.stringify(items.map(j=>[j.id,j.active,j.state,j.registered,j.resumable,j.total]))
+    const rebuild=shape(transfers)!==shape(next)
+    transfers=next
+    if(menu!=='downloader')return
+    if(rebuild){
+        by('transfer').innerHTML=cards()
+        schedule()
+    }else{
+        // Keep the buttons focused while the numbers change.
+        for(const job of transfers){
+            const row=by('job-'+job.id)
+            if(!row)continue
+            row.querySelector('.stats').textContent=progressText(job)
+            const bar=row.querySelector('progress')
+            if(bar&&job.total)bar.value=job.done
+        }
+    }
 }
 function downloadPanel(){
+    cancelId=null
     return '<label>Direct link<input id="downloadUrl" type="url" class="field" placeholder="https://" value="'+esc(href(active))+'"></label>'+
-        '<div class="row">'+act('startDownload','Save as…','primary')+act('resumeDownload','Resume…')+'</div>'+
-        '<div id="transfer" aria-live="polite">'+transferCard()+'</div>'+
-        '<p>Public links only. Browser cookies stay in Scorch. Resume uses your own .scorch file. Servers without verified ranges restart from zero.</p>'+
-        '<p>Files and unfinished downloads stay on disk, including in Incognito. Checkpoints contain the link.</p>'
+        '<div class="row">'+act('startDownload','Save as…','primary')+act('resumeDownload','Resume file…')+'</div>'+
+        '<div id="transfer">'+cards()+'</div>'+
+        '<p>Public links only. Browser cookies stay in Scorch.</p>'+
+        (privateMode()?'<p>Incognito leaves files and checkpoints on disk. Resume them manually.</p>':
+        '<p>Running downloads resume on startup. Paused files stay paused.</p>')+
+        '<p>Checkpoints contain links. Only open your own .scorch files.</p>'
 }
 window.scorchReceive=function(msg){
     if(msg.notice)toast(msg.notice)
-    if(msg.downloadLink && safeAddress(msg.downloadLink)){
+    if(msg.downloadLink&&safeAddress(msg.downloadLink)&&menu!=='downloader'){
         pop('downloader')
         by('downloadUrl').value=safeAddress(msg.downloadLink)
         send('downloadStatus')
     }
-    if(Object.hasOwn(msg,'transfer')){
-        transfer=msg.transfer
-        if(menu==='downloader'&&by('transfer')){
-            by('transfer').innerHTML=transferCard()
-            schedule()
-        }
-    }
+    if(Array.isArray(msg.transfers))drawTransfers(msg.transfers)
     if (msg.ack===busy){busy=0;schedule()}
     if (msg.cleared) toast('Cleared site data for '+msg.cleared)
     if (msg.storageError) {storeOK=false;toast('Settings could not be saved')}
@@ -202,8 +252,17 @@ function hostAction(a,target){
         else toast('Enter a direct HTTP or HTTPS link')
         return true
     }
-    if(a==='resumeDownload'||a==='pauseDownload'){
-        send(a)
+    if(a==='resumeDownload'){send(a);return true}
+    const control=/^(continueDownload|pauseDownload|cancelDownload|discardDownload|keepDownload|openFolder)-(\d+)$/.exec(a)
+    if(control){
+        const op=control[1],id=Number(control[2])
+        if(!transfers.some(job=>job.id===id))return true
+        if(op==='cancelDownload'||op==='keepDownload'||op==='discardDownload'){
+            if(op==='discardDownload'&&cancelId===id)send('cancelDownload',id)
+            cancelId=op==='cancelDownload'?id:null
+            by('transfer').innerHTML=cards()
+            schedule()
+        }else send(op,id)
         return true
     }
     if(['min','end','full'].includes(a)){

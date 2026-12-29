@@ -28,12 +28,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libcurl4-openssl-dev
-          gcc -o scorch-get tools/scorch-get/scorch-get.S -lcurl -pthread
+          bash tools/scorch-get/bundle.sh build
+          cp build/scorch-get/scorch-get .
           node tools/scorch-get/test.cjs ./scorch-get
       - name: Build and exercise the Intel macOS helper
         if: runner.os == 'macOS'
         run: |
-          clang -o scorch-get tools/scorch-get/scorch-get.S -lcurl -pthread
+          bash tools/scorch-get/bundle.sh build
+          cp build/scorch-get/scorch-get .
           node tools/scorch-get/test.cjs ./scorch-get
       - uses: msys2/setup-msys2@v2
         if: runner.os == 'Windows'
@@ -45,13 +47,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
-          gcc -o scorch-get.exe tools/scorch-get/scorch-get.S -lcurl -lwinpthread -lws2_32
-          node tools/scorch-get/test.cjs ./scorch-get.exe
+          bash tools/scorch-get/bundle.sh build
+          node tools/scorch-get/test.cjs ./build/scorch-get/scorch-get.exe
       - uses: actions/upload-artifact@v4
         with:
           name: scorch-get-${{ matrix.os }}-x64
           path: |
             scorch-get
-            scorch-get.exe
+            build/scorch-get/
             tools/scorch-get/README.md
           if-no-files-found: error

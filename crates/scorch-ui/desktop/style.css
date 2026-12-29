@@ -322,3 +322,8 @@ main{height:calc(100vh - 94px)}
 
 #transfer .chip{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 #transfer progress{width:100%;accent-color:var(--a);height:8px}
+#transfer .stats{line-height:1.6;margin:6px 0}
+#transfer .fileActions{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:10px}
+#transfer .soft{font-size:12px;padding:7px 11px}
+#transfer [data-action^="openFolder-"]{margin-left:auto}
+#transfer [data-action^="discardDownload-"]{color:var(--a)}

@@ -46,16 +46,25 @@ directory behind. Files you save and download checkpoints stay on disk.
 
 ## Downloads
 
-Install the separate [scorch-get helper](../tools/scorch-get/README.md) beside
-the browser executable. Use Ctrl+J or right-click a link or image. Review the
-link and choose Save as. The helper handles public HTTP(S) links without
-browser cookies. Use Resume with your own .scorch file after a restart. Adaptive
-downloading and saved progress require byte ranges and a strong ETag. Scorch
-starts at four connections for files of at least 1 MiB. It tests up to eight
-on files of at least 16 MiB and lowers the limit on slow or throttled links.
-The panel shows the current limit. Smaller files under 1 MiB use one stream.
-Other servers use a single stream that restarts from zero. Checkpoint files
-contain URLs, including query strings. The helper targets x86-64.
+Desktop packages include [scorch-get](../tools/scorch-get/README.md) in the
+browser resources. Ctrl+J opens Downloads. Right-click a link or image,
+click a web download link, or enter a public HTTP(S) URL. Scorch offers
+top-level GET attachments, binary responses, explicit download anchors and
+buttons with a data-download-url attribute. Check the URL and choose Save as.
+A page never chooses the path or starts the helper. Links requiring cookies,
+POST responses and page-local blob URLs are unsupported.
+
+Up to four files run together per window. Each file shows its own progress,
+transfer rate, estimated time left when known and connection limit. Pause
+keeps progress. Cancel asks before deleting the verified partial files. Open
+folder opens the destination directory. Scorch never launches saved files.
+
+Regular windows restore running jobs on startup. Paused jobs stay paused.
+Incognito uses a temporary job list and leaves user-selected files on disk.
+Use Resume file with an existing .scorch checkpoint for manual recovery.
+Checkpoints and job records contain URLs, including sensitive query strings.
+Resume requires byte ranges and a strong ETag. Other transfers restart at
+zero. The assembly helper targets x86-64. Apple Silicon needs Rosetta.
 
 ## Experimental boundaries
 
@@ -80,6 +89,8 @@ contain URLs, including query strings. The helper targets x86-64.
 node --test crates/scorch-ui/desktop/test.cjs
 node crates/scorch-ui/desktop/browser-test.cjs
 cargo test -p scorch-ui
+bash tools/scorch-get/bundle.sh upstream-servo/target/production/resources
+cp upstream-servo/target/production/resources/scorch-get/scorch-get upstream-servo/target/production/
 (cd upstream-servo && xvfb-run -a node ../crates/scorch-ui/desktop/smoke.cjs target/production/servoshell)
 ```
 
@@ -89,5 +100,5 @@ startup and toolbar hit targets at four window sizes, and exercises settings,
 bookmarks, split view and untrusted page titles. It does not load live websites.
 The Linux smoke test starts
 the native shell in a temporary configuration directory, checks that a private window skips regular tabs and settings, then restores a loopback
-page, checks the page's live viewport and checks settings persistence. The
+page, checks the live viewport and settings persistence, verifies attachment handoff and restores only a running download. The
 fixture's title resembles a close command and must not be acted upon.

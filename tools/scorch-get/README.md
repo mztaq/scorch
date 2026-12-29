@@ -1,6 +1,6 @@
 # scorch-get
 
-A separate x86-64 command-line downloader for public HTTP and HTTPS links.
+A bundled x86-64 command-line downloader for public HTTP and HTTPS links.
 The handwritten assembly opens sockets, connects, schedules ranges, validates
 responses, streams bytes to disk, retries and saves progress. It calls the
 platform socket and file APIs, pthreads and libcurl 7.85+ for name resolution,
@@ -27,13 +27,19 @@ gcc -o scorch-get.exe tools/scorch-get/scorch-get.S -lcurl -lwinpthread -lws2_32
 node tools/scorch-get/test.cjs ./scorch-get.exe
 ```
 
-The standalone CI binaries need their platform libraries. For Windows, start
-the browser from the UCRT64 shell with its runtime DLLs available on PATH.
-For Unix downloads from CI, run `chmod +x scorch-get` after extracting.
-Place the helper next to the browser executable. The shell looks only there.
-Use Ctrl+J to paste a direct link, or right-click a link or image and review
-the URL. Choose Save as and a new filename. One transfer runs per window.
-Browser launches pass the URL over stdin to keep it out of process listings.
+Desktop builds run `bash tools/scorch-get/bundle.sh upstream-servo/resources`
+before packaging. This stages the helper in the resources/scorch-get
+directory, including runtime DLLs on Windows. Source builds also look for
+a sibling executable. On Apple Silicon the x86-64 helper requires Rosetta.
+Linux uses system libcurl. On Unix, restore execute permission after
+extracting a standalone CI artifact.
+
+Use Ctrl+J for up to four files at once per window. Each runs in its own
+process. The browser passes the URL over stdin. The assembly helper emits
+STATS with bytes written, size, bytes per second and estimated seconds left.
+Unknown sizes use zero and unknown times use -1. Rate counts current traffic
+only, excluding recovered bytes. Each process uses at most eight sockets for
+ranges. Browser downloads use public direct links without cookies.
 
 ## Recovery
 
@@ -48,8 +54,10 @@ Browser launches pass the URL over stdin to keep it out of process listings.
 - The assembly scheduler measures total bytes written in one-second windows.
   When enough ranges are available, it tries doubling the limit, keeping the
   increase only for a gain of at least 10%. Below 2 MiB/s or after a 20% drop,
-  it tries halving the limit and keeps the reduction if at least 90% of
-  throughput is retained. It waits four windows between experiments.
+  it tries halving the limit. It restores the previous limit only if two
+  consecutive windows fall below 90% of the rate before the reduction.
+  This allows for a brief dip while sockets close. It waits four windows
+  between experiments.
   These thresholds are heuristics. Fast transfers might finish before a trial.
 - Network failures reduce concurrency. HTTP 429 and 503 also lower the ceiling
   for the rest of the transfer. New connections observe a shared Retry-After
@@ -59,11 +67,26 @@ Browser launches pass the URL over stdin to keep it out of process listings.
 - Each worker syncs data before saving its position about every MiB and at
   completion. A disconnect during transfer triggers up to four retries with
   delays of 2, 4, 8 and 16 seconds. Closing or pausing stops the helper.
-  After restarting, choose Resume and select the .scorch file, or use
-  `--resume` with the original output path. Recovery is manual after exit.
+  At startup the regular desktop looks for its running jobs under
+  `scorch/jobs` in the configuration directory. The helper checks the saved
+  destination, original URL and both file identities under the journal lock
+  before resuming or removing partial files. A paused job stays paused.
+  Incognito keeps its job list separate and skips startup recovery.
+  To recover manually, use Resume file with a trusted .scorch checkpoint or
+  pass the original output path to `--resume`. Job records contain the source
+  URL. Preserve them with the same care as the adjacent .scorch files.
 - When the server lacks a strong validator or ignores ranges, the tool uses
   one stream and restarts it from zero. A changed validated resource stops
   recovery. Choose a new destination for the new version.
 - An interrupted write since the last checkpoint is fetched again. Checkpoints
   protect against incomplete cursor writes. They do not detect arbitrary disk
   corruption. Check a publisher-provided checksum when available.
+
+## Large-file verification
+
+Run `node tools/scorch-get/large-test.cjs ./scorch-get` from a disk-backed
+scratch directory on Linux with fallocate support. This opt-in test streams
+21 GiB over loopback, checks each completed extent before reclaiming verified
+zero blocks, compares the entire published file and records helper peak RSS.
+It fails at 128 MiB of helper RSS. The fixture does not measure browser RAM,
+internet throughput or time to download an arbitrary 21 GiB file.

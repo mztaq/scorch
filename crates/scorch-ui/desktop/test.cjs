@@ -155,11 +155,41 @@ test('download links require confirmation and transfer details render as text',(
     assert.equal(run("JSON.stringify(commands.at(-1))"),JSON.stringify(['download',link]))
     run("commands=[];by('downloadUrl').value='file:///fake';action('startDownload')")
     assert.equal(run('commands.length'),0)
-    run("window.scorchReceive({transfer:{active:true,lanes:'4',name:'<img>',state:'Downloading',done:1,total:8}})")
-    assert.match(run("by('transfer').innerHTML"),/&lt;img&gt;.*4 connections.*pauseDownload/)
-    run("window.scorchReceive({transfer:{...transfer,lanes:'8',done:4}})")
-    assert.match(run("by('transfer').innerHTML"),/Up to 8 connections/)
-    run("window.scorchReceive({transfer:{...transfer,lanes:'1',done:6}})")
-    assert.match(run("by('transfer').innerHTML"),/Up to 1 connection</)
-    assert.ok(run("action('pauseDownload');action('resumeDownload');commands.map(c=>c[0]).join()==='pauseDownload,resumeDownload'"))
+    run("const first={id:0,registered:true,active:true,lanes:'4',name:'<img>',state:'Downloading',done:1048576,total:3145728,rate:1048576,eta:2};window.scorchReceive({transfers:[first]})")
+    assert.match(run("by('transfer').innerHTML"),/&lt;img&gt;.*1.0 MiB\/s · 2s left.*4 connections.*pauseDownload-0/)
+    run("window.scorchReceive({transfers:[{...first,lanes:'8'}]})")
+    assert.match(run("by('job-0').querySelector('.stats').textContent"),/Up to 8 connections/)
+    run("window.scorchReceive({transfers:[{...first,lanes:'1'}]})")
+    assert.match(run("by('job-0').querySelector('.stats').textContent"),/Up to 1 connection$/)
+    assert.ok(run("action('pauseDownload-0');action('resumeDownload');commands.map(c=>c[0]).join()==='pauseDownload,resumeDownload'"))
+})
+test('multi-file controls target only the selected job and confirm removal',()=>{
+    const run=boot({asked:true})
+    run("pop('downloader');const job={id:0,registered:true,active:false,state:'Paused',name:'test',done:0,total:0};window.scorchReceive({transfers:[job,{...job,id:1,active:true,state:'Connecting'}]})")
+    const html=run("by('transfer').innerHTML")
+    assert.match(html,/pauseDownload-1/)
+    assert.match(html,/continueDownload-0/)
+    run("action('cancelDownload-0');action('keepDownload-0');action('discardDownload-1');action('openFolder-99')")
+    assert.ok(run('!commands.length'))
+    run("action('continueDownload-0');action('cancelDownload-1');action('discardDownload-1');action('openFolder-0')")
+    assert.equal(run('JSON.stringify(commands)'),JSON.stringify([['continueDownload',0],['cancelDownload',1],['openFolder',0]]))
+    run("by('downloadUrl').value='https://chosen.example/';window.scorchReceive({downloadLink:'https://other.example/'})")
+    assert.equal(run("by('downloadUrl').value"),'https://chosen.example/')
+})
+test('download buttons offer only user-clicked HTTP links',()=>{
+    let click
+    const offered=[]
+    const ctx=vm.createContext({window:{location:{assign:v=>offered.push(v)}},URL,
+        document:{body:{},head:{},baseURI:'https://example.org/',querySelectorAll:()=>[],
+            createElement:()=>({}),addEventListener:(event,f)=>{if(event==='click')click=f}},
+        MutationObserver:class{observe(){}}})
+    vm.runInContext(content+'({})',ctx)
+    function press(value,trusted){
+        click({isTrusted:trusted,button:0,preventDefault(){},target:{closest:()=>({getAttribute:()=>value})}})
+    }
+    press('/file.zip',false)
+    press('javascript:bad()',true)
+    press('https://name@example.org/download',true)
+    press('/file.zip?x=1&y=2',true)
+    assert.deepEqual(offered,['about:blank#scorch-save=https://example.org/file.zip?x=1&y=2'])
 })
