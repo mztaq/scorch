@@ -9,6 +9,7 @@ on:
       - 'engine/ignite_runtime.rs'
       - 'engine/ignite_texture.rs'
       - 'engine/servo.patch'
+      - 'crates/scorch-ui/**'
       - 'crates/ignite-graph/**'
       - 'crates/ignite-predict/**'
       - 'crates/ignite-memory/**'
@@ -40,6 +41,7 @@ on:
       - 'engine/ignite_runtime.rs'
       - 'engine/ignite_texture.rs'
       - 'engine/servo.patch'
+      - 'crates/scorch-ui/**'
       - 'crates/ignite-graph/**'
       - 'crates/ignite-predict/**'
       - 'crates/ignite-memory/**'
@@ -91,7 +93,7 @@ jobs:
             '["ubuntu-24.04","windows-2022","macos-15-intel"]'
           ) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-browser-ci') && 30 || 180 }}
+    timeout-minutes: 180
     env:
       SCORCH_FULL_DESKTOP: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-browser-ci') }}
       CARGO_HOME: ${{ github.workspace }}/.servo-cargo-cache
@@ -99,6 +101,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Test the desktop UI and select a full native build for UI changes
+        if: runner.os == 'Linux'
+        run: |
+          node --test crates/scorch-ui/desktop/test.cjs
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^ HEAD -- crates/scorch-ui; then
+            echo "SCORCH_FULL_DESKTOP=true" >> "$GITHUB_ENV"
+          fi
       - name: Read pinned Servo revision
         id: revision
         shell: bash
@@ -252,6 +262,10 @@ jobs:
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
         working-directory: upstream-servo
         run: ./mach build --locked --profile production
+      - name: Exercise the native desktop against an isolated HTTP fixture
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
+        working-directory: upstream-servo
+        run: xvfb-run -a node ../crates/scorch-ui/desktop/smoke.cjs target/production/servoshell
       - name: Package and verify integrated Unicode text path (Linux and macOS)
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
         working-directory: upstream-servo

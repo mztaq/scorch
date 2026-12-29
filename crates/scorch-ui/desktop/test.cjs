@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MPL-2.0
+// Run with node --test. The native embedder compiles these same sources.
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+const assert = require('node:assert/strict')
+const {test} = require('node:test')
+const read = p => fs.readFileSync(path.join(__dirname,p),'utf8')
+const js = read('shell.js')+'\n'+read('host.js')
+const content = read('content.js')
+
+function boot(saved={}) {
+    const elements=new Map(), events={}
+    function el(key){
+        if(!elements.has(key))elements.set(key,{
+            style:{setProperty(){}},classList:{toggle(){}},querySelector:el,
+            dataset:{},textContent:'',value:'',hidden:true,innerHTML:'',
+            setAttribute(){},focus(){},select(){},insertAdjacentHTML(){},scrollIntoView(){},
+            getBoundingClientRect(){return {left:55,top:95,width:500,height:480,bottom:575,right:555}}
+        })
+        return elements.get(key)
+    }
+    const document={
+        body:el('body'),querySelector:el,querySelectorAll(){return []},
+        getElementById:el,visibilityState:'visible',
+        createElement:()=>({getContext(){return new Proxy({}, {get(t,k){
+            if(k==='getImageData')return ()=>({data:[]})
+            return ()=>({addColorStop(){}})
+        }})},toDataURL(){return 'data:'}}),
+        addEventListener(k,f){(events[k]??=[]).push(f)}
+    }
+    const ctx=vm.createContext({
+        saved, events, document, URL, performance, innerWidth:1440,
+        window:{addEventListener(){}},matchMedia:()=>({matches:false}),
+        ResizeObserver:class{disconnect(){}observe(){}},
+        setTimeout(){},clearTimeout(){},setInterval(){}
+    })
+    vm.runInContext(js,ctx)
+    return code=>vm.runInContext(code,ctx)
+}
+
+test('first use asks before counting, private features default off',()=>{
+    const run=boot()
+    assert.equal(run('menu'),'welcome')
+    assert.ok(run('!prefs.screen && !prefs.autoFill && !prefs.passwords'))
+    assert.ok(run("action('decline');saved.asked && !prefs.screen"))
+    assert.ok(run("action('pref-screen'); prefs.screen"))
+})
+test('brand assets, pinned font licence and script boundaries',()=>{
+    for (const name of ['bold','regular']) {
+        const font=Buffer.from(read('manrope-'+name+'.b64'),'base64')
+        assert.equal(font.readUInt32BE(0),65536)
+    }
+    assert.match(read('OFL.txt'),/SIL Open Font License/i)
+    assert.match(read('shell.html'),/default-src 'none'/)
+    assert.doesNotMatch(js,/<\/script/i)
+    assert.doesNotMatch(content,/scorchReceive|document\.title\s*=|localStorage/)
+    new vm.Script(content)
+})
+test('URLs, search overrides and scheme restrictions',()=>{
+    const run=boot()
+    assert.equal(run("resolveAddress('servo.org')"),'https://servo.org/')
+    assert.equal(run("resolveAddress('localhost:8000')"),'http://localhost:8000/')
+    assert.equal(run("resolveAddress('!w Ember Lake')"),'https://en.wikipedia.org/wiki/Special:Search?search=Ember%20Lake')
+    assert.match(run("prefs.engine='d';resolveAddress('c++')"),/duckduckgo.com.*c%2B%2B/)
+    for(const q of ['javascript:1','file:///tmp/a','data:text/plain,x','https://alice@host/','servo:newtab']){
+        assert.equal(run('resolveAddress('+JSON.stringify(q)+')'),'')
+    }
+})
+test('native layout and acknowledgment flow',()=>{
+    const run=boot({asked:true})
+    run("go('web','https://servo.org/');action('split');action('tab-2');action('pin-spotify');flush()")
+    const packet=JSON.parse(run("document.title.slice(7)"))
+    assert.equal(packet.layout.length,3)
+    assert.equal(new Set(packet.layout.map(p=>p.id)).size,3)
+    assert.ok(packet.layout.some(p=>p.url==='https://open.spotify.com/'))
+    assert.ok(run("action('reload');flush();commands.length===1"))
+    assert.ok(run("window.scorchReceive({ack:busy});flush();commands.length===0"))
+    assert.equal(run("JSON.parse(document.title.slice(7)).commands[0][0]"),'reload')
+    assert.ok(run("action('mute');liveViews().find(v=>v.id===active.id).policy.volume===0"))
+    assert.ok(run("action('pref-gaming');prefs.gaming"))
+    assert.ok(run("action('pref-dev');action('size-390x844');active.view.w===390"))
+})
+test('profile isolation of settings, pin, bookmark and restore',()=>{
+    const run=boot({asked:true})
+    run("go('web','https://example.org/');action('star');action('pinTab');action('theme-Frost');persist()")
+    const config=JSON.parse(run('JSON.stringify(saved)'))
+    assert.ok(run("action('profile-Work');!bookmarks.length&&theme!=='Frost'"))
+    assert.ok(run("action('profile-Personal');active.pinned&&bookmarks[0]==='https://example.org/'"))
+    const restored=boot(config)
+    assert.ok(restored("active.pinned&&href(active)==='https://example.org/'&&theme==='Frost'"))
+    assert.ok(restored("action('incognito');profile==='Personal'"))
+})
+test('web titles are text and never parsed as commands',()=>{
+    const run=boot({asked:true})
+    run("go('web','https://example.org/');window.scorchReceive({id:active.id,title:'<img onerror=bad()>',url:'https://example.org/a'})")
+    assert.equal(run("href(active)"),'https://example.org/a')
+    assert.ok(run("render();!$('.tabs').innerHTML.includes('onerror') && commands.length===0"))
+    assert.ok(run("window.scorchReceive({id:active.id,url:'file:///tmp/x'}); href(active)==='https://example.org/a'"))
+})
+test('all panels render, split and sidebar state remain independent',()=>{
+    const run=boot({asked:true})
+    assert.ok(run("Object.keys(destinations).every(m=>{pop(m);return popup.innerHTML.length>40})"))
+    assert.ok(run("action('split');action('pin-instagram');split && panel==='instagram'"))
+    assert.ok(run("action('side');!side && !panel && split"))
+    assert.ok(run("action('split');!split"))
+})
