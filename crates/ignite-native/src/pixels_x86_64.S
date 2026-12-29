@@ -101,7 +101,7 @@ SYMBOL(scorch_rgb_in_place):
     lea (DST,DST,2), %r10
     add SRC, %r10
     lea (SRC,DST,4), %r11
-    /* Use lane-local shuffles for 8..256 KiB of output. */
+    /* Keep small images on the bounded permutation loop. */
     lea -2048(DST), %r9
     cmp $16, DST
     jb 2f
@@ -123,14 +123,23 @@ SYMBOL(scorch_rgb_in_place):
     sub $48, %r10
     sub $64, %r11
     sub $16, DST
-    cmp $63488, %r9
+    /* Above 8 MiB stay on bounded loads to limit read traffic. */
+    cmp $2095104, %r9
     ja 6f
+    cmp $63488, %r9
+    jbe 7f
+    jmp 8f
+6:
+    cmp $16, DST
+    jae 1b
+    jmp 2f
+7:
     /* Leave the ends bounded. Inside the buffer the final four bytes
      * of each load are ignored, and the two RGB triples before a block
      * provide the four readable bytes needed for lane alignment. */
     /* Only enter after the first bounded block. The next pass, if
      * present, is the last 16 or 17 pixels and must be bounded. */
-    mov $65536, %r9d
+    mov $-1, %r9
     vmovdqu .Lrgb_middle(%rip), %ymm2
 .p2align 5
 5:
@@ -148,9 +157,41 @@ SYMBOL(scorch_rgb_in_place):
     cmp $18, DST
     jae 5b
     vmovdqu .Lrgb_first(%rip), %ymm2
-6:
-    cmp $16, DST
-    jae 1b
+    jmp 6b
+8:
+    /* For large photos, hide shuffle latency across 4 vectors.
+     * The first bounded block leaves four readable bytes above the
+     * source. Leave at least two pixels below each interior load.
+     * Finish with bounded loads for the remaining prefix. */
+    vmovdqu .Lrgb_middle(%rip), %ymm4
+    mov $-1, %r9
+.p2align 5
+9:
+    vmovdqu -28(%r10), %ymm0
+    vmovdqu -52(%r10), %ymm1
+    vmovdqu -76(%r10), %ymm2
+    vmovdqu -100(%r10), %ymm3
+    vpshufb %ymm4, %ymm0, %ymm0
+    vpshufb %ymm4, %ymm1, %ymm1
+    vpshufb %ymm4, %ymm2, %ymm2
+    vpshufb %ymm4, %ymm3, %ymm3
+    vpor %ymm5, %ymm0, %ymm0
+    vpor %ymm5, %ymm1, %ymm1
+    vpor %ymm5, %ymm2, %ymm2
+    vpor %ymm5, %ymm3, %ymm3
+    vmovdqu %ymm0, -32(%r11)
+    vmovdqu %ymm1, -64(%r11)
+    vmovdqu %ymm2, -96(%r11)
+    vmovdqu %ymm3, -128(%r11)
+    sub $96, %r10
+    sub $128, %r11
+    sub $32, DST
+    cmp $34, DST
+    jae 9b
+    vmovdqu .Lrgb_first(%rip), %ymm2
+    vmovdqu .Lrgb_last(%rip), %ymm3
+    vmovdqu .Lrgb_mask(%rip), %ymm4
+    jmp 6b
 2:
     /* A partial prefix cannot overlap an already expanded block. */
     test DST, DST
