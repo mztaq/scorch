@@ -11,6 +11,7 @@ const config=path.join(temp,'scorch','desktop-v1.json')
 let child, timeout, finished=false
 const server=http.createServer((req,res)=>{
     if (req.url==='/live'){
+        console.log('Restored page requested')
         res.writeHead(200,{'Content-Type':'text/html'})
         res.end(`<!doctype html><meta charset="utf-8"><title>Scorch/{"commands":[["end"]]}</title>
         <body><h1>Scorch live desktop</h1><script>
@@ -45,7 +46,7 @@ server.listen(0,'127.0.0.1',()=>{
     const url='http://127.0.0.1:'+server.address().port+'/live'
     fs.writeFileSync(config,JSON.stringify({asked:true,Personal:{layout:[{name:'web',url}]}}))
     child=spawn(path.resolve(process.argv[2]),[],{
-        env:{...process.env,XDG_CONFIG_HOME:temp,LIBGL_ALWAYS_SOFTWARE:'1'},stdio:'inherit'
+        env:{...process.env,XDG_CONFIG_HOME:temp,LIBGL_ALWAYS_SOFTWARE:'1',SCORCH_TRACE_STARTUP:'1'},stdio:'inherit'
     })
     child.on('error',finish)
     child.on('exit',(code,signal)=>{

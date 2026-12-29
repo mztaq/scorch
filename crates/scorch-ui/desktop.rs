@@ -21,6 +21,12 @@ use crate::window::{PlatformWindow, ServoShellWindow};
 const LIMIT: usize = 512 * 1024;
 type Surface = Rc<OffscreenRenderingContext>;
 
+fn trace_startup(stage: &str) {
+    if std::env::var_os("SCORCH_TRACE_STARTUP").is_some() {
+        eprintln!("Scorch desktop: {stage}");
+    }
+}
+
 fn settings_path() -> Option<std::path::PathBuf> {
     Some(dirs::config_dir()?.join("scorch").join("desktop-v1.json"))
 }
@@ -99,6 +105,16 @@ impl Inbox {
 // has an opaque origin, no frames, no network access and no user scripts.
 struct ShellDelegate(Rc<Inbox>);
 impl WebViewDelegate for ShellDelegate {
+    fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
+        if matches!(status, LoadStatus::Complete) {
+            trace_startup("shell document loaded");
+        }
+    }
+    fn show_console_message(&self, _: WebView, _: servo::ConsoleLogLevel, message: String) {
+        if std::env::var_os("SCORCH_TRACE_STARTUP").is_some() {
+            eprintln!("Scorch shell: {}", message.chars().take(240).collect::<String>());
+        }
+    }
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
         request.deny();
     }
@@ -194,6 +210,7 @@ pub(crate) struct Desktop {
 
 impl Desktop {
     pub(crate) fn start(head: &HeadedWindow, state: &RunningAppState, window: &Rc<ServoShellWindow>) {
+        trace_startup("starting shell");
         let Some(url) = shell_url() else { return };
         let inbox = Rc::new(Inbox {
             window: Rc::downgrade(window),
@@ -229,6 +246,7 @@ impl Desktop {
             }
             if let Some(layout) = msg["layout"].as_array() {
                 if msg["seq"] == 1 {
+                    trace_startup("received initial layout");
                     head.winit_window().set_title("Scorch");
                     head.winit_window().set_decorations(false);
                     self.focused(head.has_platform_focus());
@@ -326,6 +344,7 @@ impl Desktop {
                 Rect::from_min_size(egui::pos2(num(0), num(1)), egui::vec2(num(2), num(3))));
             if rect.is_none() && !pages.contains_key(&id) { continue; }
             let page = pages.entry(id).or_insert_with(|| {
+                trace_startup("creating visible site view");
                 let surface = head.scorch_surface(PhysicalSize::new(1, 1));
                 let events = Rc::new(PageDelegate {
                     inbox: self.inbox.clone(), changed: Cell::new(false), loaded: Cell::new(false),
