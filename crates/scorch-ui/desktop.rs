@@ -18,6 +18,9 @@ use super::headed_window::HeadedWindow;
 use crate::running_app_state::RunningAppState;
 use crate::window::{PlatformWindow, ServoShellWindow};
 
+#[path = "desktop/launch.rs"]
+mod launch;
+
 const LIMIT: usize = 512 * 1024;
 type Surface = Rc<OffscreenRenderingContext>;
 
@@ -52,13 +55,18 @@ fn save(value: &Value) -> Option<()> {
     std::fs::rename(tmp, path).ok()
 }
 
-fn shell_url() -> Option<Url> {
-    let saved = settings_path()
-        .and_then(|p| std::fs::read(p).ok())
-        .filter(|b| b.len() <= LIMIT)
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+fn shell_url(private: bool) -> Option<Url> {
+    let mut saved = if private {
+        json!({"asked":true})
+    } else {
+        settings_path()
+            .and_then(|p| std::fs::read(p).ok())
+            .filter(|b| b.len() <= LIMIT)
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}))
+    };
+    saved["privateWindow"] = json!(private);
     // Parse a JSON string, never interpolate stored text as markup or JS expressions.
     let data = serde_json::to_string(&saved.to_string()).ok()?.replace('<', "\\u003c");
     let css = include_str!("desktop/style.css")
@@ -83,6 +91,7 @@ fn external(s: &str) -> Option<Url> {
 struct Inbox {
     window: Weak<ServoShellWindow>,
     messages: RefCell<Vec<Value>>,
+    download_link: RefCell<Option<Url>>,
     hovered: Cell<Option<servo::WebViewId>>,
 }
 impl Inbox {
@@ -147,6 +156,20 @@ fn matches_domain(host: &str, rule: &str) -> bool {
 }
 
 impl WebViewDelegate for PageDelegate {
+    fn show_embedder_control(&self, _: WebView, control: servo::EmbedderControl) {
+        if let servo::EmbedderControl::ContextMenu(menu) = control {
+            let info = menu.element_info();
+            if let Some(url) = info.link_url.as_ref().or(info.image_url.as_ref())
+                .and_then(|url| external(url.as_str()))
+            {
+                // The shell displays the link. Only a user action opens the file picker.
+                self.inbox.download_link.replace(Some(url));
+                self.inbox.redraw();
+            }
+            menu.dismiss();
+        }
+    }
+
     fn request_permission(&self, _: WebView, permission: servo::PermissionRequest) {
         permission.deny();
     }
@@ -197,6 +220,8 @@ struct Page {
 }
 
 pub(crate) struct Desktop {
+    private: bool,
+    launcher: RefCell<launch::Launcher>,
     chrome: WebView,
     surface: Surface,
     inbox: Rc<Inbox>,
@@ -209,12 +234,13 @@ pub(crate) struct Desktop {
 }
 
 impl Desktop {
-    pub(crate) fn start(head: &HeadedWindow, state: &RunningAppState, window: &Rc<ServoShellWindow>) {
+    pub(crate) fn start(head: &HeadedWindow, state: &RunningAppState, window: &Rc<ServoShellWindow>, private: bool) {
         trace_startup("starting shell");
-        let Some(url) = shell_url() else { return };
+        let Some(url) = shell_url(private) else { return };
         let inbox = Rc::new(Inbox {
             window: Rc::downgrade(window),
             messages: RefCell::default(),
+            download_link: RefCell::default(),
             hovered: Cell::new(None),
         });
         let surface = head.scorch_surface(head.winit_window().inner_size());
@@ -226,6 +252,7 @@ impl Desktop {
         chrome.set_focused(focused);
         head.winit_window().set_min_inner_size(Some(dpi::LogicalSize::new(360, 320)));
         let _ = head.scorch.set(Self {
+            private, launcher: RefCell::default(),
             chrome, surface, inbox, pages: RefCell::default(),
             focus: Cell::new(0), pointer: Cell::new(0), capture: Cell::new(false),
             has_focus: Cell::new(focused),
@@ -241,13 +268,16 @@ impl Desktop {
     pub(crate) fn pump(&self, head: &HeadedWindow, state: &RunningAppState) {
         let messages = std::mem::take(&mut *self.inbox.messages.borrow_mut());
         for msg in messages {
-            if let Some(config) = msg.get("settings") && save(config).is_none() {
+            if !self.private && let Some(config) = msg.get("settings") && save(config).is_none() {
                 self.emit(json!({"storageError":true}));
             }
             if let Some(layout) = msg["layout"].as_array() {
                 if msg["seq"] == 1 {
                     trace_startup("received initial layout");
-                    head.winit_window().set_title("Scorch");
+                    if self.private && layout.is_empty() {
+                        trace_startup("private shell ready");
+                    }
+                    head.winit_window().set_title(if self.private { "Scorch · Incognito" } else { "Scorch" });
                     head.winit_window().set_decorations(false);
                     self.focused(head.has_platform_focus());
                 }
@@ -277,6 +307,26 @@ impl Desktop {
                             };
                             self.capture.set(false);
                             let _ = win.drag_resize_window(direction);
+                        }
+                        "incognito" => {
+                            if launch::incognito().is_err() {
+                                self.emit(json!({"notice":"Could not open an Incognito window"}));
+                            }
+                        }
+                        op @ ("download" | "resumeDownload" | "pauseDownload" | "downloadStatus") => {
+                            let mut launcher = self.launcher.borrow_mut();
+                            let result = match op {
+                                "download" => cmd[1].as_str().and_then(external)
+                                    .ok_or("Enter an HTTP or HTTPS link")
+                                    .and_then(|url| launcher.launch(Some(url))),
+                                "resumeDownload" => launcher.launch(None),
+                                "pauseDownload" => { launcher.pause(); Ok(()) }
+                                _ => Ok(()),
+                            };
+                            if let Err(message) = result {
+                                self.emit(json!({"notice":message}));
+                            }
+                            self.emit(json!({"transfer":launcher.snapshot()}));
                         }
                         "end" => {
                             if let Some(window) = self.inbox.window.upgrade() { window.schedule_close(); }
@@ -314,6 +364,10 @@ impl Desktop {
             }
             self.emit(json!({"ack":msg["seq"]}));
             head.winit_window().request_redraw();
+        }
+        if let Some(url) = self.inbox.download_link.take() {
+            self.focus(0);
+            self.emit(json!({"downloadLink":url.as_str()}));
         }
         for (id, page) in self.pages.borrow().iter() {
             if page.events.changed.replace(false) {

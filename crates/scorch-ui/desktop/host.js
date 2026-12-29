@@ -94,7 +94,7 @@ function flush() {
     const packet={}
     const layout=liveViews(), signature=JSON.stringify(layout)
     if (signature!==lastLayout) {packet.layout=layout;lastLayout=signature}
-    if (dirty) {
+    if (dirty && !privateMode()) {
         const text=JSON.stringify(saved)
         if (text!==lastSave && text.length<120000) {packet.settings=saved;lastSave=text}
         if (text.length>=120000) toast('Session exceeds the local settings limit')
@@ -131,13 +131,45 @@ function updateLabels(){
         $('[data-action=next]').disabled=!active.next&&active.n+1>=active.hist.length
     }
 }
+let transfer=null
+function transferCard(){
+    if(!transfer)return ''
+    const {name,state,active,done,total,lanes}=transfer
+    const size=n=>(n/1048576).toFixed(1)+' MiB'
+    const bytes=total?size(done)+' / '+size(total):size(done)
+    const detail=lanes?bytes+(active?' · Up to '+esc(lanes)+(lanes==='1'?' connection':' connections'):''):''
+    return '<div class="chip"><b>'+esc(name)+'</b><p>'+esc(state)+'</p>'+
+        (active&&total?'<progress aria-label="Download progress" value="'+Number(done)+'" max="'+Number(total)+'"></progress>':'')+
+        (detail?'<p>'+detail+'</p>':'')+(active?act('pauseDownload','Pause'):'')+'</div>'
+}
+function downloadPanel(){
+    return '<label>Direct link<input id="downloadUrl" type="url" class="field" placeholder="https://" value="'+esc(href(active))+'"></label>'+
+        '<div class="row">'+act('startDownload','Save as…','primary')+act('resumeDownload','Resume…')+'</div>'+
+        '<div id="transfer" aria-live="polite">'+transferCard()+'</div>'+
+        '<p>Public links only. Browser cookies stay in Scorch. Resume uses your own .scorch file. Servers without verified ranges restart from zero.</p>'+
+        '<p>Files and unfinished downloads stay on disk, including in Incognito. Checkpoints contain the link.</p>'
+}
 window.scorchReceive=function(msg){
+    if(msg.notice)toast(msg.notice)
+    if(msg.downloadLink && safeAddress(msg.downloadLink)){
+        pop('downloader')
+        by('downloadUrl').value=safeAddress(msg.downloadLink)
+        send('downloadStatus')
+    }
+    if(Object.hasOwn(msg,'transfer')){
+        transfer=msg.transfer
+        if(menu==='downloader'&&by('transfer')){
+            by('transfer').innerHTML=transferCard()
+            schedule()
+        }
+    }
     if (msg.ack===busy){busy=0;schedule()}
     if (msg.cleared) toast('Cleared site data for '+msg.cleared)
     if (msg.storageError) {storeOK=false;toast('Settings could not be saved')}
     if (msg.shortcut) {
         const code=msg.shortcut
         if(code==='l'){focusAddress();return}
+        if(code==='incognito'){action('incognito');return}
         const a={t:'new',w:'close-'+active.id,r:'reload'}[code] ||
             Object.keys(prefs.keys).find(k=>prefs.keys[k]==='Ctrl+'+code.toUpperCase())
         if(a) action(a)
@@ -163,8 +195,19 @@ window.scorchReceive=function(msg){
     }
 }
 function hostAction(a,target){
+    if(a==='downloader'&&menu!=='downloader')send('downloadStatus')
+    if(a==='startDownload'){
+        const url=safeAddress(by('downloadUrl')?.value)
+        if(url)send('download',url)
+        else toast('Enter a direct HTTP or HTTPS link')
+        return true
+    }
+    if(a==='resumeDownload'||a==='pauseDownload'){
+        send(a)
+        return true
+    }
     if(['min','end','full'].includes(a)){
-        if(a==='end'){persist();dirty=true}
+        if(a==='end'&&!privateMode()){persist();dirty=true}
         pop('');send(a);return true
     }
     if(['back','next','reload'].includes(a)&&href(active)&&(a==='reload'||active[a])){
@@ -188,7 +231,7 @@ function hostAction(a,target){
         panel='';newTab();go('web',addr);return true
     }
     if(a==='incognito'||a==='profile-Incognito'){
-        pop('');toast('Private browsing needs an isolated network session.');return true
+        pop('');send('incognito');return true
     }
     if(a==='print'){
         pop('');if(href(active))send('print');else toast('Open a website to request printing')
@@ -214,6 +257,6 @@ document.addEventListener('pointerdown',e=>{
 document.addEventListener('dblclick',e=>{
     if(e.target.closest('header')&&!e.target.closest('button,.tab'))send('full')
 })
-loadProfile('Personal')
+loadProfile(saved.privateWindow===true?'Incognito':'Personal')
 render()
-if(!readData('asked')){pop('welcome');popup.querySelector('[data-action=decline]').focus()}
+if(!privateMode()&&!readData('asked')){pop('welcome');popup.querySelector('[data-action=decline]').focus()}

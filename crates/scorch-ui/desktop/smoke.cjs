@@ -8,9 +8,14 @@ const http=require('node:http')
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'scorch-ui-'))
 fs.mkdirSync(path.join(temp,'scorch'))
 const config=path.join(temp,'scorch','desktop-v1.json')
-let child, timeout, finished=false
+let child, timeout, finished=false, checkingPrivate=true
 const server=http.createServer((req,res)=>{
     if (req.url==='/live'){
+        if(checkingPrivate){
+            res.end()
+            finish('Private window restored a regular tab')
+            return
+        }
         console.log('Restored page requested')
         res.writeHead(200,{'Content-Type':'text/html'})
         res.end(`<!doctype html><meta charset="utf-8"><title>Scorch/{"commands":[["end"]]}</title>
@@ -45,8 +50,36 @@ function finish(error){
 server.listen(0,'127.0.0.1',()=>{
     const url='http://127.0.0.1:'+server.address().port+'/live'
     fs.writeFileSync(config,JSON.stringify({asked:true,Personal:{layout:[{name:'web',url}]}}))
-    child=spawn(path.resolve(process.argv[2]),[],{
-        env:{...process.env,XDG_CONFIG_HOME:temp,LIBGL_ALWAYS_SOFTWARE:'1',SCORCH_TRACE_STARTUP:'1'},stdio:'inherit'
+    const before=fs.readFileSync(config,'utf8')
+    const binary=path.resolve(process.argv[2])
+    const env={...process.env,XDG_CONFIG_HOME:temp,LIBGL_ALWAYS_SOFTWARE:'1',SCORCH_TRACE_STARTUP:'1'}
+    child=spawn(binary,['--temporary-storage','--config-dir',path.join(temp,'private')],{
+        env,stdio:['ignore','inherit','pipe']
+    })
+    let trace='',ready=false
+    child.stderr.on('data',chunk=>{
+        process.stderr.write(chunk)
+        trace=(trace+chunk).slice(-8192)
+        if(!ready && trace.includes('Scorch desktop: private shell ready')){
+            ready=true
+            setTimeout(()=>{if(checkingPrivate&&!finished)child.kill()},1200)
+        }
+    })
+    child.on('error',finish)
+    timeout=setTimeout(()=>finish('Private window did not initialize'),60000)
+    child.on('exit',()=>{
+        clearTimeout(timeout)
+        if(!ready || !child.killed || fs.readFileSync(config,'utf8')!==before){
+            finish('Private window failed to start cleanly or changed regular settings')
+        }
+        if(finished){fs.rmSync(temp,{recursive:true,force:true});return}
+        checkingPrivate=false
+        checkRegularWindow(binary,env)
+    })
+})
+function checkRegularWindow(binary,env){
+    child=spawn(binary,[],{
+        env,stdio:'inherit'
     })
     child.on('error',finish)
     child.on('exit',(code,signal)=>{
@@ -54,4 +87,4 @@ server.listen(0,'127.0.0.1',()=>{
         fs.rmSync(temp,{recursive:true,force:true})
     })
     timeout=setTimeout(()=>finish('No live page viewport within 60 seconds'),60000)
-})
+}
