@@ -29,9 +29,7 @@ nav{height:46px;padding:0 10px 9px;gap:3px;flex:none}
 .tab button{width:22px;height:22px}
 .tab button svg{width:13px}
 .sep{height:16px;width:1px;margin:0 9px;background:var(--stroke);flex:none}
-.meter{font-size:11px;color:var(--muted);height:28px;padding:0 10px;border:1px solid var(--stroke);border-radius:15px;margin-right:8px;gap:6px}
-.meter svg,.accent{color:var(--a)}
-.meter b{width:3px;height:3px;background:var(--muted);border-radius:50%}
+.accent{color:var(--a)}
 .address{height:35px;flex:1;min-width:0;margin:0 9px;padding:0 4px 0 12px;gap:8px;background:var(--layer);border:1px solid var(--stroke);border-radius:13px;color:var(--muted)}
 .address>svg{width:15px}
 .address input{flex:1;font-size:12.5px;color:var(--fg);outline:0}
@@ -134,7 +132,6 @@ input[type=range]{width:120px;accent-color:var(--a)}
 }
 
 @media(max-width:950px){.start{max-width:41%}
-.meter{margin:0}
 .tab{width:100px}
 .tabs .tab{flex-basis:60px}
 .tab:not(.on):not(.other){flex:0 0 35px;padding:0;justify-content:center}
@@ -146,11 +143,10 @@ header,nav{padding-left:5px;padding-right:5px}
 .start>div:not(.tabs){flex:none}
 .start .ico{width:28px}
 .tabs .tab,.tabs .tab.on,.tabs .tab.other{flex:0 0 30px;padding:0;justify-content:center}
-.tabs .tab span,.tabs .tab button,.sep,.optional,.meter b,.meter span{display:none}
+.tabs .tab span,.tabs .tab button,.sep,.optional{display:none}
 .start{max-width:36%}
 .word{font-size:10px;letter-spacing:2px;gap:3px}
 .word svg{width:16px}
-.meter{padding:0 6px}
 .address{margin:0 2px;padding-left:7px;gap:2px}
 .address>svg{display:none}
 nav .ico{width:29px}
@@ -176,9 +172,6 @@ aside{overflow:auto;gap:1px;scrollbar-width:none}
 @media(max-width:430px){.start{max-width:34%}
 .tools .ico{width:28px}
 .word{font-size:9px;letter-spacing:1.6px}
-.meter{font-size:10px;gap:3px}
-.meter b{display:none}
-.tools .meter svg{width:14px}
 .start .tabs .tab:not(.on){display:none}
 .start .tabs .tab.on{flex-basis:30px}
 .tabs{overflow:hidden}
@@ -240,12 +233,6 @@ option{background:var(--bg);color:var(--fg)}
 
 .key{border-radius:6px;border:1px solid var(--stroke);padding:4px 8px;background:var(--layer);margin-left:auto;font-size:11px}
 
-.task{display:grid;grid-template-columns:minmax(85px,2fr) 1fr 1fr 1.1fr;align-items:center;gap:6px;text-align:right;padding:10px 2px;border-bottom:1px solid var(--stroke);font-variant-numeric:tabular-nums;font-size:.92em}
-.task>*:first-child{text-align:left;justify-content:start;overflow:hidden}
-
-#popup .task .line{padding:0;min-height:28px}
-.task .line svg{width:16px}
-
 .reader{--paper:#fbf4e7;--ink:#211c1a;color:var(--ink);background:var(--paper);max-width:none;padding:6cqw 9cqw}
 
 .reader p{font-size:1.27em;line-height:inherit;color:inherit;max-width:66ch;margin:1.2em auto}
@@ -273,11 +260,7 @@ body.reduce button:active,body.reduce .shortcut:hover{transform:none}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}
 }
 
-@media(max-width:1100px){
-.tools .meter span,.tools .meter b{display:none}
-}
-
-@media(max-width:690px){.tools .meter,.tools [data-action=theme],nav [data-action=downloader]{display:none}
+@media(max-width:690px){.tools [data-action=theme],nav [data-action=downloader]{display:none}
 aside{overflow:auto;scrollbar-width:none}
 .avatar{margin-right:3px}
 .private .word{font-size:9px}
@@ -286,12 +269,10 @@ aside{overflow:auto;scrollbar-width:none}
 .tools .ico{width:29px}
 #popup .line{min-height:43px}
 .settings{flex-wrap:wrap}
-.task{font-size:11px}
 }
 
 /* Borderless windows always need working minimize, restore and close buttons. */
-@media(max-width:760px){
-.tools .meter,.tools [data-action=theme]{display:none}
+@media(max-width:760px){.tools [data-action=theme]{display:none}
 .tools .window .sep{display:none}
 }
 @media(max-width:520px){
@@ -338,3 +319,6 @@ main{height:calc(100vh - 94px)}
 .edge.s,.edge.sw,.edge.se {bottom:0}
 .edge.e,.edge.se,.edge.ne {right:0}
 .edge.w,.edge.sw,.edge.nw {left:0}
+
+#transfer .chip{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#transfer progress{width:100%;accent-color:var(--a);height:8px}

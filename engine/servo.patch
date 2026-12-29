@@ -108,7 +108,14 @@ diff --git a/Cargo.lock b/Cargo.lock
 + "rayon",
   "serde",
   "servo-base",
-@@ -12178,4 +12236,5 @@ dependencies = [
+@@ -10032,5 +10090,6 @@ name = "servoshell"
+  "servo-webdriver-server",
+  "signal-hook-registry",
+  "surfman",
++ "tempfile",
+  "tokio",
+  "tracing",
+@@ -12178,4 +12237,5 @@ dependencies = [
   "bitflags 2.13.2",
   "lazy_static",
 + "serde",
@@ -3083,6 +3090,13 @@ diff --git a/ports/servoshell/Cargo.toml b/ports/servoshell/Cargo.toml
 +ProductName = "Scorch"
  
  [features]
+@@ -153,5 +153,6 @@
+ headers = { workspace = true }
+ itertools = { workspace = true }
+ rfd = { workspace = true }
++tempfile = { workspace = true }
+ serde_json = { workspace = true }
+ # For optional feature servo-allocator/use-jemalloc and servo-allocator/allocation-tracking
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs
 --- a/ports/servoshell/desktop/gui.rs
 +++ b/ports/servoshell/desktop/gui.rs
@@ -3750,7 +3764,7 @@ diff --git a/ports/servoshell/desktop/app.rs b/ports/servoshell/desktop/app.rs
              TopLevelWebViewCreationRequest::WithUrl(initial_url),
          );
 +        if desktop && let Some(head) = platform_window.as_headed_window() {
-+            super::scorch::Desktop::start(head, &running_state, &window);
++            super::scorch::Desktop::start(head, &running_state, &window, self.opts.temporary_storage);
 +        }
 
          self.state = AppState::Running(running_state);
@@ -3842,13 +3856,13 @@ diff --git a/ports/servoshell/desktop/headed_window.rs b/ports/servoshell/deskto
 +                WindowEvent::KeyboardInput { event, .. } => {
 +                    let mods = self.modifiers_state.get();
 +                    let command = if cfg!(target_os = "macos") { mods.super_key() } else { mods.control_key() };
-+                    if command && !mods.alt_key() && !mods.shift_key() &&
++                    if command && !mods.alt_key() &&
 +                        let LogicalKey::Character(ch) = &event.logical_key
 +                    {
 +                        let code = ch.to_ascii_lowercase();
-+                        if matches!(code.as_str(), "t" | "w" | "l" | "k" | "j" | "m" | "r" | "p") {
++                        if (mods.shift_key() && code == "n") || (!mods.shift_key() && matches!(code.as_str(), "t" | "w" | "l" | "k" | "j" | "m" | "r" | "p")) {
 +                            if event.state == ElementState::Pressed && !event.repeat {
-+                                desktop.shortcut(&code);
++                                desktop.shortcut(if mods.shift_key() { "incognito" } else { &code });
 +                            }
 +                            return;
 +                        }
