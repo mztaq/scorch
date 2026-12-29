@@ -119,6 +119,7 @@ jobs:
           grep -F 'scorch_rgb_decode_preserves_pixels ... ok' "$RUNNER_TEMP/rgb.log"
           if grep -qw avx2 /proc/cpuinfo; then
             grep -F 'Scorch Render: native RGB expansion' "$RUNNER_TEMP/rgb.log"
+            grep -F 'Scorch Render: native PNG rows' "$RUNNER_TEMP/rgb.log"
             grep -F 'Scorch Render: fused La8' "$RUNNER_TEMP/rgb.log"
             grep -F 'Scorch Render: fused La16' "$RUNNER_TEMP/rgb.log"
             grep -F 'Scorch Render: fused Rgba16' "$RUNNER_TEMP/rgb.log"

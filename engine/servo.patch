@@ -100,13 +100,15 @@ diff --git a/Cargo.lock b/Cargo.lock
 + "ignite-render",
   "criterion",
   "euclid",
-@@ -9419,4 +9475,5 @@ dependencies = [
+@@ -9418,5 +9474,7 @@ dependencies = [
+  "log",
   "malloc_size_of_derive",
++ "png",
   "rand 0.10.4",
 + "rayon",
   "serde",
   "servo-base",
-@@ -12178,4 +12235,5 @@ dependencies = [
+@@ -12178,4 +12236,5 @@ dependencies = [
   "bitflags 2.13.2",
   "lazy_static",
 + "serde",
@@ -405,7 +407,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +use rustc_hash::FxHashMap;
  use servo_base::cross_process_instant::CrossProcessInstant;
  use servo_base::id::{PipelineId, WebViewId};
-@@ -86,4 +86,116 @@ const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
+@@ -86,4 +86,145 @@ const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
  // ======================================================================
 
 +// A final opaque source-over fill covering the exact viewport hides
@@ -478,6 +480,32 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +    if text { "svg.text" } else { "svg.paths" }
 +}
 +
++// Count filter definitions only during diagnostic visits. Do not
++// attribute a whole draw's time to each primitive in a chain.
++fn scorch_filter_counts(tree: &usvg::Tree) {
++    use usvg::filter::Kind;
++
++    let mut seen = [false; 10];
++    for op in tree.filters().iter().take(64).flat_map(|f| f.primitives()).take(128) {
++        let (index, name) = match op.kind() {
++            Kind::GaussianBlur(_) => (0, "svg.hasBlur"),
++            Kind::DropShadow(_) => (1, "svg.hasShadow"),
++            Kind::Turbulence(_) => (2, "svg.hasNoise"),
++            Kind::Morphology(_) => (3, "svg.hasMorphology"),
++            Kind::ColorMatrix(_) | Kind::ComponentTransfer(_) => (4, "svg.hasColor"),
++            Kind::Blend(_) | Kind::Composite(_) | Kind::Merge(_) => (5, "svg.hasBlend"),
++            Kind::Image(_) => (6, "svg.hasImage"),
++            Kind::DiffuseLighting(_) | Kind::SpecularLighting(_) => (7, "svg.hasLighting"),
++            Kind::DisplacementMap(_) | Kind::ConvolveMatrix(_) => (8, "svg.hasKernel"),
++            _ => (9, "svg.hasOther"),
++        };
++        if !seen[index] {
++            seen[index] = true;
++            let _count = servo_base::scorch_profile::span(name, 0);
++        }
++    }
++}
++
 +fn scorch_svg_surface(
 +    tree: &usvg::Tree,
 +    size: tiny_skia::IntSize,
@@ -501,6 +529,9 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +    drop(draw);
 +    let bytes = pixmap.take();
 +    drop(surface);
++    if kind == Some("svg.filtered") {
++        scorch_filter_counts(tree);
++    }
 +    let _scan = servo_base::scorch_profile::span("svg.classify", bytes.len());
 +    let opaque = pixels::svg_opaque(&bytes);
 +    (bytes, opaque)
@@ -522,19 +553,19 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +
  fn parse_svg_document_in_memory(
      bytes: &[u8],
-@@ -113,4 +225,5 @@ fn decode_bytes_sync(
+@@ -113,4 +254,5 @@ fn decode_bytes_sync(
 
      let image = if is_svg_document {
 +        let _scorch_svg_parse = servo_base::scorch_profile::span("svg.parse", bytes.len());
          parse_svg_document_in_memory(bytes, usvg_options)
              .ok()
-@@ -122,4 +235,5 @@ fn decode_bytes_sync(
+@@ -122,4 +264,5 @@ fn decode_bytes_sync(
              })
      } else {
 +        let _scorch_image_decode = servo_base::scorch_profile::span("image.decode", bytes.len());
          load_from_memory(bytes, cors).map(DecodedImage::Raster)
      };
-@@ -194,14 +308,6 @@ impl AllPendingLoads {
+@@ -194,14 +337,6 @@ impl AllPendingLoads {
      }
 
 -    fn get_cached(
@@ -551,7 +582,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +        match self.url_to_load_key.entry(key) {
              Occupied(url_entry) => {
                  let load_key = url_entry.get();
-@@ -210,7 +316,9 @@ impl AllPendingLoads {
+@@ -210,7 +345,9 @@ impl AllPendingLoads {
              Vacant(url_entry) => {
                  let load_key = self.keygen.next();
 +                // Only a new load needs a second owner for the full key.
@@ -562,7 +593,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                let pending_load = PendingLoad::new(url, origin, cors_status);
                  match self.loads.entry(load_key) {
                      Occupied(_) => unreachable!(),
-@@ -256,4 +364,11 @@ struct VectorImageData {
+@@ -256,4 +393,11 @@ struct VectorImageData {
  }
 
 +#[derive(MallocSizeOf)]
@@ -574,7 +605,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +
  impl std::fmt::Debug for VectorImageData {
      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-@@ -273,44 +388,30 @@ struct DecoderMsg {
+@@ -273,44 +417,30 @@ struct DecoderMsg {
  }
 
 -#[derive(MallocSizeOf)]
@@ -639,14 +670,14 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +        self.data.extend_from_slice(&chunk);
      }
  }
-@@ -388,5 +489,5 @@ impl PendingLoad {
+@@ -388,5 +518,5 @@ impl PendingLoad {
      ) -> PendingLoad {
          PendingLoad {
 -            bytes: ImageBytes::InProgress(vec![]),
 +            bytes: ImageBytes::default(),
              metadata: None,
              result: None,
-@@ -455,7 +556,4 @@ struct KeyCache {
+@@ -455,7 +585,4 @@ struct KeyCache {
      /// These images are loaded but have no key assigned to yet.
      images_pending_keys: VecDeque<PendingKey>,
 -    /// A set of `LoadKey` and image size pairs which have been evicted
@@ -654,7 +685,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 -    evicted_images: HashSet<(LoadKey, DeviceIntSize)>,
  }
 
-@@ -465,33 +563,8 @@ impl KeyCache {
+@@ -465,33 +592,8 @@ impl KeyCache {
              cache: KeyCacheState::Ready(Vec::new()),
              images_pending_keys: VecDeque::new(),
 -            evicted_images: HashSet::new(),
@@ -688,14 +719,14 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 -
  /// ## Image cache implementation.
  #[derive(MallocSizeOf)]
-@@ -506,5 +579,5 @@ struct ImageCacheStore {
+@@ -506,5 +608,5 @@ struct ImageCacheStore {
      /// but are yet to be rasterized. Since the same SVG data can be used for
      /// rasterizing at different sizes, we use this hasmap to share the data.
 -    vector_images: FxHashMap<PendingImageId, VectorImageData>,
 +    vector_images: FxHashMap<PendingImageId, CachedVector>,
 
      /// Vector images for which rasterization at a particular size has started
-@@ -513,7 +586,4 @@ struct ImageCacheStore {
+@@ -513,7 +615,4 @@ struct ImageCacheStore {
      rasterized_vector_images: FxHashMap<(PendingImageId, DeviceIntSize), RasterizationTask>,
 
 -    /// Maps a pending image id to a set of sizes for which that image was requested
@@ -703,7 +734,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 -
      /// The [`RasterImage`] used for the broken image icon, initialized lazily, only when necessary.
      #[conditional_malloc_size_of]
-@@ -537,5 +607,8 @@ impl ImageCacheStore {
+@@ -537,5 +636,8 @@ impl ImageCacheStore {
      #[cfg(feature = "test-util")]
      fn number_of_rasterize_tasks(&self) -> usize {
 -        self.svg_rasterization_task_store.0.len()
@@ -713,14 +744,14 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +            .count()
      }
 
-@@ -562,6 +635,4 @@ impl ImageCacheStore {
+@@ -562,6 +664,4 @@ impl ImageCacheStore {
                  }
                  set_webrender_image_key(&self.paint_api, &mut raster_image, image_key);
 -                self.svg_rasterization_task_store
 -                    .remove_being_rasterized(pending_id, requested_size);
                  self.complete_load_svg(raster_image, pending_id, requested_size);
              },
-@@ -572,11 +643,10 @@ impl ImageCacheStore {
+@@ -572,11 +672,10 @@ impl ImageCacheStore {
      /// keys is received. Only call this if the image does not have a `LoadKey` yet.
      fn load_image_with_keycache(&mut self, pending_image: PendingKey) {
 -        if let PendingKey::Svg((pending_id, ref _raster_image, requested_size)) = pending_image &&
@@ -737,7 +768,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +            let _cancel = servo_base::scorch_profile::span("svg.cancel", 0);
              return;
          }
-@@ -598,14 +668,4 @@ impl ImageCacheStore {
+@@ -598,14 +697,4 @@ impl ImageCacheStore {
      }
 
 -    fn evict_image_from_keycache(
@@ -752,7 +783,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 -
      fn fetch_more_image_keys(&mut self) {
          self.key_cache.cache = KeyCacheState::PendingBatch;
-@@ -624,11 +684,7 @@ impl ImageCacheStore {
+@@ -624,11 +713,7 @@ impl ImageCacheStore {
                      self.key_cache.images_pending_keys.len(),
                  );
 -                let images = self
@@ -767,26 +798,26 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                    self.load_image_with_keycache(image);
                  }
                  // It is important to fetch new image keys as we might have missed previous returns.
-@@ -683,4 +739,5 @@ impl ImageCacheStore {
+@@ -683,4 +768,5 @@ impl ImageCacheStore {
          };
          let url = pending_load.final_url;
 +        let lookup = (pending_load.url, pending_load.load_origin, pending_load.cors_setting);
          let image_response = match load_result {
              LoadResult::LoadedRasterImage(mut raster_image) => {
-@@ -690,5 +747,4 @@ impl ImageCacheStore {
+@@ -690,5 +776,4 @@ impl ImageCacheStore {
              },
              LoadResult::LoadedVectorImage(vector_image) => {
 -                self.vector_images.insert(key, vector_image.clone());
                  let natural_dimensions = vector_image.svg_tree.size().to_int_size();
                  let metadata = ImageMetadata {
-@@ -697,5 +753,5 @@ impl ImageCacheStore {
+@@ -697,5 +782,5 @@ impl ImageCacheStore {
                  };
 
 -                let vector_image = VectorImage {
 +                let image = VectorImage {
                      id: key,
                      svg_id: None,
-@@ -704,21 +760,20 @@ impl ImageCacheStore {
+@@ -704,21 +789,20 @@ impl ImageCacheStore {
                      load_time: pending_load.response_end,
                  };
 -                ImageResponse::Loaded(Image::Vector(vector_image), url.unwrap())
@@ -818,7 +849,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +            listener.respond(response.clone());
          }
      }
-@@ -743,33 +798,50 @@ impl ImageCacheStore {
+@@ -743,33 +827,50 @@ impl ImageCacheStore {
      }
 
 -    fn remove_rasterized_vector_image(
@@ -862,7 +893,13 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 -                // KeyCache that it was evicted.
 -                self.evict_image_from_keycache(image_id, device_size);
 +                entry.remove();
-+            }
+             }
+-        } else {
+-            // If there is no corresponding rasterized_vector_image result,
+-            // then the vector image is either being rasterized or is in
+-            // self.store.key_cache.pending_image_keys. Either way, we need to notify the
+-            // KeyCache that it was evicted.
+-            self.evict_image_from_keycache(image_id, device_size);
 +        }
 +        self.remove_rasterized_sizes(id);
 +    }
@@ -877,13 +914,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +        self.rasterized_vector_images.retain(|&(id, _), task| {
 +            if id != image_id {
 +                return true;
-             }
--        } else {
--            // If there is no corresponding rasterized_vector_image result,
--            // then the vector image is either being rasterized or is in
--            // self.store.key_cache.pending_image_keys. Either way, we need to notify the
--            // KeyCache that it was evicted.
--            self.evict_image_from_keycache(image_id, device_size);
++            }
 +            if let Some(image) = &task.result {
 +                if let Some(key) = image.id {
 +                    deletions.push(ImageUpdate::DeleteImage(key));
@@ -895,7 +926,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +            self.paint_api.update_images(self.webview_id.into(), deletions);
          }
      }
-@@ -779,12 +851,10 @@ impl ImageCacheStore {
+@@ -779,12 +880,10 @@ impl ImageCacheStore {
      fn get_completed_image_if_available(
          &self,
 -        url: ServoUrl,
@@ -912,20 +943,20 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                ImageResponse::Loaded(image, url) => Ok((image, url)),
                  ImageResponse::FailedToLoadOrDecode | ImageResponse::MetadataLoaded(_) => Err(()),
              })
-@@ -811,6 +881,4 @@ pub struct ImageCacheFactoryImpl {
+@@ -811,6 +910,4 @@ pub struct ImageCacheFactoryImpl {
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<ResourceBytes>,
 -    /// Thread pool for image decoding
 -    thread_pool: Arc<ThreadPool>,
  }
 
-@@ -821,5 +889,4 @@ impl ImageCacheFactoryImpl {
+@@ -821,5 +918,4 @@ impl ImageCacheFactoryImpl {
          Self {
              broken_image_icon_data: Arc::new(broken_image_icon_data),
 -            thread_pool: ThreadPool::global(),
          }
      }
-@@ -869,9 +936,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
+@@ -869,9 +965,7 @@ impl ImageCacheFactory for ImageCacheFactoryImpl {
                  webview_id,
                  key_cache: KeyCache::new(),
 -                svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
@@ -935,7 +966,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 -            thread_pool: self.thread_pool.clone(),
              usvg_options: Arc::new(opt),
              usvg_font_resolver: font_resolver.clone(),
-@@ -887,8 +952,5 @@ pub struct ImageCacheImpl {
+@@ -887,8 +981,5 @@ pub struct ImageCacheImpl {
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<ResourceBytes>,
 -    /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
@@ -945,7 +976,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +    /// Options and resolver for SVG rasterization.
      usvg_options: Arc<usvg::Options<'static>>,
      /// A font resolve used for resolving fonts when rasterizing SVGs.
-@@ -961,7 +1023,7 @@ impl ImageCache for ImageCacheImpl {
+@@ -961,7 +1052,7 @@ impl ImageCache for ImageCacheImpl {
      ) -> Option<Image> {
          let store = self.store.lock();
 -        let result = store.get_completed_image_if_available(url, origin, cors_setting);
@@ -955,7 +986,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +            Some(Ok((img, _))) => Some(img.clone()),
              _ => None,
          }
-@@ -974,18 +1036,17 @@ impl ImageCache for ImageCacheImpl {
+@@ -974,18 +1065,17 @@ impl ImageCache for ImageCacheImpl {
          cors_setting: Option<CorsSettings>,
      ) -> ImageCacheResult {
 +        let lookup = (url, origin.clone(), cors_setting);
@@ -980,7 +1011,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                    debug!("{} is not available", lookup.0);
                      return ImageCacheResult::FailedToLoadOrDecode;
                  },
-@@ -993,12 +1054,10 @@ impl ImageCache for ImageCacheImpl {
+@@ -993,12 +1083,10 @@ impl ImageCache for ImageCacheImpl {
          }
 
 -        let result = store
@@ -995,7 +1026,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                    debug!("Metadata available for {} ({:?})", pl.url, key);
                      ImageCacheResult::Available(ImageOrMetadataAvailable::MetadataAvailable(
                          *meta, key,
-@@ -1006,14 +1065,14 @@ impl ImageCache for ImageCacheImpl {
+@@ -1006,14 +1094,14 @@ impl ImageCache for ImageCacheImpl {
                  },
                  (&Some(Err(_)), _) | (&None, &None) => {
 -                    debug!("{} ({:?}) is still pending", url, key);
@@ -1014,7 +1045,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                debug!("No pending image entry");
                  ImageCacheResult::FailedToLoadOrDecode
              },
-@@ -1063,35 +1122,34 @@ impl ImageCache for ImageCacheImpl {
+@@ -1063,35 +1151,34 @@ impl ImageCache for ImageCacheImpl {
          svg_id: Option<Uuid>,
      ) -> RasterizationResult {
 -        let mut store = self.store.lock();
@@ -1073,7 +1104,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +        let vector_image = &store.vector_images[&image_id].image;
          let natural_size = vector_image.svg_tree.size().to_int_size();
          let natural_tinyskia_size = {
-@@ -1126,22 +1184,23 @@ impl ImageCache for ImageCacheImpl {
+@@ -1126,22 +1213,23 @@ impl ImageCache for ImageCacheImpl {
          }
 
 -        if store
@@ -1109,7 +1140,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 -            .unwrap();
 
              // Some SVG documents, primarily ones created by fuzzers, can cause resvg to fail
-@@ -1159,7 +1218,11 @@ impl ImageCache for ImageCacheImpl {
+@@ -1159,7 +1247,11 @@ impl ImageCache for ImageCacheImpl {
              SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
              let resvg_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
 -                resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
@@ -1124,7 +1155,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                let _scorch_alloc_svg = servo_base::scorch_profile::span("alloc.svg", bytes.len());
                  let frame = ImageFrame {
                      delay: None,
-@@ -1178,7 +1241,7 @@ impl ImageCache for ImageCacheImpl {
+@@ -1178,7 +1270,7 @@ impl ImageCache for ImageCacheImpl {
                      bytes: Arc::new(bytes),
                      id: None,
 -                    cors_status: vector_image.cors_status,
@@ -1134,7 +1165,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                    is_opaque,
                      loop_count: None,
                  }
-@@ -1198,18 +1261,7 @@ impl ImageCache for ImageCacheImpl {
+@@ -1198,18 +1290,7 @@ impl ImageCache for ImageCacheImpl {
                      warn!("resvg panicked while rasterizing SVG image {image_id:?} at {requested_size:?}");
                      let mut store = store.lock();
 -                    // Clean up data for this rasterization request.
@@ -1156,7 +1187,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                    store.remove_vector(image_id, true);
                  },
              }
-@@ -1237,16 +1289,7 @@ impl ImageCache for ImageCacheImpl {
+@@ -1237,16 +1318,7 @@ impl ImageCache for ImageCacheImpl {
      fn evict_rasterized_image(&self, svg_id: &Uuid) {
          let mut store = self.store.lock();
 -        if let Some(mapped_image_id) = self.svg_id_image_id_map.lock().remove(svg_id) {
@@ -1176,7 +1207,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +            store.release_svg_binding(id);
          }
      }
-@@ -1286,9 +1329,12 @@ impl ImageCache for ImageCacheImpl {
+@@ -1286,9 +1358,12 @@ impl ImageCache for ImageCacheImpl {
                  let mut store = self.store.lock();
                  if let Some(pending_load) = store.pending_loads.get_by_key_mut(&id) {
 -                    pending_load.bytes.extend_from_slice(&data);
@@ -1191,7 +1222,7 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                        let mut reader = std::io::Cursor::new(pending_load.bytes.data.as_slice());
                          if let Ok(info) = imsz_from_reader(&mut reader) {
                              let img_metadata = ImageMetadata {
-@@ -1313,4 +1359,9 @@ impl ImageCache for ImageCacheImpl {
+@@ -1313,4 +1388,9 @@ impl ImageCache for ImageCacheImpl {
                              let mut store = self.store.lock();
                              if let Some(pending_load) = store.pending_loads.get_by_key_mut(&id) {
 +                                // A second EOF must not start another decode while the
@@ -1201,14 +1232,14 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                                }
                                  pending_load.result = Some(Ok(()));
                                  pending_load.response_end = Some(
-@@ -1319,5 +1370,5 @@ impl ImageCache for ImageCacheImpl {
+@@ -1319,5 +1399,5 @@ impl ImageCache for ImageCacheImpl {
                                  debug!("Async decoding {} ({:?})", pending_load.url, key);
                                  (
 -                                    pending_load.bytes.mark_complete(),
 +                                    mem::take(&mut pending_load.bytes.data),
                                      pending_load.cors_status,
                                      pending_load.content_type.clone(),
-@@ -1331,5 +1382,7 @@ impl ImageCache for ImageCacheImpl {
+@@ -1331,5 +1411,7 @@ impl ImageCache for ImageCacheImpl {
                          let local_store = self.store.clone();
                          let usvg_options = self.usvg_options.clone();
 -                        self.thread_pool.spawn(move || {
@@ -1217,28 +1248,28 @@ diff --git a/components/net/image_cache.rs b/components/net/image_cache.rs
 +                            drop(queued);
                              let msg = decode_bytes_sync(
                                  key,
-@@ -1339,4 +1392,6 @@ impl ImageCache for ImageCacheImpl {
+@@ -1339,4 +1421,6 @@ impl ImageCache for ImageCacheImpl {
                                  usvg_options,
                              );
 +                            // Release compressed input before taking the cache lock.
 +                            drop(bytes);
                              local_store.lock().handle_decoder(msg);
                          });
-@@ -1352,5 +1407,5 @@ impl ImageCache for ImageCacheImpl {
+@@ -1352,5 +1436,5 @@ impl ImageCache for ImageCacheImpl {
                  let mut store = self.store.lock();
                  if let Some(pending_load) = store.pending_loads.get_by_key_mut(&id) {
 -                    pending_load.bytes.set_capacity(size);
 +                    pending_load.bytes.expected = size.min(1024 * 1024);
                  }
              },
-@@ -1368,5 +1423,5 @@ impl ImageCache for ImageCacheImpl {
+@@ -1368,5 +1452,5 @@ impl ImageCache for ImageCacheImpl {
 
          let store = self.store.clone();
 -        self.thread_pool.spawn(move || {
 +        ThreadPool::global().spawn(move || {
              store.lock().insert_keys_and_load_images(image_keys);
          });
-@@ -1435,5 +1490,4 @@ impl ImageCacheStore {
+@@ -1435,5 +1519,4 @@ impl ImageCacheStore {
          self.vector_images = Default::default();
          self.rasterized_vector_images = Default::default();
 -        self.svg_rasterization_task_store = Default::default();
@@ -2035,19 +2066,20 @@ diff --git a/components/paint/webview_renderer.rs b/components/paint/webview_ren
 diff --git a/components/pixels/Cargo.toml b/components/pixels/Cargo.toml
 --- a/components/pixels/Cargo.toml
 +++ b/components/pixels/Cargo.toml
-@@ -15,6 +15,8 @@ path = "lib.rs"
+@@ -15,6 +15,9 @@ path = "lib.rs"
  
  [dependencies]
 +ignite-render = { path = "../../@SCORCH_CRATES@/ignite-render", default-features = false, features = ["native"] }
  euclid = { workspace = true }
  image = { workspace = true }
++png = "=0.18.1"
 +rayon = { workspace = true }
  log = { workspace = true }
  malloc_size_of = { workspace = true }
 diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 --- a/components/pixels/decoding.rs
 +++ b/components/pixels/decoding.rs
-@@ -254,10 +254,128 @@ impl<'a> ServoImageDecoder<'a> for DefaultImageDecoder<'a> {
+@@ -254,10 +254,265 @@ impl<'a> ServoImageDecoder<'a> for DefaultImageDecoder<'a> {
  }
 
 +#[test]
@@ -2067,6 +2099,52 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +        assert_eq!(raster.is_opaque, opaque, "{layout:?}");
 +        assert_eq!((raster.metadata.width, raster.metadata.height), (67, 5));
 +        assert_eq!(raster.bytes.as_slice(), expected.as_raw().as_slice(), "{layout:?}");
++    }
++
++    if ignite_render::convert::native_png_rows() {
++        use ::png::{BitDepth, ColorType, Encoder, Filter};
++
++        let (width, height) = (513u32, 257u32);
++        let raw: Vec<u8> = (0..width * height * 4)
++            .map(|i| (i.wrapping_mul(747796405) >> 17) as u8)
++            .collect();
++        for filter in [Filter::NoFilter, Filter::Sub, Filter::Up, Filter::Avg, Filter::Paeth] {
++            let mut encoded = Vec::new();
++            {
++                let mut encoder = Encoder::new(&mut encoded, width, height);
++                encoder.set_depth(BitDepth::Eight);
++                encoder.set_color(ColorType::Rgba);
++                encoder.set_filter(filter);
++                encoder.write_header().unwrap().write_image_data(&raw).unwrap();
++            }
++            let expected = decode_static_image(
++                CorsStatus::Safe, png::PngDecoder::new(Cursor::new(encoded.as_slice())).unwrap(),
++            ).unwrap();
++            let actual = scorch_png(&encoded, CorsStatus::Safe).expect("native PNG did not run");
++            assert_eq!(actual.metadata.width, width);
++            assert_eq!(actual.metadata.height, height);
++            assert_eq!(actual.is_opaque, expected.is_opaque);
++            assert_eq!(actual.bytes.as_slice(), expected.bytes.as_slice());
++            for end in [0, 28, 33, encoded.len() / 2, encoded.len() - 1] {
++                assert!(scorch_png(&encoded[..end], CorsStatus::Safe).is_none());
++            }
++            // IDAT corruption must not produce a native surface.
++            let at = encoded.windows(4).position(|p| p == b"IDAT").unwrap();
++            encoded[at + 5] ^= 1;
++            assert!(scorch_png(&encoded, CorsStatus::Safe).is_none());
++        }
++        let mut animated = Vec::new();
++        {
++            let mut encoder = Encoder::new(&mut animated, width, height);
++            encoder.set_color(ColorType::Rgba);
++            encoder.set_depth(BitDepth::Eight);
++            encoder.set_animated(2, 0).unwrap();
++            let mut writer = encoder.write_header().unwrap();
++            writer.write_image_data(&raw).unwrap();
++            writer.write_image_data(&raw).unwrap();
++        }
++        assert!(scorch_png(&animated, CorsStatus::Safe).is_none());
++        eprintln!("Scorch Render: native PNG rows");
 +    }
 +
 +    // Copy from the decoded surface into padded rows at nonzero origins.
@@ -2143,6 +2221,97 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +    assert_eq!(actual, expected);
 +}
 +
++// Use the pinned png decoder for chunk parsing, checksums and inflation.
++// Only plain, static RGBA8 surfaces are eligible. The extra byte after
++// the last row detects oversized output without growing the allocation.
++pub(crate) fn scorch_png(mut input: &[u8], cors: CorsStatus) -> Option<RasterImage> {
++    use ::png::{Decoded, StreamingDecoder, UnfilterRegion, chunk};
++    use ignite_render::convert::{finish_png_rows, native_png_rows};
++
++    if input.len() > 32 * 1024 * 1024 || input.get(24..29)? != [8, 6, 0, 0, 0] ||
++        !native_png_rows()
++    {
++        return None;
++    }
++    let mut decoder = StreamingDecoder::new();
++    decoder.set_ignore_adler32(false);
++    let mut region = UnfilterRegion::default();
++    let mut bytes = Vec::new();
++    let mut flushed = false;
++    let mut chunks = 0;
++    let mut expected = 0;
++    let inflate = servo_base::scorch_profile::span("png.inflateAttempt", input.len());
++    loop {
++        let before = region.filled;
++        let (used, event) = decoder.update(input, Some(&mut region.as_buf(&mut bytes))).ok()?;
++        input = input.get(used..)?;
++        if region.filled > expected {
++            return None;
++        }
++        match event {
++            Decoded::ChunkBegin(len, tag) => {
++                chunks += 1;
++                if chunks > 4096 || (len as usize).checked_add(4)? > input.len() {
++                    return None;
++                }
++                match tag {
++                    chunk::IDAT if expected == 0 => {
++                        let info = decoder.info()?;
++                        if info.color_type != ::png::ColorType::Rgba ||
++                            info.bit_depth != ::png::BitDepth::Eight || info.interlaced ||
++                            !(64..=16384).contains(&info.width) ||
++                            !(1..=16384).contains(&info.height)
++                        {
++                            return None;
++                        }
++                        let row = info.width as usize * 4 + 1;
++                        expected = row.checked_mul(info.height as usize)?;
++                        if !(262144..=32 * 1024 * 1024).contains(&expected) {
++                            return None;
++                        }
++                        bytes.try_reserve_exact(expected + 1).ok()?;
++                        bytes.resize(expected + 1, 0);
++                    },
++                    chunk::IHDR | chunk::IDAT | chunk::IEND | chunk::sRGB | chunk::gAMA |
++                    chunk::cHRM | chunk::pHYs | chunk::sBIT | chunk::bKGD => {},
++                    // Leave animation, EXIF orientation, profiles and other
++                    // metadata to the existing image decoder.
++                    _ => return None,
++                }
++            },
++            Decoded::ImageDataFlushed if !flushed => {
++                flushed = true;
++                continue;
++            },
++            Decoded::ChunkComplete(chunk::IEND) => break,
++            Decoded::BadAncillaryChunk(_) | Decoded::SkippedAncillaryChunk(_) => return None,
++            _ => {},
++        }
++        if used == 0 && region.filled == before {
++            return None;
++        }
++    }
++    if !input.is_empty() || !flushed || expected == 0 || region.filled != expected {
++        return None;
++    }
++    let info = decoder.info()?;
++    let (width, height) = (info.width, info.height);
++    drop(decoder);
++    drop(inflate);
++    bytes.truncate(expected);
++    let rows = servo_base::scorch_profile::span("png.rows", expected);
++    if !finish_png_rows(&mut bytes, width as usize * 4) {
++        return None;
++    }
++    drop(rows);
++    let convert = servo_base::scorch_profile::span("image.convert", bytes.len());
++    let opaque = scorch_decode_alpha(&mut bytes);
++    drop(convert);
++    let _output = servo_base::scorch_profile::span("alloc.rgba", bytes.len());
++    let _native = servo_base::scorch_profile::span("native.png", bytes.len());
++    scorch_static_raster(cors, image::RgbaImage::from_raw(width, height, bytes)?, opaque)
++}
++
  pub(crate) fn decode_static_image(
      cors_status: CorsStatus,
      mut image_decoder: impl ImageDecoder,
@@ -2176,13 +2345,13 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +    let read = servo_base::scorch_profile::span("image.read", 0);
      let Ok(mut dynamic_image) = DynamicImage::from_decoder(image_decoder) else {
          debug!("Image decoding error");
-@@ -265,4 +383,5 @@ pub(crate) fn decode_static_image(
+@@ -265,4 +520,5 @@ pub(crate) fn decode_static_image(
      };
 
 +    drop(read);
      if let Ok(orientation) = orientation {
          dynamic_image.apply_orientation(orientation);
-@@ -271,11 +390,48 @@ pub(crate) fn decode_static_image(
+@@ -271,11 +527,48 @@ pub(crate) fn decode_static_image(
      // Without an alpha channel every pixel is opaque, so premultiplying would change nothing.
      let has_alpha = dynamic_image.color().has_alpha();
 -    let mut rgba = dynamic_image.into_rgba8();
@@ -2221,14 +2390,14 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +        let is_opaque = !has_alpha || scorch_decode_alpha(&mut rgba);
 +        (rgba, is_opaque)
 +    };
-+
+
 +    drop(_scorch_image_convert);
 +    if needs_rgba {
 +        let _output = servo_base::scorch_profile::span("alloc.rgba", rgba.len());
 +    }
 +    scorch_static_raster(cors_status, rgba, is_opaque)
 +}
-
++
 +fn scorch_static_raster(
 +    cors_status: CorsStatus,
 +    rgba: image::RgbaImage,
@@ -2236,7 +2405,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +) -> Option<RasterImage> {
      let frame = ImageFrame {
          delay: None,
-@@ -300,4 +456,20 @@ pub(crate) fn decode_static_image(
+@@ -300,4 +593,20 @@ pub(crate) fn decode_static_image(
  }
 
 +fn scorch_decode_alpha(bytes: &mut [u8]) -> bool {
@@ -2257,7 +2426,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +
  pub(crate) fn decode_animated_image<'a, T>(
      cors_status: CorsStatus,
-@@ -313,6 +485,6 @@ where
+@@ -313,6 +622,6 @@ where
      // send the frame iterator into an infinite loop. See
      // <https://github.com/image-rs/image/issues/2442>.
 -    let mut frame_data = vec![];
@@ -2266,7 +2435,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +    let mut total_number_of_bytes = 0usize;
      let mut is_opaque = true;
      let loop_count = match animated_image_decoder.loop_count() {
-@@ -331,11 +503,7 @@ where
+@@ -331,11 +640,7 @@ where
              };
 
 -            // Store pre-multiplied data as that prevents having to do conversions of the data at later
@@ -2280,7 +2449,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +            total_number_of_bytes = frame_start.checked_add(animated_frame.buffer().len())?;
 
              // The image size should be at least as large as the largest frame.
-@@ -352,5 +520,25 @@ where
+@@ -352,5 +657,25 @@ where
              };
 
 -            frame_data.push(animated_frame);
@@ -2307,7 +2476,7 @@ diff --git a/components/pixels/decoding.rs b/components/pixels/decoding.rs
 +            }
 
              Some(frame)
-@@ -363,8 +551,7 @@ where
+@@ -363,8 +688,7 @@ where
      }
 
 -    // Coalesce the frame data into one single shared memory region.
@@ -2435,7 +2604,7 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +fn scorch_scalar_premultiply(pixels: &mut [u8]) -> bool {
      assert!(pixels.len().is_multiple_of(4));
      let mut is_opaque = true;
-@@ -586,4 +654,14 @@ pub fn load_from_memory(buffer: &[u8], cors_status: CorsStatus) -> Option<Raster
+@@ -586,4 +654,19 @@ pub fn load_from_memory(buffer: &[u8], cors_status: CorsStatus) -> Option<Raster
          },
          Ok(format) => {
 +            let kind = match format {
@@ -2448,9 +2617,14 @@ diff --git a/components/pixels/lib.rs b/components/pixels/lib.rs
 +                _ => "image.other",
 +            };
 +            let _format = servo_base::scorch_profile::span(kind, buffer.len());
++            if format == ImageFormat::Png &&
++                let Some(image) = decoding::scorch_png(buffer, cors_status)
++            {
++                return Some(image);
++            }
              let Ok(image_decoder) = decoding::DefaultImageDecoder::make_decoder(format, buffer)
              else {
-@@ -671,4 +749,27 @@ pub fn generic_transform_inplace<
+@@ -671,4 +754,27 @@ pub fn generic_transform_inplace<
  >(
      pixels: &mut [u8],
 +) {
@@ -2966,7 +3140,7 @@ diff --git a/components/shared/base/generic_channel/shared_memory.rs b/component
 diff --git a/components/net/tests/image_cache.rs b/components/net/tests/image_cache.rs
 --- a/components/net/tests/image_cache.rs
 +++ b/components/net/tests/image_cache.rs
-@@ -93,4 +93,42 @@ fn jpeg_image_bytes() -> Vec<u8> {
+@@ -93,4 +93,44 @@ fn jpeg_image_bytes() -> Vec<u8> {
  }
 
 +#[test]
@@ -2980,6 +3154,8 @@ diff --git a/components/net/tests/image_cache.rs b/components/net/tests/image_ca
 +        (r#"<rect width="32" height="32" opacity=".4"/>"#, false),
 +        (r#"<rect width="32" height="32" stroke="red"/>"#, false),
 +        (r#"<rect width="32" height="32" rx="3"/>"#, false),
++        (r#"<filter id="blur"><feGaussianBlur stdDeviation="2"/></filter><rect width="32" height="32" filter="url(#blur)"/>"#, false),
++        (r#"<filter id="shade"><feDropShadow dx="2" dy="3" stdDeviation="1"/></filter><circle cx="16" cy="16" r="9" filter="url(#shade)"/>"#, false),
 +        (r#"<rect width="31.5" height="32"/>"#, false),
 +        (r#"<rect width="32" height="32" transform="translate(2 0)"/>"#, false),
 +        (r#"<path d="M0 0L32 0L0 32Z"/>"#, false),
@@ -3009,7 +3185,7 @@ diff --git a/components/net/tests/image_cache.rs b/components/net/tests/image_ca
 +
  fn svg_image_bytes() -> Vec<u8> {
      br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-@@ -542,4 +580,93 @@ fn test_cached_image_reuse() {
+@@ -542,4 +582,93 @@ fn test_cached_image_reuse() {
  }
 
 +#[test]
@@ -3392,3 +3568,25 @@ new file mode 100644
 +        let _ = fs::remove_file(self.slot(binary.source_digest()).0);
 +    }
 +}
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -452,4 +452,18 @@ codegen-units = 1
+ opt-level = "s"
+
++# Keep the browser's size-oriented default. Optimize the PNG inflater,
++# row filters and SVG raster loops for throughput on the target CPU.
++[profile.production.package.png]
++opt-level = 3
++
++[profile.production.package.fdeflate]
++opt-level = 3
++
++[profile.production.package.resvg]
++opt-level = 3
++
++[profile.production.package."tiny-skia@0.12.0"]
++opt-level = 3
++
+ [profile.production-stripped]
+ inherits = "production"

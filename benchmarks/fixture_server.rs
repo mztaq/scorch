@@ -21,6 +21,18 @@ const RGB_PAGE: &str = r#"<!doctype html><title>RGB surface</title>
 <img src="/rgb.bmp" width="1025" height="769" alt="">
 <p>Deterministic RGB surface for comparing texture uploads and pixel conversion.</p>"#;
 
+// The diagnostic harness supplies a generated RGBA PNG in the first slot.
+const IMAGE_PAGE: &str = r#"<!doctype html><title>Image pipeline</title>
+<style>body{margin:0;background:white}img{display:block}</style>
+<img id="rows" width="513" height="257" alt="">
+<img src="/blur.svg" width="512" height="280" alt="">
+<p>Fixed image surfaces for checking row reconstruction and SVG filters.</p>"#;
+const BLUR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="280">
+<defs><filter id="soft" x="0%" y="0%" width="100%" height="100%">
+<feGaussianBlur stdDeviation="6"/></filter></defs>
+<g filter="url(#soft)"><rect width="512" height="280" fill="#124071"/>
+<circle cx="246" cy="129" r="113" fill="#ff9831"/></g></svg>"##;
+
 fn rgb_bitmap() -> &'static [u8] {
     static BMP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     BMP.get_or_init(|| {
@@ -44,6 +56,8 @@ fn rgb_bitmap() -> &'static [u8] {
 
 fn route(path: &str) -> (u16, &'static str, Vec<u8>, &'static str) {
     match path.split('?').next().unwrap_or("") {
+        "/pipeline" => (200, "text/html; charset=utf-8", IMAGE_PAGE.as_bytes().to_vec(), "no-store"),
+        "/blur.svg" => (200, "image/svg+xml", BLUR.as_bytes().to_vec(), "no-store"),
         "/rgb" => (200, "text/html; charset=utf-8", RGB_PAGE.as_bytes().to_vec(), "no-store"),
         "/rgb.bmp" => (200, "image/bmp", rgb_bitmap().to_vec(), "no-store"),
         "/atlas" => (200, "text/html; charset=utf-8", ATLAS.as_bytes().to_vec(), "no-store"),

@@ -543,6 +543,19 @@ const STAGES: &[&str] = &[
 
 // Keep these separate so older builds still report comparable copy totals.
 const PIPELINE: &[&str] = &[
+    "png.inflateAttempt",
+    "png.rows",
+    "native.png",
+    "svg.hasBlur",
+    "svg.hasShadow",
+    "svg.hasNoise",
+    "svg.hasMorphology",
+    "svg.hasColor",
+    "svg.hasBlend",
+    "svg.hasImage",
+    "svg.hasLighting",
+    "svg.hasKernel",
+    "svg.hasOther",
     "input.queue",
     "input.reuse",
     "input.copy",
@@ -811,6 +824,29 @@ fn live_draw_document(page: &Value) -> Result<Value> {
     Ok(json!({"titleHash":digest(title.as_bytes()), "images":images}))
 }
 
+// The same RGBA bytes and compressed stream are used for each browser.
+// Odd dimensions exercise both the vector loop and its final pixel.
+fn pipeline_png() -> Result<String> {
+    use base64::Engine;
+    use image::ImageEncoder;
+
+    let mut raw = Vec::with_capacity(513 * 257 * 4);
+    for y in 0..257 {
+        for x in 0..513 {
+            raw.extend_from_slice(&[x as u8, y as u8, (x / 8) as u8, (x + y) as u8]);
+        }
+    }
+    let mut encoded = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut encoded).write_image(
+        &raw,
+        513,
+        257,
+        image::ExtendedColorType::Rgba8,
+    )?;
+    let body = base64::engine::general_purpose::STANDARD.encode(encoded);
+    Ok(format!("data:image/png;base64,{body}"))
+}
+
 fn diagnostic_visit(
     binary: &Path,
     origin: &str,
@@ -849,9 +885,20 @@ fn diagnostic_visit(
     let url = match site {
         "atlas" => format!("{origin}/atlas?visit=profile"),
         "rgb" => format!("{origin}/rgb"),
+        "pipeline" => format!("{origin}/pipeline"),
         _ => format!("{origin}/"),
     };
     let nav = browser.navigate(&url, 60)?;
+    if site == "pipeline" {
+        browser.execute(
+            "document.getElementById('rows').src = arguments[0]; return true;",
+            json!([pipeline_png()?]),
+        )?;
+        browser.wait(
+            "return Array.from(document.images).every(i => i.complete && i.naturalWidth > 0);",
+            12,
+        )?;
+    }
     let page = Case::settled(&browser, origin, site == "atlas")?;
     let settled_ms = launch.elapsed().as_secs_f64() * 1000.0;
     let live_draw = draw_policy && !matches!(site, "rgb" | "atlas");
@@ -902,7 +949,15 @@ fn diagnostic_visit(
         !totals["stages"]["layout.reflow"].is_null(),
         "Missing layout trace"
     );
-    if site == "rgb" {
+    if site == "pipeline" {
+        ensure!(
+            page["title"] == "Image pipeline" && page["decoded"] == 2 && page["broken"] == 0,
+            "Incomplete image pipeline fixture"
+        );
+        let (hash, size) = browser.capture(&dir.path().join("pipeline.png"))?;
+        totals["pixels"] = json!(hash);
+        totals["size"] = json!(size);
+    } else if site == "rgb" {
         ensure!(
             page["title"] == "RGB surface" && page["decoded"] == 1 && page["broken"] == 0,
             "Incomplete RGB fixture"
@@ -1022,7 +1077,9 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     )?;
     let mut samples = vec![];
-    for &(site, origin) in &sites {
+    let mut diagnostics = sites.clone();
+    diagnostics.push(("pipeline", local));
+    for &(site, origin) in &diagnostics {
         // The manual workflow's older control predates stage logging.
         let mut modes = vec!["default", "reference", "immediate"];
         let event = std::env::var("GITHUB_EVENT_NAME").unwrap_or_default();
@@ -1126,6 +1183,37 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
                     );
                 }
             }
+            if site == "pipeline" {
+                ensure!(rows.len() >= 5, "Too few pipeline samples");
+                let first = samples
+                    .iter()
+                    .find(|s| s["site"] == site && s["missing"] != true)
+                    .context("Missing image pipeline capture")?;
+                for row in rows {
+                    ensure!(
+                        row["pixels"] == first["pixels"] && row["size"] == first["size"],
+                        "Image pipeline pixel mismatch in {mode}"
+                    );
+                    let stages = &row["stages"];
+                    ensure!(
+                        stages["svg.filtered"]["calls"] == 1 && stages["image.png"]["calls"] == 1,
+                        "Expected one filtered SVG and one PNG in {mode}"
+                    );
+                    if mode == "reference" {
+                        ensure!(stages["native.png"].is_null(), "Expected fallback");
+                    }
+                    #[cfg(target_arch = "x86_64")]
+                    if matches!(mode, "default" | "immediate")
+                        && std::is_x86_feature_detected!("avx2")
+                    {
+                        ensure!(
+                            stages["native.png"]["bytes"] == 513 * 257 * 4,
+                            "Missing AVX2 PNG in {mode}"
+                        );
+                    }
+                }
+                continue;
+            }
             if site == "rgb" {
                 ensure!(rows.len() >= 5, "Insufficient RGB samples for {mode}");
                 let first = samples
@@ -1166,13 +1254,14 @@ fn stage_profiles(a: &Args, local: &str) -> Result<()> {
         "No valid Atlas stage profiles"
     );
     writeln!(report, "\n## Image and layout breakdown\n")?;
+    writeln!(report, "Pipeline uses a 513 × 257 RGBA PNG and a 512 × 280 blurred SVG. Captures must agree across modes. SVG presence counters show which primitives occur in each draw’s filter definitions. They overlap and do not measure primitive time. PNG inflate attempts include fallbacks.\n")?;
     writeln!(report, "Default mode. Medians across valid visits, including zeros. Peak is the longest call per visit. Format times include conversion. SVG draw classes use the first match among filters, masks or clips, embedded images, traversal limit, text and paths. Layout goals overlap their phases. Skip, retry, hit, join and cancel are counters. Input copies are separate from the pixel copy total.\n")?;
     writeln!(
         report,
         "|Site|Stage|Visits with calls|Calls|Total ms|Peak ms|KiB|"
     )?;
     writeln!(report, "|---|---|---:|---:|---:|---:|---:|")?;
-    for &(site, _) in &sites {
+    for &(site, _) in &diagnostics {
         let rows: Vec<_> = samples
             .iter()
             .filter(|r| r["site"] == site && r["mode"] == "default" && r["missing"] != true)
