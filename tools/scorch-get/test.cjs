@@ -234,7 +234,7 @@ test('keeps eight sockets when the extra four improve throughput',async t=>{
     const {run,requests,output}=await fixture(t,options)
     const result=await run()
     assert.equal(result.code,0,result.log)
-    assert.match(result.log,/START 4 .*\n/)
+    assert.match(result.log,/^START 4 \d+\r?\n/m)
     assert.match(result.log,/LIMIT 8/)
     assert.doesNotMatch(result.log,/LIMIT [124]/)
     assert.equal(options.peak,8)
