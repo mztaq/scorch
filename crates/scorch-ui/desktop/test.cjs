@@ -105,3 +105,25 @@ test('all panels render, split and sidebar state remain independent',()=>{
     assert.ok(run("action('side');!side && !panel && split"))
     assert.ok(run("action('split');!split"))
 })
+test('address entry, tab focus and restored history use separate shell and site entries',()=>{
+    const run=boot({asked:true})
+    assert.equal(run("resolveAddress('localhost')"),'http://localhost/')
+    assert.equal(run("resolveAddress('127.0.0.1:8080/a')"),'http://127.0.0.1:8080/a')
+    assert.equal(run("resolveAddress('[::1]:8080')"),'http://[::1]:8080/')
+    assert.equal(run("resolveAddress('!g '+ 'x'.repeat(8190))"),'')
+    run("action('new');go('web','https://example.org/');go('web','https://servo.org/')")
+    assert.equal(run('active.hist.length'),2)
+    run("window.scorchReceive({id:active.id,url:'https://servo.org/',back:true});action('back')")
+    assert.equal(run("commands.at(-1)[0]"),'back')
+    run("window.scorchReceive({id:active.id,url:'https://example.org/',next:true});action('back')")
+    assert.equal(run('key(active)'),'home')
+    assert.equal(run("action('next');href(active)"),'https://example.org/')
+})
+test('the toolbar includes the menu, print and downloads on every render',()=>{
+    const run=boot({asked:true})
+    for(const a of ['new','split','theme-Frost','profile-Work']){
+        run('action('+JSON.stringify(a)+')')
+        const html=run("$('nav').innerHTML")
+        for(const name of ['print','downloader','menu']) assert.equal(html.split('data-action="'+name+'"').length,2)
+    }
+})

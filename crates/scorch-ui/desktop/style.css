@@ -40,7 +40,7 @@ nav{height:46px;padding:0 10px 9px;gap:3px;flex:none}
 .address button svg{width:16px}
 
 main{display:flex;min-height:0;flex:1;padding:0 9px 9px 0}
-aside{display:flex;flex-direction:column;align-items:center;gap:8px;padding:8px 0 2px;width:var(--side);flex:none}
+aside{overflow-y:auto;scrollbar-width:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding:8px 0 2px;width:var(--side);flex:none}
 aside button.ico{height:37px;width:37px;border-radius:12px}
 aside svg{width:21px;height:21px}
 aside hr{width:21px;border:0;border-bottom:1px solid var(--stroke);margin:3px}
@@ -138,7 +138,7 @@ input[type=range]{width:120px;accent-color:var(--a)}
 .tab{width:100px}
 .tabs .tab{flex-basis:60px}
 .tab:not(.on):not(.other){flex:0 0 35px;padding:0;justify-content:center}
-.tab:not(.on):not(.other) span,.tab:not(.on):not(.other) button,.window{display:none}
+.tab:not(.on):not(.other) span,.tab:not(.on):not(.other) button{display:none}
 }
 
 @media(max-width:690px){body{--side:44px}
@@ -146,7 +146,7 @@ header,nav{padding-left:5px;padding-right:5px}
 .start>div:not(.tabs){flex:none}
 .start .ico{width:28px}
 .tabs .tab,.tabs .tab.on,.tabs .tab.other{flex:0 0 30px;padding:0;justify-content:center}
-.tabs .tab span,.tabs .tab button,.sep,.optional,.meter b,.meter span,.window{display:none}
+.tabs .tab span,.tabs .tab button,.sep,.optional,.meter b,.meter span{display:none}
 .start{max-width:36%}
 .word{font-size:10px;letter-spacing:2px;gap:3px}
 .word svg{width:16px}
@@ -273,7 +273,7 @@ body.reduce button:active,body.reduce .shortcut:hover{transform:none}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}
 }
 
-@media(max-width:1100px){.window{display:none}
+@media(max-width:1100px){
 .tools .meter span,.tools .meter b{display:none}
 }
 
@@ -289,8 +289,17 @@ aside{overflow:auto;scrollbar-width:none}
 .task{font-size:11px}
 }
 
-@media(max-width:360px){.tools .ico{display:none}
-.word{letter-spacing:1px}
+/* Borderless windows always need working minimize, restore and close buttons. */
+@media(max-width:760px){
+.tools .meter,.tools [data-action=theme]{display:none}
+.tools .window .sep{display:none}
+}
+@media(max-width:520px){
+.tools>[data-action=gaming]{display:none}
+.tools .window{gap:0}
+.tools .window .ico{width:27px}
+}
+@media(max-width:360px){.word{display:none}
 }
 
 @media print{header,nav,aside,#drawer,#popup,.grip,.toast,.page:not(.printing),.page button,.corner{display:none!important}
@@ -318,3 +327,14 @@ body{height:100vh}
 main{height:calc(100vh - 94px)}
 #popup{max-height:calc(100vh - 103px)}
 @supports not (width:1cqw){.time{font-size:80px}.content{padding:22px}.content h1{font-size:32px}}
+
+/* Keep resize handles in the frame, outside web surfaces and toolbar targets. */
+.edge {position:fixed;z-index:25}
+.edge.n,.edge.s {left:8px;right:8px;height:4px;cursor:ns-resize}
+.edge.e,.edge.w {top:8px;bottom:8px;width:4px;cursor:ew-resize}
+.edge.nw,.edge.se,.edge.ne,.edge.sw {width:8px;height:8px;cursor:nwse-resize}
+.edge.ne,.edge.sw {cursor:nesw-resize}
+.edge.n,.edge.nw,.edge.ne {top:0}
+.edge.s,.edge.sw,.edge.se {bottom:0}
+.edge.e,.edge.se,.edge.ne {right:0}
+.edge.w,.edge.sw,.edge.nw {left:0}

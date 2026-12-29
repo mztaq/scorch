@@ -106,6 +106,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           node --test crates/scorch-ui/desktop/test.cjs
+          node crates/scorch-ui/desktop/browser-test.cjs
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^ HEAD -- crates/scorch-ui; then
             echo "SCORCH_FULL_DESKTOP=true" >> "$GITHUB_ENV"
           fi

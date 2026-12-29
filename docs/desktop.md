@@ -59,11 +59,16 @@ profiles. Incognito, autofill and password storage remain unavailable.
 
 ```sh
 node --test crates/scorch-ui/desktop/test.cjs
+node crates/scorch-ui/desktop/browser-test.cjs
 cargo test -p scorch-ui
 (cd upstream-servo && xvfb-run -a node ../crates/scorch-ui/desktop/smoke.cjs target/production/servoshell)
 ```
 
-The JavaScript tests use a minimal DOM double. The Linux smoke test starts
+The Node unit tests use a minimal DOM double. The browser test runs the embedded
+shell in headless Chrome (set `CHROME_BIN` to override `google-chrome`), checks
+startup and toolbar hit targets at four window sizes, and exercises settings,
+bookmarks, split view and untrusted page titles. It does not load live websites.
+The Linux smoke test starts
 the native shell in a temporary configuration directory, restores a loopback
 page, checks the page's live viewport and checks settings persistence. The
 fixture's title resembles a close command and must not be acted upon.

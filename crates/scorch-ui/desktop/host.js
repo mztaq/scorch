@@ -24,14 +24,15 @@ function safeAddress(s) {
 }
 function resolveAddress(input) {
     const q = input.trim()
+    if (!q || q.length>8192) return ''
     const shortcut = q.match(/^!([gdbwy])\s+(.+)$/i)
-    if (shortcut) return searchBase[shortcut[1].toLowerCase()] + encodeURIComponent(shortcut[2])
+    if (shortcut) return safeAddress(searchBase[shortcut[1].toLowerCase()] + encodeURIComponent(shortcut[2]))
     if (/^https?:\/\//i.test(q)) return safeAddress(q)
     if (/^(localhost|[^\s/:]+\.[^\s/:]+|\[[0-9a-f:]+\])(:\d+)?([/?#]|$)/i.test(q)) {
-        return safeAddress((/^localhost[:/]/.test(q) ? 'http://' : 'https://')+q)
+        return safeAddress((/^(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$)/i.test(q) ? 'http://' : 'https://')+q)
     }
     if (/^[a-z][a-z0-9+.-]*:/i.test(q)) return ''
-    return searchBase[prefs.engine]+encodeURIComponent(q)
+    return safeAddress(searchBase[prefs.engine]+encodeURIComponent(q))
 }
 function href(t) {
     return key(t)==='web' ? safeAddress(current(t).q) : (sites[key(t)] || '')
@@ -105,14 +106,26 @@ function flush() {
     busy=packet.seq
     document.title='Scorch/'+JSON.stringify(packet).replace(/\s/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))
 }
+function focusAddress(){
+    pop('')
+    const field=$('.address input')
+    field.focus()
+    field.select()
+}
 function updateLabels(){
     $$('.tab').forEach((el,i)=>{
         const t=tabs[i]
-        el.title=label(t)
+        el.title=label(t)+(t.volume===0?' · Muted':'')
         el.querySelector('span').textContent=label(t)
     })
     const field=$('.address input')
     if (document.activeElement!==field) field.value=key(active)==='home'?'':bookmark(active)
+    const star=$('.address [data-action=star]')
+    const marked=bookmarks.includes(bookmark(active))
+    star.classList.toggle('accent',marked)
+    star.setAttribute('aria-pressed',String(marked))
+    star.title=marked?'Remove bookmark':'Bookmark this page'
+    star.setAttribute('aria-label',star.title)
     if(href(active)){
         $('[data-action=back]').disabled=!active.back&&!active.n
         $('[data-action=next]').disabled=!active.next&&active.n+1>=active.hist.length
@@ -124,7 +137,7 @@ window.scorchReceive=function(msg){
     if (msg.storageError) {storeOK=false;toast('Settings could not be saved')}
     if (msg.shortcut) {
         const code=msg.shortcut
-        if(code==='l'){pop('');$('.address input').select();return}
+        if(code==='l'){focusAddress();return}
         const a={t:'new',w:'close-'+active.id,r:'reload'}[code] ||
             Object.keys(prefs.keys).find(k=>prefs.keys[k]==='Ctrl+'+code.toUpperCase())
         if(a) action(a)
@@ -191,6 +204,11 @@ function hostAction(a,target){
 }
 window.addEventListener('resize',schedule)
 document.addEventListener('pointerdown',e=>{
+    if(e.button===0&&e.target.matches('.edge')){
+        e.preventDefault()
+        send('resize',e.target.classList.item(1))
+        return
+    }
     if(e.button===0&&e.target.closest('header')&&!e.target.closest('button,.tab'))send('drag')
 })
 document.addEventListener('dblclick',e=>{

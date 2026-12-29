@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use servo::{LoadStatus, NavigationRequest, OffscreenRenderingContext, RenderingContext,
             WebView, WebViewBuilder, WebViewDelegate};
 use url::Url;
+use winit::window::ResizeDirection;
 
 use super::headed_window::HeadedWindow;
 use crate::running_app_state::RunningAppState;
@@ -76,8 +77,17 @@ fn external(s: &str) -> Option<Url> {
 struct Inbox {
     window: Weak<ServoShellWindow>,
     messages: RefCell<Vec<Value>>,
+    hovered: Cell<Option<servo::WebViewId>>,
 }
 impl Inbox {
+    fn cursor(&self, view: &WebView, cursor: servo::Cursor) {
+        if self.hovered.get() == Some(view.id()) &&
+            let Some(window) = self.window.upgrade()
+        {
+            window.platform_window().set_cursor(cursor);
+        }
+    }
+
     fn redraw(&self) {
         if let Some(window) = self.window.upgrade() {
             window.set_needs_repaint();
@@ -93,6 +103,9 @@ impl WebViewDelegate for ShellDelegate {
         request.deny();
     }
     fn notify_new_frame_ready(&self, _: WebView) { self.0.redraw(); }
+    fn notify_cursor_changed(&self, view: WebView, cursor: servo::Cursor) {
+        self.0.cursor(&view, cursor);
+    }
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
         let Some(title) = title else { return };
         let Some(body) = title.strip_prefix("Scorch/") else { return };
@@ -147,6 +160,9 @@ impl WebViewDelegate for PageDelegate {
         }
     }
     fn notify_new_frame_ready(&self, _: WebView) { self.inbox.redraw(); }
+    fn notify_cursor_changed(&self, view: WebView, cursor: servo::Cursor) {
+        self.inbox.cursor(&view, cursor);
+    }
     fn notify_url_changed(&self, _: WebView, _: Url) { self.changed.set(true); }
     fn notify_page_title_changed(&self, _: WebView, _: Option<String>) { self.changed.set(true); }
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
@@ -170,6 +186,7 @@ pub(crate) struct Desktop {
     inbox: Rc<Inbox>,
     pages: RefCell<HashMap<u64, Page>>,
     focus: Cell<u64>,
+    has_focus: Cell<bool>,
     pointer: Cell<u64>,
     capture: Cell<bool>,
     scale: Cell<f32>,
@@ -181,16 +198,20 @@ impl Desktop {
         let inbox = Rc::new(Inbox {
             window: Rc::downgrade(window),
             messages: RefCell::default(),
+            hovered: Cell::new(None),
         });
         let surface = head.scorch_surface(head.winit_window().inner_size());
         let chrome = WebViewBuilder::new(state.servo(), surface.clone())
             .delegate(Rc::new(ShellDelegate(inbox.clone())))
             .hidpi_scale_factor(head.hidpi_scale_factor()).url(url).build();
         chrome.show();
-        chrome.set_focused(true);
+        let focused = head.has_platform_focus();
+        chrome.set_focused(focused);
+        head.winit_window().set_min_inner_size(Some(dpi::LogicalSize::new(360, 320)));
         let _ = head.scorch.set(Self {
             chrome, surface, inbox, pages: RefCell::default(),
             focus: Cell::new(0), pointer: Cell::new(0), capture: Cell::new(false),
+            has_focus: Cell::new(focused),
             scale: Cell::new(head.hidpi_scale_factor().get()),
         });
         window.set_needs_repaint();
@@ -207,7 +228,11 @@ impl Desktop {
                 self.emit(json!({"storageError":true}));
             }
             if let Some(layout) = msg["layout"].as_array() {
-                if msg["seq"] == 1 { head.winit_window().set_decorations(false); }
+                if msg["seq"] == 1 {
+                    head.winit_window().set_title("Scorch");
+                    head.winit_window().set_decorations(false);
+                    self.focused(head.has_platform_focus());
+                }
                 self.sync(head, state, layout);
             }
             if let Some(commands) = msg["commands"].as_array() {
@@ -216,7 +241,25 @@ impl Desktop {
                     match cmd[0].as_str().unwrap_or_default() {
                         "min" => win.set_minimized(true),
                         "full" => win.set_maximized(!win.is_maximized()),
-                        "drag" => { let _ = win.drag_window(); }
+                        "drag" => {
+                            self.capture.set(false);
+                            let _ = win.drag_window();
+                        }
+                        "resize" if !win.is_maximized() => {
+                            let direction = match cmd[1].as_str() {
+                                Some("n") => ResizeDirection::North,
+                                Some("s") => ResizeDirection::South,
+                                Some("e") => ResizeDirection::East,
+                                Some("w") => ResizeDirection::West,
+                                Some("ne") => ResizeDirection::NorthEast,
+                                Some("nw") => ResizeDirection::NorthWest,
+                                Some("se") => ResizeDirection::SouthEast,
+                                Some("sw") => ResizeDirection::SouthWest,
+                                _ => continue,
+                            };
+                            self.capture.set(false);
+                            let _ = win.drag_resize_window(direction);
+                        }
                         "end" => {
                             if let Some(window) = self.inbox.window.upgrade() { window.schedule_close(); }
                         }
@@ -291,6 +334,7 @@ impl Desktop {
                 let view = WebViewBuilder::new(state.servo(), surface.clone())
                     .delegate(events.clone()).hidpi_scale_factor(head.hidpi_scale_factor())
                     .url(url.clone()).build();
+                view.set_focused(false);
                 Page { view, surface, events, rect: None, revision: rev, policy: Value::Null }
             });
             if page.revision != rev {
@@ -309,9 +353,19 @@ impl Desktop {
                 page.events.loaded.set(true);
             }
         }
-        if self.focus.get() != 0 && pages.get(&self.focus.get()).is_none_or(|p| p.rect.is_none()) {
+        let hidden = |id| id != 0 && pages.get(&id).is_none_or(|p| p.rect.is_none());
+        if hidden(self.focus.get()) {
+            if let Some(page) = pages.get(&self.focus.get()) {
+                page.view.set_focused(false);
+            }
             self.focus.set(0);
-            self.chrome.set_focused(true);
+            self.chrome.set_focused(self.has_focus.get());
+        }
+        if hidden(self.pointer.get()) {
+            self.capture.set(false);
+            self.pointer.set(0);
+            self.inbox.hovered.set(None);
+            head.set_cursor(servo::Cursor::Default);
         }
     }
 
@@ -324,7 +378,7 @@ impl Desktop {
         let old = self.focus.replace(id);
         if old != id {
             self.view(old).set_focused(false);
-            self.view(id).set_focused(true);
+            self.view(id).set_focused(self.has_focus.get());
             if id != 0 { self.emit(json!({"focus":id})); }
         }
     }
@@ -332,6 +386,8 @@ impl Desktop {
     pub(crate) fn keyboard_target(&self) -> WebView { self.view(self.focus.get()) }
 
     pub(crate) fn focused(&self, focused: bool) {
+        self.has_focus.set(focused);
+        if !focused { self.capture.set(false); }
         self.keyboard_target().set_focused(focused);
         self.chrome.evaluate_javascript(format!("window.scorchFocused={focused}"), |_| {});
     }
@@ -365,16 +421,21 @@ impl Desktop {
         }
         let origin = self.pages.borrow().get(&id).and_then(|p| p.rect)
             .map_or(egui::Pos2::ZERO, |r| r.min);
-        (self.view(id), x - f64::from(origin.x) * scale, y - f64::from(origin.y) * scale)
+        let view = self.view(id);
+        if self.inbox.hovered.replace(Some(view.id())) != Some(view.id()) {
+            self.inbox.cursor(&view, view.cursor());
+        }
+        (view, x - f64::from(origin.x) * scale, y - f64::from(origin.y) * scale)
     }
 
     pub(crate) fn paint(&self, head: &HeadedWindow, painter: egui::Painter, bounds: Rect) {
         let scale = head.hidpi_scale_factor();
-        let changed = self.scale.replace(scale.get()) != scale.get();
+        self.scale.set(scale.get());
         let layer = |view: &WebView, surface: &Surface, rect: Rect| {
             let rect = rect.intersect(bounds);
             if rect.width() <= 0. || rect.height() <= 0. { return; }
-            if changed { view.set_hidpi_scale_factor(scale); }
+            // A hidden tab may have missed the last monitor change.
+            view.set_hidpi_scale_factor(scale);
             let w = (rect.width() * scale.get()).round().max(1.) as u32;
             let h = (rect.height() * scale.get()).round().max(1.) as u32;
             let size = view.size();

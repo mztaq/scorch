@@ -92,12 +92,13 @@ function drawChrome(){
 $('.word').innerHTML=icon('home')+'SCORCH'
 by('sidebtn').innerHTML=btn('panel','side','Toggle sidebar')
 by('new').innerHTML=btn('plus','new','New tab')
-by('top').innerHTML=(showMeter?act('monitor',icon('pulse')+'<span>Tabs · '+tabs.length+'</span>','meter'):'')+btn('palette','theme','Themes')+'<div class="flex window"><div class="sep"></div>'+btn('minus','min','Minimize')+btn('square','full','Full screen')+btn('close','end','Close window')+'</div>'
+by('top').innerHTML=(showMeter?act('monitor',icon('pulse')+'<span>Tabs · '+tabs.length+'</span>','meter'):'')+btn('palette','theme','Themes')+'<div class="flex window"><div class="sep"></div>'+btn('minus','min','Minimize')+btn('square','full','Maximize or restore')+btn('close','end','Close window')+'</div>'
 $('.meter')?.setAttribute('title','Tab manager')
 $('.tabs').innerHTML=tabs.map(t=>'<div role="button" tabindex="0" title="'+titles[key(t)]+'" data-action="tab-'+t.id+'" class="tab '+(t===active?'on':split&&(t===left||t===right)?'other':'')+'">'+icon(key(t))+'<span>'+titles[key(t)]+'</span>'+btn('close','close-'+t.id,'Close '+titles[key(t)])+'</div>').join('')
 $('.tab.on')?.scrollIntoView({inline:'nearest',block:'nearest'})
 const k=key(active)
-$('nav').innerHTML=btn('back','back','Back')+btn('next','next','Forward','ico optional')+btn('reload','reload','Reload')+'<form class="address">'+icon('search')+'<input aria-label="Address bar" placeholder="Search or enter address" autocomplete="off" value="'+(k==='home'?'':k==='search'?esc(current(active).q):'scorch://'+k)+'">'+btn('star','star','Bookmark this page',bookmarks.includes(bookmark(active))?'ico accent':'ico')+'</form>'+btn('shield','shield','Scorch Shield',shield?'ico accent':'ico')+btn('split','split',split?'Exit split view':'Split view',split?'ico sel':'ico')+btn('more','menu','Settings and more')
+$('nav').innerHTML=btn('back','back','Back')+btn('next','next','Forward','ico optional')+btn('reload','reload','Reload')+'<form class="address">'+icon('search')+'<input aria-label="Address bar" placeholder="Search or enter address" autocomplete="off" value="'+(k==='home'?'':k==='search'?esc(current(active).q):'scorch://'+k)+'">'+btn('star','star','Bookmark this page',bookmarks.includes(bookmark(active))?'ico accent':'ico')+'</form>'+btn('shield','shield','Scorch Shield',shield?'ico accent':'ico')+btn('split','split',split?'Exit split view':'Split view',split?'ico sel':'ico')+
+    btn('down','downloader','Downloads')+btn('print','print','Print tab','ico optional')+btn('more','menu','Settings and more')
 $$('.address button').forEach(b=>b.type='button')
 $('[data-action=back]').disabled=!active.n;$('[data-action=next]').disabled=active.n>=active.hist.length-1
 $('main').classList.toggle('hide',!side)
@@ -135,8 +136,18 @@ if(!t)return
 if(!split)left=t;else if(t!==left&&t!==right){if(active===left)left=t;else right=t}
 active=t;render()
 }
-function go(k,q=''){active.rev=(active.rev||0)+1;active.title='';active.back=active.next=false;active.reader=false;if(k==='search'&&!q)q='Search';active.hist.splice(++active.n,Infinity,{key:k,q});render()}
-function newTab(k='home'){let t=make(k);tabs.push(t);focusTab(t)}
+function go(k,q=''){
+    // Servo owns history between consecutive websites. The shell tracks
+    // transitions to and from internal pages, which have no live WebView.
+    const replaceSite = href(active) && (k==='web' || sites[k])
+    active.rev=(active.rev||0)+1
+    active.title=''
+    active.back=active.next=active.reader=false
+    if(!replaceSite) active.n++
+    active.hist.splice(active.n,Infinity,{key:k,q})
+    render()
+}
+function newTab(k='home'){let t=make(k);tabs.push(t);focusTab(t);if(k==='home')focusAddress()}
 function closeTab(t){
 const i=tabs.indexOf(t);if(i<0)return;tabs.splice(i,1)
 if(!tabs.length)tabs.push(make('home'))
@@ -218,6 +229,7 @@ else if(!e.target.closest('#popup'))pop('')
 document.addEventListener('submit',e=>{
 e.preventDefault();let q=e.target.querySelector('input').value.trim();if(!q)return
 if(e.target.closest('.page'))selectPane(e.target.closest('.page'))
+pop('')
 const route= /^scorch:\/\/(home|game|note|reader)$/.exec(q)
 if(route)return go(route[1])
 const dest=resolveAddress(q)
@@ -240,9 +252,9 @@ document.addEventListener('pointermove',e=>{if(!moving)return;let r=by('views').
 document.onpointerup=document.onpointercancel=()=>moving=false
 document.addEventListener('keydown',e=>{
 if(keyboard(e))return
-if(e.key==='Escape'){pop('');if(panel){panel='';render()}}
-if(e.key==='Enter'&&e.target.matches('.tab'))e.target.click()
-if((e.ctrlKey||e.metaKey)&&e.key==='l'){e.preventDefault();$('.address input').select()}
+if(e.key==='Escape'){if(menu)pop('');else if(panel){panel='';render()}else if(e.target.matches('.address input')){e.target.blur();updateLabels()}return}
+if((e.key==='Enter'||e.key===' ')&&e.target.matches('.tab')){e.preventDefault();e.target.click();return}
+if((e.ctrlKey||e.metaKey)&&e.key==='l'){e.preventDefault();focusAddress()}
 if(e.code==='Space'&&!e.target.closest('input,textarea,button,select,.tab')&&key(active)==='game'){e.preventDefault();$('.page[data-id="'+active.id+'"] canvas').jump()}
 })
 function game(c){
@@ -302,8 +314,7 @@ if(privateMode())$('.word').textContent='INCOGNITO'
 by('top').insertAdjacentHTML('afterbegin',btn('game','gaming','Gaming Mode',prefs.gaming?'ico sel':'ico'))
 by('top').insertAdjacentHTML('beforeend',act('profiles',profile[0],'avatar'))
 $('.avatar').setAttribute('aria-label','Profiles · '+profile);$('.avatar').title=profile
-$('[data-action=more]').insertAdjacentHTML('beforebegin',btn('down','downloader','Downloads')+btn('print','print','Print tab','ico optional'))
-$$('.tab').forEach((el,i)=>{if(tabs[i].pinned)el.querySelector('button').outerHTML=btn('pin','pinTab-'+tabs[i].id,'Unpin','accent');if(tabs[i].volume===0)el.title+=' · Muted'})
+$$('.tab').forEach((el,i)=>{if(tabs[i].pinned)el.querySelector('button').outerHTML=btn('pin','pinTab-'+tabs[i].id,'Unpin','accent')})
 $('.address input').placeholder='Search '+engines[prefs.engine]+' or enter address'
 }
 function extras(){
@@ -311,7 +322,7 @@ modeUI()
 $$('.search input').forEach(e=>e.placeholder='Search '+engines[prefs.engine]+' or enter address')
 if(scaled)scaled.disconnect()
 if(typeof ResizeObserver==='undefined'){persist();return}
-scaled=new ResizeObserver(entries=>{for(const {target:e} of entries){let d=e.firstChild;d.style.transform='translate(-50%,-50%) scale('+Math.min(1,(e.clientWidth-20)/d.offsetWidth,(e.clientHeight-20)/d.offsetHeight)+')'}})
+scaled=new ResizeObserver(entries=>{for(const {target:e} of entries){let d=e.firstChild;schedule();d.style.transform='translate(-50%,-50%) scale('+Math.min(1,(e.clientWidth-20)/d.offsetWidth,(e.clientHeight-20)/d.offsetHeight)+')'}})
 $$('.deviceHolder').forEach(e=>scaled.observe(e))
 persist()
 }
@@ -329,7 +340,7 @@ const pref=k=>toggle('pref-'+k,controls[k],prefs[k])
 const drop=(id,label,opts,value)=>'<label class="settings row">'+label+'<select data-setting="'+id+'">'+Object.entries(opts).map(([k,v])=>'<option value="'+esc(k)+'" '+(k==value?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>'
 const options=(...values)=>Object.fromEntries(values.map(x=>[x,x]))
 const destinations={commands:['search','Command bar'],profiles:['person','Profiles'],gaming:['game','Gaming Mode'],downloader:['down','Downloads'],monitor:['pulse','Task manager'],shield:['shield','Privacy'],tabtools:['volume','Tab controls'],theme:['palette','Appearance'],reader:['reader','Reader'],device:['dev','Developer'],screen:['timer','Screen time'],searches:['search','Search engines'],shortkeys:['sliders','Shortcuts'],access:['gear','Accessibility'],spoiler:['shield','Spoiler shield'],permissions:['shield','Site permissions'],vault:['person','Autofill and passwords'],bookmarks:['star','Bookmarks'],import:['down','Import browser data']}
-const actions={print:['print','Print'],mute:['volume','Mute or unmute tab'],clearSite:['close','Clear site data'],incognito:['person','Incognito'],pinTab:['pin','Pin or unpin tab'],split:['split','Split view'],game:['game','Play Scorch Rush'],full:['expand','Full screen'],new:['plus','New tab']}
+const actions={print:['print','Print'],mute:['volume','Mute or unmute tab'],clearSite:['close','Clear site data'],incognito:['person','Incognito'],pinTab:['pin','Pin or unpin tab'],split:['split','Split view'],game:['game','Play Scorch Rush'],full:['expand','Maximize or restore'],new:['plus','New tab']}
 const shortcutName=k=>(destinations[k]||actions[k])[1]
 const links=names=>names.split(' ').map(k=>line(k,...(destinations[k]||actions[k]))).join('')
 const pageLinks=()=>'<div class="tiles">'+links('gaming profiles downloader tabtools monitor reader')+'</div>'
@@ -359,7 +370,7 @@ case 'profiles':body='<p>Each profile has separate tabs, bookmarks and settings.
 case 'commands':body='<input id="command" class="command" placeholder="Find a command…" aria-label="Find a command"><div id="results">'+commandList()+'</div>';break
 case 'gaming':body=pref('gaming')+'<div class="chip"><b>'+(prefs.gaming?'Gaming Mode on':'Gaming Mode off')+'</b><p>Pause background HTML audio and video when you switch tabs.</p>'+line('game','game','Play Scorch Rush')+'</div>'+pref('hotspot')+'<p>Disable media autoplay and preload on loaded pages.</p>'+links('spoiler monitor');break
 case 'monitor':body='<p>Open tabs · CPU, RAM and network counters are unavailable.</p>'+tabs.map(t=>line('manage-'+t.id,key(t),esc(label(t)))).join('')+toggle('meter','Show in toolbar',showMeter);break
-case 'tabtools':body='<p>Active tab · '+titles[key(active)]+'</p><label class="row">Volume <input id="vol" type="range" value="'+(active.volume??100)+'" min="0" max="100"><b id="percent">'+(active.volume??100)+'%</b></label><p>Applies to HTML audio and video.</p>'+line('mute','volume',active.volume===0?'Unmute tab':'Mute tab')+line('pinTab','pin',active.pinned?'Unpin tab':'Pin tab')+links('print split')+pref('restore')+'<h4>Open tabs</h4>'+tabs.map(t=>line('tab-'+t.id,key(t),titles[key(t)]+(t.pinned?' · Pinned':''))).join('');break
+case 'tabtools':body='<p>Active tab · '+esc(label(active))+'</p><label class="row">Volume <input id="vol" type="range" value="'+(active.volume??100)+'" min="0" max="100"><b id="percent">'+(active.volume??100)+'%</b></label><p>Applies to HTML audio and video.</p>'+line('mute','volume',active.volume===0?'Unmute tab':'Mute tab')+line('pinTab','pin',active.pinned?'Unpin tab':'Pin tab')+links('print split')+pref('restore')+'<h4>Open tabs</h4>'+tabs.map(t=>line('tab-'+t.id,key(t),esc(label(t))+(t.pinned?' · Pinned':''))).join('');break
 case 'shield':body='<p>Blocks requests to a small list of known ad and tracker domains. Cookie filtering is unavailable.</p>'+toggle('shieldToggle','Scorch Shield',shield)+(shield?toggle('ad','Block known ad domains',ad)+toggle('tracker','Block known trackers',tracker):'')+links('permissions spoiler');break
 case 'permissions':body='<p>Website permissions are denied in this build. Clearing cookies and local and session storage applies to the whole site across profiles.</p>'+(href(active)?act('clearSite','Clear site data · '+esc(new URL(href(active)).hostname)):'')+['Camera','Microphone','Location','Notifications','Clipboard'].map(n=>'<div class="row settings">'+n+'<b>Blocked</b></div>').join('');break
 case 'vault':body='<p>Autofill and password storage are disabled until secure storage is connected.</p>';break
@@ -368,7 +379,7 @@ case 'downloader':body='<p>Downloads are unavailable in this experimental build.
 case 'device':body=pref('dev')+(prefs.dev?deviceFields()+toggle('cameraTest','Virtual camera preview',!!active.testPattern)+(active.testPattern?'<div class="colorbars" role="img" aria-label="Camera color bars"></div><p>Test pattern only. No camera hardware or system driver is used.</p>':''):'<p>Enable to test the active tab at different viewport sizes.</p>');break
 case 'reader':body='<p>Show article text with fewer distractions.</p>'+act(active.reader?'leaveReader':'enterReader',active.reader?'Exit reader':'Open reader','primary')+drop('font','Font',options('Manrope','serif','monospace'),prefs.font)+drop('spacing','Line spacing',options('1.4','1.8','2.2'),prefs.spacing)+drop('paper','Background',options('Sepia','Light','Dark'),prefs.paper);break
 case 'searches':body=drop('engine','Default engine',engines,prefs.engine)+'<p>Use a shortcut before your search. Try !w Saturn. The shortcut overrides your default engine for one search.</p>'+Object.entries(engines).map(([s,n])=>'<div class="row settings">'+n+'<span class="key">!'+s+'</span></div>').join('');break
-case 'shortkeys':body='<p>Select a shortcut and press a new combination with Ctrl, Alt or Shift. The host browser reserves some shortcuts.</p>'+Object.keys(prefs.keys).map(k=>'<div class="row settings">'+shortcutName(k)+act('record-'+k,recordKey===k?'Press keys…':esc(prefs.keys[k]),'key')+'</div>').join('')+act('resetKeys','Reset shortcuts');break
+case 'shortkeys':body='<p>Select a shortcut, then press Ctrl or Alt and a letter. Add Shift if needed.</p>'+Object.keys(prefs.keys).map(k=>'<div class="row settings">'+shortcutName(k)+act('record-'+k,recordKey===k?'Press keys…':esc(prefs.keys[k]),'key')+'</div>').join('')+act('resetKeys','Reset shortcuts');break
 case 'access':body=pref('large')+pref('reduce')+'<p>Use Tab and Shift + Tab to move between controls, Enter to select and Escape to close a panel.</p>'+links('shortkeys');break
 case 'spoiler':body=pref('hideSpoilers')+'<label>Game titles or keywords<input id="words" class="field" placeholder="Separate with commas" value="'+esc(prefs.spoilers)+'"></label><p>Matches stay hidden until you reveal them. Works on article and post elements.</p>';break
 default:return false
@@ -418,7 +429,7 @@ render();pop(menu)
 })
 document.addEventListener('input',e=>{
 let t=e.target
-if(t.id==='command')by('results').innerHTML=commandList(t.value)
+if(t.id==='command'){by('results').innerHTML=commandList(t.value);schedule()}
 if(t.id==='words'){schedule();prefs.spoilers=t.value;render()}
 if(t.id==='vol'){schedule();active.volume=+t.value;let b=popup.querySelector('[data-action=mute]');if(b)b.innerHTML=icon('volume')+(active.volume?'Mute tab':'Unmute tab');by('percent').textContent=t.value+'%';persist()}
 })
@@ -428,14 +439,26 @@ if(['Shift','Alt','Control','Meta'].includes(e.key))return false
 let combo=[e.ctrlKey||e.metaKey?'Ctrl':'',e.altKey?'Alt':'',e.shiftKey?'Shift':'',e.key.toUpperCase()].filter(Boolean).join('+')
 if(recordKey){
 e.preventDefault()
-if(!(e.ctrlKey||e.altKey||e.metaKey||e.shiftKey)||e.key.length!==1||Object.entries(prefs.keys).some(([k,v])=>k!==recordKey&&v===combo)){toast('Choose an unused combination with a modifier and a letter');return true}
+if(!(e.ctrlKey||e.altKey||e.metaKey)||!/^[a-z]$/i.test(e.key)||['Ctrl+L','Ctrl+T','Ctrl+W','Ctrl+R'].includes(combo)||Object.entries(prefs.keys).some(([k,v])=>k!==recordKey&&v===combo)){toast('Choose an unused combination with a modifier and a letter');return true}
 prefs.keys[recordKey]=combo;recordKey='';persist();pop('shortkeys');return true
 }
-if(e.target.id==='command'&&e.key==='Enter'){e.preventDefault();$('#results button')?.click();return true}
+if(menu==='commands' && ['ArrowDown','ArrowUp','Enter'].includes(e.key)){
+    const results=$$('#results button')
+    const index=results.indexOf(e.target)
+    e.preventDefault()
+    if(e.key==='Enter') (results[index]||results[0])?.click()
+    else if(e.key==='ArrowUp') (index<0?results.at(-1):results[index-1]||by('command'))?.focus()
+    else (results[index+1]||by('command')).focus()
+    return true
+}
 const keyName=Object.keys(prefs.keys).find(k=>prefs.keys[k]===combo)
 if(keyName){e.preventDefault();if(!e.repeat)action(keyName);return true}
 return false
 }
+document.addEventListener('auxclick',e=>{
+    const tab=e.target.closest('.tab')
+    if(e.button===1&&tab){e.preventDefault();action('close-'+tab.dataset.action.slice(4))}
+})
 document.addEventListener('contextmenu',e=>{
 const t=e.target.closest('.tab')
 if(!t)return
