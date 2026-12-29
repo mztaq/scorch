@@ -15,6 +15,16 @@ pub fn svg_opaque(data: &[u8]) -> bool {
     !crate::reference() && pixels::svg_opaque(data)
 }
 
+/// Check before allocating the filtered surface. The reference build
+/// always uses the standard image decoder.
+pub fn native_png_rows() -> bool {
+    !crate::reference() && ignite_native::avx2_available()
+}
+
+pub fn finish_png_rows(data: &mut Vec<u8>, stride: usize) -> bool {
+    native_png_rows() && pixels::png_rows_rgba8(data, stride)
+}
+
 /// Decode into the RGB prefix of the final surface. The decoder expects
 /// initialized bytes, but the last quarter needs no initial clear.
 pub fn rgb_buffer(width: u32, height: u32) -> Option<Vec<u8>> {

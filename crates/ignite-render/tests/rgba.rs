@@ -59,6 +59,83 @@ fn rgb_decoder_reuses_its_allocation_without_padding_the_input() {
 }
 
 #[test]
+fn png_filters_restore_rows_in_place() {
+    use ignite_render::convert::{finish_png_rows, native_png_rows};
+
+    fn predict(tag: u8, left: u8, top: u8, corner: u8) -> u8 {
+        let (a, b, c) = (i32::from(left), i32::from(top), i32::from(corner));
+        match tag {
+            0 => 0,
+            1 => left,
+            2 => top,
+            3 => ((a + b) / 2) as u8,
+            4 => {
+                let p = a + b - c;
+                let (da, db, dc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+                if da <= db && da <= dc {
+                    left
+                } else if db <= dc {
+                    top
+                } else {
+                    corner
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    for width in (1..=35).chain([63, 64, 65, 513]) {
+        let stride = width * 4;
+        for first in 0..5 {
+            let mut rows = Vec::new();
+            let mut expected: Vec<u8> = Vec::new();
+            for y in 0..40 {
+                let tag = ((first + y) % 5) as u8;
+                rows.push(tag);
+                for x in 0..stride {
+                    let i = expected.len();
+                    let left = if x >= 4 { expected[i - 4] } else { 0 };
+                    let top = if y > 0 { expected[i - stride] } else { 0 };
+                    let corner = if x >= 4 && y > 0 {
+                        expected[i - stride - 4]
+                    } else {
+                        0
+                    };
+                    let value = if y % 3 == 1 {
+                        top
+                    } else {
+                        (i * 73 + i / 11) as u8
+                    };
+                    rows.push(value.wrapping_sub(predict(tag, left, top, corner)));
+                    expected.push(value);
+                }
+            }
+            let original = rows.clone();
+            let address = rows.as_ptr();
+            assert_eq!(finish_png_rows(&mut rows, stride), native_png_rows());
+            assert_eq!(rows.as_ptr(), address);
+            if native_png_rows() {
+                assert_eq!(rows, expected);
+            } else {
+                assert_eq!(rows, original);
+            }
+        }
+    }
+    for (mut input, stride) in [
+        (vec![], 4),
+        (vec![0; 4], 4),
+        (vec![0; 6], 5),
+        (vec![0; 5], usize::MAX),
+        (vec![0; 1], 0),
+        (vec![1, 2, 3, 4, 5, 9, 0, 0, 0, 0], 4),
+    ] {
+        let saved = input.clone();
+        assert!(!finish_png_rows(&mut input, stride));
+        assert_eq!(input, saved);
+    }
+}
+
+#[test]
 fn svg_fill_and_opacity_cover_every_boundary() {
     use ignite_render::convert::{solid_svg, svg_opaque};
     let enabled = ignite_native::pixels::supported() && !ignite_render::reference();

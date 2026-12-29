@@ -1314,6 +1314,202 @@ SYMBOL(scorch_svg_opaque):
     vzeroupper
     ret
 
+/* Restore one filtered PNG scanline (8-bit RGBA), removing its tag.
+ * (src_with_tag, dst, byte_count, previous_dst_or_null).
+ * dst is strictly below src+1. Every load precedes the overlapping store.
+ * The caller checks the tag and supplies a nonempty multiple of 4 bytes.
+ * Only volatile registers are used on both x64 ABIs. */
+#ifdef _WIN32
+#define PREV %r9
+#else
+#define PREV %rcx
+#endif
+.p2align 5
+.globl SYMBOL(scorch_png_row4)
+SYMBOL(scorch_png_row4):
+    movzbl (SRC), %eax
+    inc SRC
+    vpxor %ymm0, %ymm0, %ymm0
+    test %eax, %eax
+    jz .Lpng_copy
+    cmp $1, %eax
+    je .Lpng_sub
+    cmp $3, %eax
+    je .Lpng_avg
+    cmp $2, %eax
+    jne .Lpng_paeth
+    test PREV, PREV
+    jz .Lpng_copy
+.p2align 4
+.Lpng_up:
+    cmp $32, COUNT
+    jb .Lpng_up_tail
+    vmovdqu (SRC), %ymm0
+    vpaddb (PREV), %ymm0, %ymm0
+    vmovdqu %ymm0, (DST)
+    add $32, PREV
+    add $32, SRC
+    add $32, DST
+    sub $32, COUNT
+    jnz .Lpng_up
+    jmp .Lpng_done
+.Lpng_up_tail:
+    vmovd (SRC), %xmm0
+    vmovd (PREV), %xmm1
+    vpaddb %xmm1, %xmm0, %xmm0
+    vmovd %xmm0, (DST)
+    add $4, PREV
+    add $4, SRC
+    add $4, DST
+    sub $4, COUNT
+    jnz .Lpng_up_tail
+    jmp .Lpng_done
+
+.p2align 4
+.Lpng_copy:
+    cmp $32, COUNT
+    jb .Lpng_copy_tail
+    vmovdqu (SRC), %ymm0
+    vmovdqu %ymm0, (DST)
+    add $32, SRC
+    add $32, DST
+    sub $32, COUNT
+    jnz .Lpng_copy
+    jmp .Lpng_done
+.Lpng_copy_tail:
+    mov (SRC), %eax
+    mov %eax, (DST)
+    add $4, SRC
+    add $4, DST
+    sub $4, COUNT
+    jnz .Lpng_copy_tail
+    jmp .Lpng_done
+
+    /* Prefix sums per RGBA channel. Carry the first lane's last
+     * pixel to the second, then broadcast the final pixel forward. */
+.p2align 5
+.Lpng_sub:
+    cmp $32, COUNT
+    jb .Lpng_sub_tail
+    vmovdqu (SRC), %ymm1
+    vpslldq $4, %ymm1, %ymm2
+    vpaddb %ymm2, %ymm1, %ymm1
+    vpslldq $8, %ymm1, %ymm2
+    vpaddb %ymm2, %ymm1, %ymm1
+    vpshufd $255, %ymm1, %ymm2
+    vperm2i128 $0x08, %ymm2, %ymm2, %ymm3
+    vpaddb %ymm3, %ymm1, %ymm1
+    vpaddb %ymm0, %ymm1, %ymm1
+    vmovdqu %ymm1, (DST)
+    vpshufd $255, %ymm1, %ymm2
+    vperm2i128 $0x11, %ymm2, %ymm2, %ymm0
+    add $32, SRC
+    add $32, DST
+    sub $32, COUNT
+    jnz .Lpng_sub
+    jmp .Lpng_done
+.Lpng_sub_tail:
+    vmovd (SRC), %xmm1
+    vpaddb %xmm1, %xmm0, %xmm0
+    vmovd %xmm0, (DST)
+    add $4, SRC
+    add $4, DST
+    sub $4, COUNT
+    jnz .Lpng_sub_tail
+    jmp .Lpng_done
+
+.Lpng_avg:
+    /* floor((a+b)/2) = 255 - ceil(((255-a)+(255-b))/2).
+     * Keep the complemented left pixel between iterations. */
+    vpcmpeqb %xmm3, %xmm3, %xmm3
+    vmovdqa %xmm3, %xmm0
+    vmovdqa %xmm3, %xmm1
+.p2align 4
+.Lpng_avg_pixel:
+    test PREV, PREV
+    jz .Lpng_avg_first
+    vmovd (PREV), %xmm1
+    vpxor %xmm3, %xmm1, %xmm1
+    add $4, PREV
+.Lpng_avg_first:
+    vmovd (SRC), %xmm2
+    vpavgb %xmm1, %xmm0, %xmm0
+    vpsubb %xmm2, %xmm0, %xmm0
+    vpxor %xmm3, %xmm0, %xmm2
+    vmovd %xmm2, (DST)
+    add $4, SRC
+    add $4, DST
+    sub $4, COUNT
+    jnz .Lpng_avg_pixel
+    jmp .Lpng_done
+
+.Lpng_paeth:
+    test PREV, PREV
+    jz .Lpng_sub
+    vpxor %xmm1, %xmm1, %xmm1
+.p2align 4
+.Lpng_group:
+    mov $8, %r10d
+    cmp $32, COUNT
+    jb .Lpng_partial
+    /* If left equals upper-left, Paeth selects above. With zero
+     * deltas the equality holds across the entire vector. */
+    vmovdqu (SRC), %ymm2
+    vptest %ymm2, %ymm2
+    jnz .Lpng_pixel
+    vpxor %xmm1, %xmm0, %xmm3
+    vptest %xmm3, %xmm3
+    jnz .Lpng_pixel
+    vmovdqu (PREV), %ymm2
+    vmovd 28(PREV), %xmm0
+    vpmovzxbw %xmm0, %xmm0
+    vmovdqa %xmm0, %xmm1
+    vmovdqu %ymm2, (DST)
+    add $32, SRC
+    add $32, PREV
+    add $32, DST
+    sub $32, COUNT
+    jnz .Lpng_group
+    jmp .Lpng_done
+.Lpng_partial:
+    mov COUNT, %r10
+    shr $2, %r10
+.p2align 4
+.Lpng_pixel:
+    /* Signed word lanes hold left a, upper-left c, and above b.
+     * Compare t=3c-a-b against min(a,b) and max(a,b). The endpoints
+     * are inclusive to preserve PNG's exact Paeth tie ordering. */
+    vmovd (PREV), %xmm2
+    vpmovzxbw %xmm2, %xmm2
+    vpaddw %xmm1, %xmm1, %xmm3
+    vpaddw %xmm1, %xmm3, %xmm3
+    vpsubw %xmm2, %xmm3, %xmm3
+    vpsubw %xmm0, %xmm3, %xmm3
+    vpminsw %xmm2, %xmm0, %xmm4
+    vpmaxsw %xmm2, %xmm0, %xmm5
+    vpcmpgtw %xmm3, %xmm5, %xmm0
+    vpblendvb %xmm0, %xmm1, %xmm4, %xmm0
+    vpcmpgtw %xmm4, %xmm3, %xmm3
+    vpblendvb %xmm3, %xmm0, %xmm5, %xmm0
+    vmovdqa %xmm2, %xmm1
+    vmovd (SRC), %xmm4
+    vpmovzxbw %xmm4, %xmm4
+    vpaddb %xmm4, %xmm0, %xmm0
+    vpackuswb %xmm0, %xmm0, %xmm4
+    vmovd %xmm4, (DST)
+    add $4, SRC
+    add $4, PREV
+    add $4, DST
+    sub $4, COUNT
+    dec %r10d
+    jnz .Lpng_pixel
+    test COUNT, COUNT
+    jnz .Lpng_group
+.Lpng_done:
+    vzeroupper
+    ret
+#undef PREV
+
 #ifdef __ELF__
 .section .note.GNU-stack,"",@progbits
 #endif

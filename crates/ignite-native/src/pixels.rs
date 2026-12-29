@@ -57,6 +57,8 @@ mod ffi {
         fn scorch_expand_l8(src: *const u8, dst: *mut u8, blocks: usize);
         fn scorch_expand_la8(src: *const u8, dst: *mut u8, blocks: usize);
         fn scorch_expand_rgb(src: *const u8, dst: *mut u8, blocks: usize);
+        #[cfg(ignite_native_x86)]
+        fn scorch_png_row4(src: *const u8, dst: *mut u8, bytes: usize, prev: *const u8);
         fn scorch_rgb_in_place(base: *mut u8, pixels: usize);
         fn scorch_expand_l16(src: *const u16, dst: *mut u8, blocks: usize);
         fn scorch_expand_la16(src: *const u16, dst: *mut u8, blocks: usize);
@@ -142,6 +144,26 @@ mod ffi {
             out.set_len(len);
         }
         Some(out)
+    }
+
+    #[cfg(ignite_native_x86)]
+    pub(super) fn png_rows(data: &mut [u8], stride: usize) {
+        let base = data.as_mut_ptr();
+        for y in 0..data.len() / (stride + 1) {
+            // SAFETY: the checked slice holds exactly height tagged rows.
+            // Each output starts y+1 bytes below its source pixels. The
+            // kernel reads forward before storing, even for overlapping
+            // rows. The previous row is complete and disjoint from dst.
+            unsafe {
+                let dst = base.add(y * stride);
+                let prev = if y == 0 {
+                    std::ptr::null()
+                } else {
+                    dst.sub(stride).cast_const()
+                };
+                scorch_png_row4(base.add(y * (stride + 1)), dst, stride, prev);
+            }
+        }
     }
 
     pub(super) fn rgb_in_place(data: &mut Vec<u8>) -> bool {
@@ -367,6 +389,33 @@ mod ffi {
             scorch_duplicate_rgba(src.as_ptr().cast(), dst.as_mut_ptr().cast(), src.len());
         }
         true
+    }
+}
+
+/// Restore and compact complete tagged RGBA8 PNG rows. Reject invalid
+/// layouts and unknown filter tags before modifying any byte.
+pub fn png_rows_rgba8(data: &mut Vec<u8>, stride: usize) -> bool {
+    #[cfg(ignite_native_x86)]
+    {
+        if !crate::avx2_available() || stride == 0 || !stride.is_multiple_of(4) {
+            return false;
+        }
+        // A nonzero multiple of four always has room for one tag.
+        let row = stride + 1;
+        if data.is_empty()
+            || !data.len().is_multiple_of(row)
+            || data.chunks_exact(row).any(|line| line[0] > 4)
+        {
+            return false;
+        }
+        ffi::png_rows(data, stride);
+        data.truncate(data.len() / row * stride);
+        true
+    }
+    #[cfg(not(ignite_native_x86))]
+    {
+        let _ = (data, stride);
+        false
     }
 }
 
