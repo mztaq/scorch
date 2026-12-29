@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Run under xvfb with the production servoshell executable as argv[2].
 const {spawn}=require('node:child_process')
+const {once}=require('node:events')
 const fs=require('node:fs')
 const os=require('node:os')
 const path=require('node:path')
@@ -9,7 +10,21 @@ const temp=fs.mkdtempSync(path.join(os.tmpdir(),'scorch-ui-'))
 fs.mkdirSync(path.join(temp,'scorch'))
 const config=path.join(temp,'scorch','desktop-v1.json')
 let child, timeout, finished=false, checkingPrivate=true
+let preparing=true, offered=false
+const output=path.join(temp,'running.bin')
 const server=http.createServer((req,res)=>{
+    if(req.url==='/running'||req.url==='/paused'){
+        if(preparing)return // kill while waiting for the probe
+        if(checkingPrivate||req.url==='/paused')finish('Unexpected automatic recovery')
+        res.writeHead(200,{'Content-Length':'6'})
+        res.end('resume')
+        return
+    }
+    if(req.url==='/attachment'){
+        res.writeHead(200,{'Content-Disposition':'attachment; filename="probe.txt"','Content-Type':'text/plain'})
+        res.end('fixture')
+        return
+    }
     if (req.url==='/live'){
         if(checkingPrivate){
             res.end()
@@ -24,14 +39,18 @@ const server=http.createServer((req,res)=>{
         const check=setInterval(()=>{
             if (document.documentElement.clientWidth>100 && document.documentElement.clientHeight>80) {
                 clearInterval(check);
-                fetch('/ready')
+                fetch('/ready').then(()=>location.assign('/attachment'))
             } else if (++attempts>400) clearInterval(check)
         },50)
         </script></body>`)
     } else if (req.url==='/ready') {
         res.end('ok')
         // Allow enough time for the untrusted page title to be delivered.
-        setTimeout(()=>finish(null),1300)
+        setTimeout(()=>{
+            if(!offered)return finish('Attachment was not offered to Downloads')
+            if(!fs.existsSync(output)||fs.readFileSync(output,'utf8')!=='resume')return finish('Active download was not restored')
+            finish(null)
+        },3500)
     } else {res.writeHead(404);res.end()}
 })
 function finish(error){
@@ -47,12 +66,35 @@ function finish(error){
     child?.kill()
     server.close()
 }
-server.listen(0,'127.0.0.1',()=>{
+async function prepare(binary,env,state){
+    const folder=path.join(temp,'scorch','jobs','job-'+state)
+    fs.mkdirSync(folder,{recursive:true})
+    const job=path.join(folder,state)
+    const helper=path.join(path.dirname(binary),'scorch-get')
+    const proc=spawn(helper,['http://127.0.0.1:'+server.address().port+'/'+state,path.join(temp,state+'.bin')],
+        {env:{...env,SCORCH_JOB:job},stdio:['ignore','pipe','inherit']})
+    const exited=once(proc,'close')
+    const deadline=setTimeout(()=>proc.kill('SIGKILL'),10000)
+    let log=''
+    proc.stdout.on('data',chunk=>{log+=chunk;if(log.includes('REGISTERED'))proc.kill('SIGKILL')})
+    await exited
+    clearTimeout(deadline)
+    if(!log.includes('REGISTERED'))throw Error('Failed to seed '+state+' job: '+log)
+}
+server.listen(0,'127.0.0.1',async()=>{
     const url='http://127.0.0.1:'+server.address().port+'/live'
     fs.writeFileSync(config,JSON.stringify({asked:true,Personal:{layout:[{name:'web',url}]}}))
     const before=fs.readFileSync(config,'utf8')
     const binary=path.resolve(process.argv[2])
-    const env={...process.env,XDG_CONFIG_HOME:temp,LIBGL_ALWAYS_SOFTWARE:'1',SCORCH_TRACE_STARTUP:'1'}
+    const env={...process.env,NO_PROXY:'*',no_proxy:'*',XDG_CONFIG_HOME:temp,LIBGL_ALWAYS_SOFTWARE:'1',SCORCH_TRACE_STARTUP:'1'}
+    try{
+        for(const state of ['running','paused'])await prepare(binary,env,state)
+    }catch(error){
+        finish(error)
+        fs.rmSync(temp,{recursive:true,force:true})
+        return
+    }
+    preparing=false
     child=spawn(binary,['--temporary-storage','--config-dir',path.join(temp,'private')],{
         env,stdio:['ignore','inherit','pipe']
     })
@@ -79,7 +121,13 @@ server.listen(0,'127.0.0.1',()=>{
 })
 function checkRegularWindow(binary,env){
     child=spawn(binary,[],{
-        env,stdio:'inherit'
+        env,stdio:['ignore','inherit','pipe']
+    })
+    let trace=''
+    child.stderr.on('data',chunk=>{
+        process.stderr.write(chunk)
+        trace=(trace+chunk).slice(-8192)
+        if(trace.includes('Scorch desktop: download offered'))offered=true
     })
     child.on('error',finish)
     child.on('exit',(code,signal)=>{

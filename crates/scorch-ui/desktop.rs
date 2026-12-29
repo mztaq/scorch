@@ -193,7 +193,21 @@ impl WebViewDelegate for PageDelegate {
         }
     }
 
-    fn request_navigation(&self, _: WebView, request: NavigationRequest) {
+    fn offer_download(&self, _: WebView, url: Url) -> bool {
+        let Some(link) = external(url.as_str()) else { return false };
+        trace_startup("download offered");
+        self.inbox.download_link.replace(Some(link));
+        self.inbox.redraw();
+        true
+    }
+
+    fn request_navigation(&self, view: WebView, request: NavigationRequest) {
+        // A page can only suggest a URL. It cannot choose a path or start a job.
+        if let Some(link) = request.url.as_str().strip_prefix("about:blank#scorch-save=") {
+            if let Some(url) = external(link) { self.offer_download(view, url); }
+            request.deny();
+            return;
+        }
         if external(request.url.as_str()).is_none() && request.url.as_str() != "about:blank" {
             request.deny();
         }
@@ -252,7 +266,7 @@ impl Desktop {
         chrome.set_focused(focused);
         head.winit_window().set_min_inner_size(Some(dpi::LogicalSize::new(360, 320)));
         let _ = head.scorch.set(Self {
-            private, launcher: RefCell::default(),
+            private, launcher: RefCell::new(launch::Launcher::new(private)),
             chrome, surface, inbox, pages: RefCell::default(),
             focus: Cell::new(0), pointer: Cell::new(0), capture: Cell::new(false),
             has_focus: Cell::new(focused),
@@ -313,20 +327,21 @@ impl Desktop {
                                 self.emit(json!({"notice":"Could not open an Incognito window"}));
                             }
                         }
-                        op @ ("download" | "resumeDownload" | "pauseDownload" | "downloadStatus") => {
+                        op @ ("download" | "resumeDownload" | "pauseDownload" | "continueDownload" |
+                              "cancelDownload" | "openFolder" | "downloadStatus") => {
                             let mut launcher = self.launcher.borrow_mut();
                             let result = match op {
                                 "download" => cmd[1].as_str().and_then(external)
                                     .ok_or("Enter an HTTP or HTTPS link")
                                     .and_then(|url| launcher.launch(Some(url))),
                                 "resumeDownload" => launcher.launch(None),
-                                "pauseDownload" => { launcher.pause(); Ok(()) }
-                                _ => Ok(()),
+                                "downloadStatus" => Ok(()),
+                                _ => launcher.control(op, cmd[1].as_u64()),
                             };
                             if let Err(message) = result {
                                 self.emit(json!({"notice":message}));
                             }
-                            self.emit(json!({"transfer":launcher.snapshot()}));
+                            self.emit(json!({"transfers":launcher.snapshot()}));
                         }
                         "end" => {
                             if let Some(window) = self.inbox.window.upgrade() { window.schedule_close(); }

@@ -344,7 +344,39 @@ diff --git a/components/net/http_loader.rs b/components/net/http_loader.rs
 +    }
      let url = request.current_url();
      let request_id = request.id.0;
-@@ -2367,6 +2395,13 @@ async fn http_network_fetch(
+@@ -2357,3 +2385,31 @@ async fn http_network_fetch(
+     response.headers = response_stream.headers().clone();
+     response.referrer = request.referrer.to_url().cloned();
++    // Do not buffer an attachment in Servo while Scorch is showing Save As.
++    // The embedder decides whether it supports this handoff. Preserve POST,
++    // subresources and non-Scorch behavior, and never forward credentials.
++    if request.method == Method::GET &&
++        request.mode == RequestMode::Navigate &&
++        request.destination == Destination::Document &&
++        response_stream.status() == StatusCode::OK &&
++        let Some(id) = request.target_webview_id
++    {
++        let matches = |name: &str, value: &str| response.headers.get(name)
++            .and_then(|h| h.to_str().ok())
++            .and_then(|h| h.split(';').next())
++            .is_some_and(|h| h.trim().eq_ignore_ascii_case(value));
++        if matches("content-disposition", "attachment") ||
++            matches("content-type", "application/octet-stream")
++        {
++            let (sender, receiver) = tokio::sync::oneshot::channel();
++            context.state.embedder_proxy.send(NetToEmbedderMsg::OfferDownload(
++                id, url.clone(), sender,
++            ));
++            if receiver.await.unwrap_or(false) {
++                if let Some(permit) = flow_permit {
++                    permit.finish(ignite_network::Outcome::Cancelled);
++                }
++                return Response::network_error(NetworkError::LoadCancelled);
++            }
++        }
++    }
+     response.referrer_policy = request.referrer_policy;
+@@ -2367,6 +2423,13 @@ async fn http_network_fetch(
      let cancellation_listener = context.cancellation_listener.clone();
      if cancellation_listener.cancelled() {
 +        if let Some(permit) = flow_permit {
@@ -358,7 +390,7 @@ diff --git a/components/net/http_loader.rs b/components/net/http_loader.rs
 +        response_stream.headers().contains_key(header::RETRY_AFTER);
  
      #[cfg(feature = "devtools")]
-@@ -2416,6 +2451,5 @@ async fn http_network_fetch(
+@@ -2416,6 +2479,5 @@ async fn http_network_fetch(
      let response_body2 = response_body.clone();
  
 -    spawn_task(
@@ -366,7 +398,7 @@ diff --git a/components/net/http_loader.rs b/components/net/http_loader.rs
 +    let flow_body_task = response_stream
              .into_body()
              .try_fold(response_body, move |response_body_accumulator, chunk| {
-@@ -2487,6 +2521,21 @@ async fn http_network_fetch(
+@@ -2487,6 +2549,21 @@ async fn http_network_fetch(
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
                  let _ = done_sender3.send(Data::Done);
 -            }),
@@ -3959,3 +3991,36 @@ diff --git a/ports/servoshell/prefs.rs b/ports/servoshell/prefs.rs
  #[test]
  fn test_profiling_args() {
      assert_eq!(
+diff --git a/components/net/embedder.rs b/components/net/embedder.rs
+--- a/components/net/embedder.rs
++++ b/components/net/embedder.rs
+@@ -29,4 +29,6 @@
+         TokioSender<WebResourceResponseMsg>,
+     ),
++    /// Offer the final URL before buffering a downloadable navigation body.
++    OfferDownload(WebViewId, ServoUrl, TokioOneshotSender<bool>),
+     /// Request authentication for a load or navigation from the embedder.
+     RequestAuthentication(
+diff --git a/components/servo/servo.rs b/components/servo/servo.rs
+--- a/components/servo/servo.rs
++++ b/components/servo/servo.rs
+@@ -502,4 +502,10 @@
+                 }
+             },
++            NetToEmbedderMsg::OfferDownload(id, url, reply) => {
++                let handled = self.get_webview_handle(id).is_some_and(|webview| {
++                    webview.delegate().offer_download(webview, url.into_url())
++                });
++                let _ = reply.send(handled);
++            },
+             NetToEmbedderMsg::RequestAuthentication(
+                 webview_id,
+diff --git a/components/servo/webview_delegate.rs b/components/servo/webview_delegate.rs
+--- a/components/servo/webview_delegate.rs
++++ b/components/servo/webview_delegate.rs
+@@ -998,3 +998,5 @@
+     fn request_navigation(&self, _webview: WebView, _navigation_request: NavigationRequest) {}
++    /// Return true to handle a top-level attachment outside the document loader.
++    fn offer_download(&self, _webview: WebView, _url: Url) -> bool { false }
+     /// Whether or not to allow a [`WebView`]  to unload a `Document` in its main frame or one
+     /// of its nested `<iframe>`s. By default, unloads are allowed.

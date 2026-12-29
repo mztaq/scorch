@@ -72,6 +72,8 @@ single_msg: .asciz "Single stream. Interrupted transfers on this server restart 
 #include "connect.inc"
 #include "files.inc"
 #include "adaptive.inc"
+#include "progress.inc"
+#include "jobs.inc"
 
 // FILE* -> 0 only when all buffered data reached the storage device.
 durable:
@@ -140,6 +142,9 @@ new_handle:
     jz .Lhandle_end
     mov rbx,rax
     option 10002,r12
+#ifdef _WIN32
+    option 216,16                    // CURLSSLOPT_NATIVE_CA
+#endif
     opt_ptr 10318,protocols
     option 278,1 // Disallow usernames in URLs, including checkpoint input
     opt_ptr 10319,secure
@@ -330,6 +335,16 @@ validate:
 .Lwant_plain:
     cmp eax,200
     jne .Linvalid
+    // Single streams still expose progress when Content-Length is available.
+    mov QWORD PTR [rip+display_size],0
+    mov rdi,rbx
+    mov esi,0x60000f
+    lea rdx,[rip+display_size]
+    xor eax,eax
+    ext curl_easy_getinfo
+    cmp QWORD PTR [rip+display_size],0
+    jge .Lcoding
+    mov QWORD PTR [rip+display_size],0
 .Lcoding:
     mov rdi,rbx
     lea rsi,[rip+encoding_header]
@@ -425,6 +440,9 @@ receive:
     cmp rax,r13
     jne .Lwrite_error
     add [rbx+POS],rax
+    mov rdi,rbx
+    mov rsi,rax
+    call report_bytes
     mov rax,[rbx+POS]
     // Only mark the final byte complete after curl confirms the entire response.
     cmp rax,[rbx+STOP]
@@ -534,6 +552,11 @@ worker:
     mov [r12+SAVED],rsi
 .Lseek:
     mov [r12+POS],rsi
+    mov rax,rsi
+    sub rax,[r12+START]
+    mov rdx,[r12+SLOT]
+    lea rcx,[rip+received]
+    mov [rcx+rdx*8],rax
     cmp rsi,[r12+STOP]
     je .Lworker_ok
     mov rdi,[r12+DATA_FP]
@@ -789,6 +812,9 @@ main:
     mov edi,63
     ext umask
 #endif
+    lea rdi,[rip+job_env]
+    ext getenv
+    mov [rip+job_path],rax
     mov rdi,r13
     xor esi,esi
     ext access_file
@@ -814,7 +840,22 @@ main:
     lea rsi,[rip+resume_arg]
     ext strcmp
     test eax,eax
+    jz .Lresume_job
+    mov rdi,r12
+    lea rsi,[rip+recover_arg]
+    ext strcmp
+    test eax,eax
+    jnz .Lcheck_cancel
+    mov QWORD PTR [rip+job_action],1
+    jmp .Lresume_job
+.Lcheck_cancel:
+    mov rdi,r12
+    lea rsi,[rip+cancel_arg]
+    ext strcmp
+    test eax,eax
     jnz .Lnew
+    mov QWORD PTR [rip+job_action],2
+.Lresume_job:
     mov QWORD PTR [rip+resume],1
     xor esi,esi
     jmp .Lopen_state
@@ -948,6 +989,18 @@ main:
     test eax,eax
     jnz .Lerror
 .Linit:
+    call bind_job
+    test eax,eax
+    jnz .Lerror
+    cmp QWORD PTR [rip+job_action],2
+    jne .Lnetwork
+    // Only remove the verified pair. Never remove or replace the final path.
+    lea rdi,[rip+partname]
+    ext rm_file
+    test eax,eax
+    jnz .Lerror
+    jmp .Lremove_state
+.Lnetwork:
     mov QWORD PTR [rip+identity+MAGIC],0x53434731
     mov edi,3
     ext curl_global_init
@@ -1030,6 +1083,10 @@ main:
     mov QWORD PTR [rip+workers],4
     shr r14,2
 .Llaunch:
+    mov rax,[rip+identity+TOTAL]
+    mov [rip+display_size],rax
+    call now_ms
+    mov [rip+sample_at],rax
     call init_pool
     test eax,eax
     jnz .Lstopped
@@ -1096,10 +1153,18 @@ main:
     lea rdi,[rip+partname]
     ext rm_file
 #endif
+.Lremove_state:
     mov rdi,[rip+lockfp]
     ext fclose
     lea rdi,[rip+mapname]
     ext rm_file
+    mov rdi,[rip+job_path]
+    test rdi,rdi
+    jz .Ldone
+    ext rm_file
+    test eax,eax
+    jne .Lerror
+.Ldone:
     lea rdi,[rip+done_msg]
     ext puts
     xor eax,eax

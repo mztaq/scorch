@@ -16,6 +16,23 @@
         document.head?.append(style)
         cleanup.push(()=>style.remove())
     }
+    // Explicit download controls may point at a URL with an inline MIME type.
+    // A normal navigation response with Content-Disposition is handled by Servo.
+    function offerDownload(event) {
+        if (!event.isTrusted || event.defaultPrevented || event.button !== 0 ||
+            event.ctrlKey || event.shiftKey || event.altKey || event.metaKey) return
+        const link = event.target.closest?.('a[download][href],area[download][href],button[data-download-url]')
+        if (!link) return
+        const value = link.getAttribute('href') || link.getAttribute('data-download-url')
+        if (!value) return
+        let url
+        try { url = new URL(value, document.baseURI) } catch { return }
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.href.length > 8191) return
+        event.preventDefault()
+        window.location.assign('about:blank#scorch-save=' + url.href)
+    }
+    document.addEventListener('click', offerDownload, true)
+    cleanup.push(()=>document.removeEventListener('click', offerDownload, true))
     const handled = new WeakSet()
     function media(node) {
         if (handled.has(node)) return

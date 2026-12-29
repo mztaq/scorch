@@ -105,7 +105,10 @@ async function fixture(t,options={}){
     })
     function run(arg=url,stop=false){
         return new Promise((resolve,reject)=>{
-            const p=spawn(binary,[arg,output],{env:{...process.env,NO_PROXY:'*',no_proxy:'*'}})
+            const env={...process.env,NO_PROXY:'*',no_proxy:'*'}
+            delete env.SCORCH_JOB
+            if(options.managed)env.SCORCH_JOB=output+'.ticket'
+            const p=spawn(binary,[arg,output],{env})
             let log=''
             const deadline=setTimeout(()=>{p.kill('SIGKILL');reject(Error('Timeout '+log))},30000)
             p.stdout.on('data',buf=>{
@@ -331,4 +334,56 @@ test('legacy four-range checkpoints keep their boundaries on large files',async 
     assert.equal(requests.length,4)
     assert.ok(requests.some(r=>r.a===saved&&r.b===Math.floor(large.length/4)-1))
     check(output,large)
+})
+test('managed job restores after a kill and removes the completed ticket',async t=>{
+    const options={managed:true,mode:'hold'}
+    const {run,output,requests}=await fixture(t,options)
+    assert.match((await run('--stdin',true)).log,/REGISTERED/)
+    const ticket=fs.readFileSync(output+'.ticket')
+    assert.equal(ticket.length,12320)
+    assert.equal(ticket.subarray(0,ticket.indexOf(0)).toString(),output)
+    options.mode='normal'
+    requests.length=0
+    const result=await run('--recover')
+    assert.equal(result.code,0,result.log)
+    assert.ok(requests.some(r=>r.a%Math.floor(standard.length/4)>0))
+    assert.ok(!fs.existsSync(output+'.ticket'))
+    check(output)
+})
+test('cancel checks ownership and leaves other files intact',async t=>{
+    const options={managed:true,mode:'hold'}
+    const {run,output,requests}=await fixture(t,options)
+    await run('--stdin',true)
+    requests.length=0
+    fs.renameSync(output+'.part',output+'.mine')
+    fs.writeFileSync(output+'.part','keep')
+    assert.equal((await run('--recover')).code,1)
+    assert.equal((await run('--cancel')).code,1)
+    assert.equal(fs.readFileSync(output+'.part','utf8'),'keep')
+    fs.unlinkSync(output+'.part')
+    fs.renameSync(output+'.mine',output+'.part')
+    const cancelled=await run('--cancel')
+    assert.equal(cancelled.code,0,cancelled.log)
+    assert.ok(!requests.length)
+    for(const ext of ['','.part','.ticket','.scorch'])assert.ok(!fs.existsSync(output+ext))
+})
+test('a changed checkpoint URL is refused before reconnecting',async t=>{
+    const options={managed:true,mode:'hold'}
+    const {run,output}=await fixture(t,options)
+    await run('--stdin',true)
+    const journal=fs.readFileSync(output+'.scorch')
+    journal[0]^=1
+    fs.writeFileSync(output+'.scorch',journal)
+    const attempt=await run('--recover')
+    assert.equal(attempt.code,1)
+    assert.doesNotMatch(attempt.log,/REGISTERED/)
+})
+test('three independent files finish concurrently and publish rate and ETA',async t=>{
+    const jobs=await Promise.all([1,2,3].map(()=>fixture(t,{managed:true,pace:()=>65536})))
+    await Promise.all(jobs.map(async({run,output})=>{
+        const result=await run('--stdin')
+        assert.equal(result.code,0,result.log)
+        assert.match(result.log,/STATS [1-9]\d* 12582949 [1-9]\d* [1-9]\d*/)
+        check(output)
+    }))
 })

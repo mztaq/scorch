@@ -10,6 +10,7 @@ on:
       - 'engine/ignite_texture.rs'
       - 'engine/servo.patch'
       - 'crates/scorch-ui/**'
+      - 'tools/scorch-get/**'
       - 'crates/ignite-graph/**'
       - 'crates/ignite-predict/**'
       - 'crates/ignite-memory/**'
@@ -42,6 +43,7 @@ on:
       - 'engine/ignite_texture.rs'
       - 'engine/servo.patch'
       - 'crates/scorch-ui/**'
+      - 'tools/scorch-get/**'
       - 'crates/ignite-graph/**'
       - 'crates/ignite-predict/**'
       - 'crates/ignite-memory/**'
@@ -107,7 +109,7 @@ jobs:
         run: |
           node --test crates/scorch-ui/desktop/test.cjs
           node crates/scorch-ui/desktop/browser-test.cjs
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^ HEAD -- crates/scorch-ui; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && ! git diff --quiet HEAD^ HEAD -- crates/scorch-ui tools/scorch-get; then
             echo "SCORCH_FULL_DESKTOP=true" >> "$GITHUB_ENV"
           fi
       - name: Read pinned Servo revision
@@ -263,6 +265,17 @@ jobs:
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
         working-directory: upstream-servo
         run: ./mach build --locked --profile production
+      - name: Stage the assembly downloader for Unix packages
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]] && ! pkg-config --atleast-version=7.85 libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
+          bash tools/scorch-get/bundle.sh upstream-servo/resources
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp upstream-servo/resources/scorch-get/scorch-get upstream-servo/target/production/
+          fi
       - name: Exercise the native desktop against an isolated HTTP fixture
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
         working-directory: upstream-servo
@@ -271,6 +284,22 @@ jobs:
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os != 'Windows'
         working-directory: upstream-servo
         run: bash ../scripts/package_and_test.sh
+      - name: Check packaged Linux helper and executable mode
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
+        run: |
+          dir=$(mktemp -d)
+          tar -xzf upstream-servo/target/production/servo-tech-demo.tar.gz -C "$dir" servo/resources/scorch-get/scorch-get
+          test -x "$dir/servo/resources/scorch-get/scorch-get"
+          node tools/scorch-get/test.cjs "$dir/servo/resources/scorch-get/scorch-get"
+      - uses: msys2/setup-msys2@v2
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-curl
+      - name: Bundle the downloader and runtime DLLs
+        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash tools/scorch-get/bundle.sh upstream-servo/resources
       - name: Build and package (Windows)
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Windows'
         working-directory: upstream-servo

@@ -348,7 +348,7 @@ return Object.keys({...destinations,...actions}).filter(k=>k!=='commands'&&(shor
 }
 function elapsed(){const t=Math.floor(prefs.elapsed/1000);return Math.floor(t/3600)+'h '+Math.floor(t/60)%60+'m '+t%60+'s'}
 function updateTime(){
-if(menu==='downloader'&&transfer?.active&&!busy)send('downloadStatus')
+if(menu==='downloader'&&transfers.some(t=>t.active)&&!busy)send('downloadStatus')
 let now=performance.now()
 if(prefs.screen&&!privateMode()&&document.visibilityState==='visible'&&window.scorchFocused!==false)prefs.elapsed+=Math.min(1500,now-lastTick)
 lastTick=now
