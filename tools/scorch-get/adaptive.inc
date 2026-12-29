@@ -17,6 +17,7 @@ window_bytes: .zero 8
 window_start: .zero 8
 baseline: .zero 8
 trial_from: .zero 8
+confirm_drop: .zero 8
 cooldown: .zero 8
 blocked_until: .zero 8
 last_error_time: .zero 8
@@ -231,14 +232,22 @@ sample_rate:
     mov rdi,[rip+trial_from]
     test rdi,rdi
     jz .Lconsider_trial
-    mov QWORD PTR [rip+trial_from],0
-    mov QWORD PTR [rip+cooldown],4
     imul rax,r12,10
     imul rdx,r14,11
     cmp r13,rdi
     ja .Lcompare_rate
     imul rdx,r14,9
+    // Retiring sockets checkpoint and close during the first window.
+    // Confirm a loss in a second window against the same pre-trial rate.
+    cmp rax,rdx
+    jae .Lcompare_rate
+    cmp QWORD PTR [rip+confirm_drop],0
+    jne .Lcompare_rate
+    mov QWORD PTR [rip+confirm_drop],1
+    jmp .Lsample_finish
 .Lcompare_rate:
+    mov QWORD PTR [rip+trial_from],0
+    mov QWORD PTR [rip+cooldown],4
     cmp rax,rdx
     jae .Lstore_rate
     // Failed trial. Go back to the previous budget and avoid oscillation.
@@ -269,6 +278,7 @@ sample_rate:
     shr rdi,1
     jz .Lstore_rate
 .Ltry_limit:
+    mov QWORD PTR [rip+confirm_drop],0
     mov [rip+trial_from],r13
     call set_limit
 .Lstore_rate:

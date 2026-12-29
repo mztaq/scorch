@@ -54,8 +54,10 @@ ranges. Browser downloads use public direct links without cookies.
 - The assembly scheduler measures total bytes written in one-second windows.
   When enough ranges are available, it tries doubling the limit, keeping the
   increase only for a gain of at least 10%. Below 2 MiB/s or after a 20% drop,
-  it tries halving the limit and keeps the reduction if at least 90% of
-  throughput is retained. It waits four windows between experiments.
+  it tries halving the limit. It restores the previous limit only if two
+  consecutive windows fall below 90% of the rate before the reduction.
+  This allows for a brief dip while sockets close. It waits four windows
+  between experiments.
   These thresholds are heuristics. Fast transfers might finish before a trial.
 - Network failures reduce concurrency. HTTP 429 and 503 also lower the ceiling
   for the rest of the transfer. New connections observe a shared Retry-After

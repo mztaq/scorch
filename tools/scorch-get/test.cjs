@@ -60,9 +60,8 @@ async function fixture(t,options={}){
                 const timer=setInterval(()=>{
                     if(res.destroyed)return
                     const elapsed=Date.now()-started
-                    // Keep the first two measurement windows open. Then finish
-                    // quickly so the test doesn't depend on disk throughput.
-                    if(elapsed>2600){
+                    // Downshift tests need an extra window to confirm a slowdown.
+                    if(elapsed>(options.pacedMs??2600)){
                         clearInterval(timer)
                         res.end(bytes.subarray(offset,b+1))
                         return
@@ -256,12 +255,29 @@ test('rolls eight back to four when the wider pool slows down',async t=>{
     check(output,large)
 })
 test('a slow shared connection keeps a smaller pool',async t=>{
-    const options={pace:n=>Math.floor((n<=2?62000:48000)/n)}
+    const options={pacedMs:4000,pace:n=>Math.floor((n<=2?62000:48000)/n)}
     const {run,output}=await fixture(t,options)
     const result=await run()
     assert.equal(result.code,0,result.log)
     assert.match(result.log,/LIMIT 2/)
     assert.doesNotMatch(result.log,/LIMIT 4/)
+    check(output)
+})
+for(const sustained of [false,true])test(sustained
+    ? 'restores four connections when two stay slower'
+    : 'keeps two connections through a temporary slowdown while sockets close',async t=>{
+    // At 50 ms per tick, start near 960 kB/s. Stall part of the first
+    // trial window, then either recover or stay below the original rate.
+    const options={pacedMs:4000,pace:(n,ms)=>{
+        const slow=ms>=1250 && (sustained || ms<1900)
+        return Math.floor((slow?16000:48000)/n)
+    }}
+    const {run,output}=await fixture(t,options)
+    const result=await run()
+    assert.equal(result.code,0,result.log)
+    assert.match(result.log,/LIMIT 2/)
+    if(sustained)assert.match(result.log,/LIMIT 2[\s\S]*LIMIT 4/)
+    else assert.doesNotMatch(result.log,/LIMIT 4/)
     check(output)
 })
 for(const status of [429,503])test('honors Retry-After and reduces concurrency on '+status,async t=>{
