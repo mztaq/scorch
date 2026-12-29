@@ -49,8 +49,11 @@ directory behind. Files you save and download checkpoints stay on disk.
 Install the separate [scorch-get helper](../tools/scorch-get/README.md) beside
 the browser executable. Use Ctrl+J or right-click a link or image. Review the
 link and choose Save as. The helper handles public HTTP(S) links without
-browser cookies. Use Resume with your own .scorch file after a restart. Up
-to four connections and saved progress require byte ranges and a strong ETag.
+browser cookies. Use Resume with your own .scorch file after a restart. Adaptive
+downloading and saved progress require byte ranges and a strong ETag. Scorch
+starts at four connections for files of at least 1 MiB. It tests up to eight
+on files of at least 16 MiB and lowers the limit on slow or throttled links.
+The panel shows the current limit. Smaller files under 1 MiB use one stream.
 Other servers use a single stream that restarts from zero. Checkpoint files
 contain URLs, including query strings. The helper targets x86-64.
 

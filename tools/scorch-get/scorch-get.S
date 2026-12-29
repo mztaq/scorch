@@ -3,7 +3,7 @@
 .intel_syntax noprefix
 #include "abi.inc"
 
-// A fixed-size identity record, then four independent durable cursor pairs.
+// A fixed-size identity record, then up to eight independent durable cursor pairs.
 // Per-thread stdio handles prevent shared file positions.
 .equ ID_SIZE,17424
 .equ FINAL_URL,8192
@@ -23,13 +23,13 @@
 .equ RESULT,80
 .equ RANGE_TEXT,88
 .equ EXPECT,144
-.equ STRIDE,256
+.equ STRIDE,272
 
 .bss
 .balign 16
 identity: .zero ID_SIZE
 old: .zero ID_SIZE
-contexts: .zero STRIDE*4
+contexts: .zero STRIDE*8
 mapname: .zero 4096
 partname: .zero 4096
 condition: .zero 1056
@@ -71,6 +71,7 @@ single_msg: .asciz "Single stream. Interrupted transfers on this server restart 
 .text
 #include "connect.inc"
 #include "files.inc"
+#include "adaptive.inc"
 
 // FILE* -> 0 only when all buffered data reached the storage device.
 durable:
@@ -428,6 +429,22 @@ receive:
     // Only mark the final byte complete after curl confirms the entire response.
     cmp rax,[rbx+STOP]
     je .Lwritten
+    cmp QWORD PTR [rip+workers],1
+    je .Lperiodic
+    mov rdi,rbx
+    mov rsi,r13
+    call observe
+    test eax,eax
+    jz .Lperiodic
+    // Return a short write to curl only after syncing the retiring range.
+    mov rdi,rbx
+    call checkpoint
+    test eax,eax
+    jz .Lwrite_error
+    mov QWORD PTR [rbx+YIELDING],0  // disk failure, never a scheduling retry
+    jmp .Lwrite_error
+.Lperiodic:
+    mov rax,[rbx+POS]
     sub rax,[rbx+SAVED]
     cmp rax,1048576
     jb .Lwritten
@@ -524,6 +541,10 @@ worker:
     ext seek64
     test eax,eax
     jnz .Lclose_data
+    mov rdi,r12
+    call admit
+    test eax,eax
+    jnz .Lclose_data
     mov QWORD PTR [r12+VERIFIED],0
     xor r15d,r15d
     lea rdi,[rip+identity+FINAL_URL]
@@ -532,6 +553,7 @@ worker:
     jz .Lclose_data
     mov rbx,rax
     mov [r12+HANDLE],rax
+    option 45,1                     // CURLOPT_FAILONERROR
     opt_ptr 20011,receive
     option 10001,r12
     cmp QWORD PTR [rip+resumable],0
@@ -585,6 +607,48 @@ worker:
     mov QWORD PTR [r12+RESULT],0
     jmp .Ldispose
 .Lrequest_failed:
+    cmp QWORD PTR [r12+YIELDING],0
+    je .Lcheck_http_error
+    mov r13d,2                       // voluntary yield, no retry penalty
+    jmp .Ldispose
+.Lcheck_http_error:
+    cmp r13d,22                      // CURLE_HTTP_RETURNED_ERROR
+    jne .Ltransport
+    mov rdi,rbx
+    call status
+    cmp eax,429
+    je .Llimited
+    cmp eax,503
+    jne 99f
+.Llimited:
+    mov QWORD PTR [rsp],0
+    mov rdi,rbx
+    mov esi,0x600039                 // CURLINFO_RETRY_AFTER
+    mov rdx,rsp
+    xor eax,eax
+    ext curl_easy_getinfo
+    mov rdi,[rsp]
+    cmp rdi,60                       // park long waits for manual resume
+    ja .Llong_delay
+    test rdi,rdi
+    jnz .Lrate_limited
+    mov edi,2
+    mov ecx,r14d
+    shl edi,cl
+.Lrate_limited:
+    call back_off
+    cmp r14d,4
+    jae 99f
+    inc r14d
+    mov r13d,2                       // admit enforces the shared deadline
+    jmp .Ldispose
+.Llong_delay:
+    gate_op pthread_mutex_lock
+    mov QWORD PTR [rip+failed],1
+    wake_waiters
+    gate_op pthread_mutex_unlock
+    jmp 99f
+.Ltransport:
     // Retry transport failures, never an invalid response or disk error.
     cmp r13d,6
     je .Lagain
@@ -601,6 +665,8 @@ worker:
     cmp r13d,56
     jne 99f
 .Lagain:
+    xor edi,edi
+    call back_off
     cmp r14d,4
     jae 99f
     inc r14d
@@ -615,6 +681,11 @@ worker:
     ext curl_slist_free_all
     test r13d,r13d
     jz .Lclose_data
+    mov rdi,r12
+    xor esi,esi
+    call release_slot
+    cmp r13d,2
+    je .Lattempt
     lea rdi,[rip+retry_msg]
     ext puts
     xor edi,edi
@@ -638,6 +709,9 @@ worker:
     mov rdi,[r12+MAP_FP]
     ext fclose
 .Lworker_done:
+    mov rdi,r12
+    mov esi,1
+    call release_slot
     xor eax,eax
     add rsp,32
     pop r15
@@ -825,7 +899,10 @@ main:
     cmp eax,1
     jne .Lerror
     cmp QWORD PTR [rip+old+MAGIC],0x53434731
+    je 1f
+    cmp QWORD PTR [rip+old+MAGIC],0x53434732
     jne .Lerror
+1:
     cmp BYTE PTR [rip+old+8191],0
     jne .Lerror
     lea rdi,[rip+identity]
@@ -883,6 +960,9 @@ main:
     je .Lrecord
     cmp BYTE PTR [rip+old+ETAG],0
     je .Lrecord
+    // Preserve the original range geometry when resuming an older download.
+    mov rax,[rip+old+MAGIC]
+    mov [rip+identity+MAGIC],rax
     lea rdi,[rip+identity]
     lea rsi,[rip+old]
     mov edx,ID_SIZE
@@ -894,6 +974,10 @@ main:
     ja .Lchanged
     jmp .Ldivide
 .Lrecord:
+    cmp QWORD PTR [rip+identity+TOTAL],16777216
+    jb 2f
+    mov QWORD PTR [rip+identity+MAGIC],0x53434732
+2:
     // A plain stream might now support ranges with a shorter representation.
     cmp QWORD PTR [rip+part_size],0
     je 1f
@@ -937,11 +1021,20 @@ main:
     mov r14,[rip+identity+TOTAL]
     cmp r14,1048576
     jb .Llaunch
+    cmp QWORD PTR [rip+identity+MAGIC],0x53434732
+    jne .Lfour_ranges
+    mov QWORD PTR [rip+workers],8
+    shr r14,3
+    jmp .Llaunch
+.Lfour_ranges:
     mov QWORD PTR [rip+workers],4
     shr r14,2
 .Llaunch:
+    call init_pool
+    test eax,eax
+    jnz .Lstopped
     lea rdi,[rip+start_fmt]
-    mov rsi,[rip+workers]
+    mov rsi,[rip+budget]
     mov rdx,[rip+identity+TOTAL]
     xor eax,eax
     ext printf

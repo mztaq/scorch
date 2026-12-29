@@ -42,8 +42,20 @@ Browser launches pass the URL over stdin to keep it out of process listings.
   Only open your own checkpoints in a directory you control. Files persist in
   Incognito too. The tool never replaces an existing output.
 - A successful probe with byte ranges and a strong ETag enables resume.
-  Files of at least 1 MiB use four concurrent connections. Smaller files use
-  one. Throughput depends on the network and server limits.
+  Files under 1 MiB use one connection. Larger transfers start with up to
+  four. New downloads of at least 16 MiB support up to eight. Older
+  checkpoints keep their original range boundaries and four-connection cap.
+- The assembly scheduler measures total bytes written in one-second windows.
+  When enough ranges are available, it tries doubling the limit, keeping the
+  increase only for a gain of at least 10%. Below 2 MiB/s or after a 20% drop,
+  it tries halving the limit and keeps the reduction if at least 90% of
+  throughput is retained. It waits four windows between experiments.
+  These thresholds are heuristics. Fast transfers might finish before a trial.
+- Network failures reduce concurrency. HTTP 429 and 503 also lower the ceiling
+  for the rest of the transfer. New connections observe a shared Retry-After
+  delay. Delays above 60 seconds stop the transfer for manual resume.
+  The current limit appears as LIMIT in the helper log and in Downloads.
+  The instantaneous number of sockets falls as ranges finish.
 - Each worker syncs data before saving its position about every MiB and at
   completion. A disconnect during transfer triggers up to four retries with
   delays of 2, 4, 8 and 16 seconds. Closing or pausing stops the helper.

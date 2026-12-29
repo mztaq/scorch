@@ -137,7 +137,7 @@ function transferCard(){
     const {name,state,active,done,total,lanes}=transfer
     const size=n=>(n/1048576).toFixed(1)+' MiB'
     const bytes=total?size(done)+' / '+size(total):size(done)
-    const detail=lanes?bytes+' · '+esc(lanes)+(lanes==='1'?' connection':' connections'):''
+    const detail=lanes?bytes+(active?' · Up to '+esc(lanes)+(lanes==='1'?' connection':' connections'):''):''
     return '<div class="chip"><b>'+esc(name)+'</b><p>'+esc(state)+'</p>'+
         (active&&total?'<progress aria-label="Download progress" value="'+Number(done)+'" max="'+Number(total)+'"></progress>':'')+
         (detail?'<p>'+detail+'</p>':'')+(active?act('pauseDownload','Pause'):'')+'</div>'

@@ -8,10 +8,13 @@ const os=require('node:os')
 const path=require('node:path')
 const {spawn}=require('node:child_process')
 const binary=path.resolve(process.argv[2]||'scorch-get')
-const bytes=Buffer.alloc(12*1024*1024+37)
-for(let i=0;i<bytes.length;i++)bytes[i]=(i^(i>>13)^(i>>21))&255
+const large=Buffer.alloc(32*1024*1024+37)
+const standard=large.subarray(0,12*1024*1024+37)
+for(let i=0;i<large.length;i++)large[i]=(i^(i>>13)^(i>>21))&255
 
 async function fixture(t,options={}){
+    const bytes=options.small?standard.subarray(0,524288):options.large?large:standard
+    let started,live=0
     const root=fs.mkdtempSync(path.join(os.tmpdir(),'scorch-test-'))
     const output=path.join(root,'saved file.bin')
     const requests=[]
@@ -30,19 +33,56 @@ async function fixture(t,options={}){
             if(options.mode!=='no-tag')headers.ETag=options.etag||'"one"'
             if(!probe){
                 requests.push({a,b,tag:req.headers['if-match'],port:req.socket.remotePort})
-                if(options.total){res.writeHead(412);res.end();return}
+                if(options.total){
+                    held.push(()=>{res.writeHead(412);res.end()})
+                    if(held.length===4)held.forEach(f=>f())
+                    return
+                }
+                if(options.mode==='throttle'&&(!options.limited||
+                    (options.twice&&!options.second&&Date.now()-options.limited>=940))){
+                    if(options.limited)options.second=true
+                    options.limited=Date.now()
+                    res.writeHead(options.status,{'Retry-After':options.delay||'1'})
+                    res.end('slow down')
+                    return
+                }
+                if(options.limited && requests.length>4)options.retryAt??=Date.now()
                 if(options.mode==='wrong-range')headers['Content-Range']='bytes 1-2/3'
                 if(options.mode==='wrong-tag')headers.ETag='"other"'
                 if(options.mode==='ignore'){res.writeHead(200);res.end('no range');return}
             }
             res.writeHead(206,headers)
+            if(!probe && options.pace){
+                started??=Date.now()
+                live++
+                options.peak=Math.max(options.peak||0,live)
+                let offset=a
+                const timer=setInterval(()=>{
+                    if(res.destroyed)return
+                    const elapsed=Date.now()-started
+                    // Keep the first two measurement windows open. Then finish
+                    // quickly so the test doesn't depend on disk throughput.
+                    if(elapsed>2600){
+                        clearInterval(timer)
+                        res.end(bytes.subarray(offset,b+1))
+                        return
+                    }
+                    const size=options.pace(live,elapsed)
+                    const end=Math.min(offset+size,b+1)
+                    res.write(bytes.subarray(offset,end))
+                    offset=end
+                    if(offset>b){clearInterval(timer);res.end()}
+                },50)
+                res.on('close',()=>{live--;clearInterval(timer)})
+                return
+            }
             if(!probe && options.mode==='hold'){
                 res.write(bytes.subarray(a,a+1400000))
                 return
             }
             if(!probe && options.mode==='disconnect' && !options.dropped){
                 options.dropped=true
-                res.write(bytes.subarray(a,a+1400000),()=>res.destroy())
+                res.write(bytes.subarray(a,a+1400000),()=>setTimeout(()=>res.destroy(),50))
                 return
             }
             if(!probe && options.mode==='parallel'){
@@ -70,7 +110,7 @@ async function fixture(t,options={}){
             const deadline=setTimeout(()=>{p.kill('SIGKILL');reject(Error('Timeout '+log))},30000)
             p.stdout.on('data',buf=>{
                 log+=buf
-                if(stop&&/PART [0-3] \d+/.test(log))p.kill('SIGKILL')
+                if(stop&&(stop instanceof RegExp?stop:/PART [0-7] \d+/).test(log))p.kill('SIGKILL')
             })
             p.stderr.on('data',buf=>log+=buf)
             p.once('error',reject)
@@ -80,8 +120,8 @@ async function fixture(t,options={}){
     }
     return {requests,output,run}
 }
-function check(output){
-    assert.ok(fs.readFileSync(output).equals(bytes),'file differs from source')
+function check(output,expected=standard){
+    assert.ok(fs.readFileSync(output).equals(expected),'file differs from source')
     for(const suffix of ['.part','.scorch'])assert.ok(!fs.existsSync(output+suffix))
 }
 test('four simultaneous connections, exact output and no overwrite',async t=>{
@@ -107,7 +147,7 @@ test('hard stop, changed resource refused, restart from checkpoint',async t=>{
     options.etag='"one"'
     const result=await run('--resume')
     assert.equal(result.code,0,result.log)
-    assert.ok(requests.some(r=>r.a%Math.floor(bytes.length/4)>0))
+    assert.ok(requests.some(r=>r.a%Math.floor(standard.length/4)>0))
     check(output)
 })
 test('network drop retries the missing suffix',async t=>{
@@ -115,7 +155,9 @@ test('network drop retries the missing suffix',async t=>{
     const result=await run()
     assert.equal(result.code,0,result.log)
     assert.match(result.log,/RETRY/)
-    assert.equal(requests.length,5)
+    assert.match(result.log,/LIMIT 2/)
+    const dropped=requests[0]
+    assert.ok(requests.some(r=>r.b===dropped.b && r.a>dropped.a),'retry from a saved cursor')
     check(output)
 })
 for(const mode of ['plain','no-tag'])test('single-stream fallback '+mode,async t=>{
@@ -143,9 +185,14 @@ test('range math above 20 GiB without transferring the whole object',async t=>{
     const {run,requests,output}=await fixture(t,{total})
     const result=await run()
     assert.equal(result.code,1,result.log)
-    const span=Math.floor(total/4)
-    assert.deepEqual(requests.sort((a,b)=>a.a-b.a).map(({a,b})=>[a,b]),
-        [0,1,2,3].map(i=>[span*i,i===3?total-1:span*(i+1)-1]))
+    const span=Math.floor(total/8)
+    assert.equal(new Set(requests.map(r=>r.a)).size,4)
+    for(const {a,b} of requests){
+        assert.equal(a%span,0)
+        assert.ok(a<total && a/span<8)
+        assert.equal(b,a===7*span?total-1:a+span-1)
+    }
+    assert.ok(requests.some(r=>r.a>2**32))
     assert.equal(fs.existsSync(output),false)
 })
 test('torn journal entries restart only the affected ranges',async t=>{
@@ -161,7 +208,7 @@ test('torn journal entries restart only the affected ranges',async t=>{
     requests.length=0
     const result=await run('--resume')
     assert.equal(result.code,0,result.log)
-    assert.ok(requests.some(r=>r.a===lane*Math.floor(bytes.length/4)))
+    assert.ok(requests.some(r=>r.a===lane*Math.floor(standard.length/4)))
     check(output)
 })
 test('refuse linked partial files without changing their contents',async t=>{
@@ -181,4 +228,107 @@ test('refuse linked partial files without changing their contents',async t=>{
         assert.equal((await run('--resume')).code,1)
         assert.equal(fs.readFileSync(victim,'utf8'),'keep')
     }
+})
+test('keeps eight sockets when the extra four improve throughput',async t=>{
+    const options={large:true,pace:()=>65536}
+    const {run,requests,output}=await fixture(t,options)
+    const result=await run()
+    assert.equal(result.code,0,result.log)
+    assert.match(result.log,/START 4 .*\n/)
+    assert.match(result.log,/LIMIT 8/)
+    assert.doesNotMatch(result.log,/LIMIT [124]/)
+    assert.equal(options.peak,8)
+    const span=Math.floor(large.length/8)
+    assert.deepEqual(requests.sort((a,b)=>a.a-b.a).map(({a,b})=>[a,b]),
+        Array.from({length:8},(_,i)=>[span*i,i===7?large.length-1:span*(i+1)-1]))
+    check(output,large)
+})
+test('rolls eight back to four when the wider pool slows down',async t=>{
+    const options={large:true,pace:n=>n>4?8192:65536}
+    const {run,output}=await fixture(t,options)
+    const result=await run()
+    assert.equal(result.code,0,result.log)
+    assert.match(result.log,/LIMIT 8[\s\S]*LIMIT 4/)
+    assert.equal(options.peak,8)
+    check(output,large)
+})
+test('a slow shared connection keeps a smaller pool',async t=>{
+    const options={pace:n=>Math.floor((n<=2?62000:48000)/n)}
+    const {run,output}=await fixture(t,options)
+    const result=await run()
+    assert.equal(result.code,0,result.log)
+    assert.match(result.log,/LIMIT 2/)
+    assert.doesNotMatch(result.log,/LIMIT 4/)
+    check(output)
+})
+for(const status of [429,503])test('honors Retry-After and reduces concurrency on '+status,async t=>{
+    const options={large:true,mode:'throttle',status}
+    const {run,output}=await fixture(t,options)
+    const result=await run()
+    assert.equal(result.code,0,result.log)
+    assert.match(result.log,/LIMIT 2/)
+    assert.doesNotMatch(result.log,/LIMIT [48]/)
+    assert.ok(options.retryAt-options.limited>=950)
+    check(output,large)
+})
+test('restart after switching to eight reuses high range checkpoints',async t=>{
+    const options={large:true,pace:()=>65536}
+    const {run,requests,output}=await fixture(t,options)
+    const stopped=await run(undefined,/LIMIT 8[\s\S]*PART [4-7] [1-9]/)
+    assert.match(stopped.log,/LIMIT 8/)
+    assert.match(stopped.log,/PART [4-7] [1-9]/)
+    options.pace=null
+    requests.length=0
+    const result=await run('--resume')
+    assert.equal(result.code,0,result.log)
+    const span=Math.floor(large.length/8)
+    assert.ok(requests.some(r=>r.a>=4*span && r.a%span>0))
+    check(output,large)
+})
+test('small range-capable files use a single connection',async t=>{
+    const {run,requests,output}=await fixture(t,{small:true})
+    const result=await run()
+    assert.equal(result.code,0,result.log)
+    assert.match(result.log,/START 1 524288/)
+    assert.equal(requests.length,1)
+    check(output,standard.subarray(0,524288))
+})
+test('repeated server throttling reduces the limit to one',async t=>{
+    const options={large:true,mode:'throttle',status:429,twice:true}
+    const {run,output}=await fixture(t,options)
+    const result=await run()
+    assert.equal(result.code,0,result.log)
+    assert.match(result.log,/LIMIT 2[\s\S]*LIMIT 1/)
+    check(output,large)
+})
+test('long server delay leaves a resumable checkpoint',async t=>{
+    const options={large:true,mode:'throttle',status:503,delay:'120'}
+    const {run,output}=await fixture(t,options)
+    assert.equal((await run()).code,1)
+    assert.ok(fs.existsSync(output+'.scorch')&&!fs.existsSync(output))
+    options.mode='normal'
+    const result=await run('--resume')
+    assert.equal(result.code,0,result.log)
+    check(output,large)
+})
+test('legacy four-range checkpoints keep their boundaries on large files',async t=>{
+    const options={large:true,mode:'hold'}
+    const {run,requests,output}=await fixture(t,options)
+    await run(undefined,true)
+    // Construct the previous helper's v1 identity and one valid cursor pair.
+    const map=fs.readFileSync(output+'.scorch').subarray(0,17424)
+    map.writeBigUInt64LE(0x53434731n,17416)
+    const cursor=Buffer.alloc(16)
+    const saved=1048576
+    cursor.writeBigUInt64LE(BigInt(saved))
+    cursor.writeBigInt64LE(~BigInt(saved),8)
+    fs.writeFileSync(output+'.scorch',Buffer.concat([map,cursor]))
+    fs.writeFileSync(output+'.part',large.subarray(0,saved))
+    requests.length=0
+    options.mode='normal'
+    const result=await run('--resume')
+    assert.equal(result.code,0,result.log)
+    assert.equal(requests.length,4)
+    assert.ok(requests.some(r=>r.a===saved&&r.b===Math.floor(large.length/4)-1))
+    check(output,large)
 })

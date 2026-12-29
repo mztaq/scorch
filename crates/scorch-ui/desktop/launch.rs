@@ -103,7 +103,7 @@ impl Launcher {
         let display = self.display.clone();
         if let Some(pipe) = child.stdout.take() {
             std::thread::spawn(move || {
-                let mut parts = [0u64; 4];
+                let mut parts = [0u64; 8];
                 for line in io::BufReader::new(pipe).lines().map_while(Result::ok) {
                     let Ok(mut data) = display.lock() else { break };
                     if data["active"] != true { break; }
@@ -114,6 +114,7 @@ impl Launcher {
                             data["lanes"] = json!(lanes);
                             data["state"] = json!(if *total == "0" { "Single stream · restarts from zero" } else { "Downloading" });
                         }
+                        ["LIMIT", lanes] => data["lanes"] = json!(lanes),
                         ["PART", lane, bytes] => {
                             if let Ok(index) = lane.parse::<usize>() && let Some(slot) = parts.get_mut(index) {
                                 *slot = bytes.parse().unwrap_or(0);
