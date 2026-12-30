@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace flow_model
+
+// Deterministic fixture. All service batches take 10 ms by definition.
+priv fn simulate(prioritized: bool) -> (u64, u64, u64) fails { std.NotFound } {
+    let s = ignite.flow.Scheduler.new(ignite.flow.Limits {
+        active: 4, queued: 32, minimum: 4, initial: 4, maximum: 4, aging_ms: 1000
+    }).get()?
+    for i in 0..28 {
+        let scope = ignite.flow.Scope { partition: "fixture", origin: "http://loopback" }
+        let priority = if prioritized && i >= 24 { 0u64 } else { 2u64 }
+        let result = s.enqueue(move scope, priority, 0)
+        assert result == .Granted(i)
+    }
+    let now = 0u64
+    let first = 0u64
+    let last = 0u64
+    let critical = 0u64
+    while s.queued() != 0 {
+        let batch = Vec.new<u64>()
+        while s.dispatch(now) is .Some(request) {
+            batch.push(request.id)
+        }
+        assert !batch.is_empty()
+        now += 10
+        for id in batch {
+            let done = s.complete(id, .Success)
+            assert done
+            if id >= 24 {
+                if critical == 0 { first = now }
+                last = now
+                critical += 1
+            }
+        }
+    }
+    assert s.active() == 0 && critical == 4
+    (first, last, now)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.NotFound, std.sys.IoError } {
+    let fifo = simulate(false)?
+    let flow = simulate(true)?
+    assert fifo == (70u64, 70u64, 70u64)
+    assert flow == (10u64, 10u64, 70u64)
+    std.sys.Stdio.write_out("{\"model\":\"fixed-10ms-service\",\"fifo_first_critical_ms\":${fifo.0},\"fifo_last_critical_ms\":${fifo.1},\"fifo_all_ms\":${fifo.2},\"flow_first_critical_ms\":${flow.0},\"flow_last_critical_ms\":${flow.1},\"flow_all_ms\":${flow.2}}\n")?
+}

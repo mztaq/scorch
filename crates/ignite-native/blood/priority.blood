@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.priority
+
+// Node order matches Ignite Graph. Lower values are more urgent in Flow.
+// The two page templates already include transitive promotions from paint
+// through layout to styles and the parser. Parser scripts inherit critical.
+priv const PAGE: [u64; 8] = [0, 0, 0, 0, 1, 1, 2, 3]
+priv const FONT: u64 = 4
+priv const SCRIPT: u64 = 5
+
+@repr(C) @derive(Copy)
+pub struct Metadata { parser: bool, preload: bool, prefetch: bool }
+
+@export("ignite_priority")
+pub fn rank(node: u64, meta: Metadata) -> u64 {
+    if node >= PAGE.len() || meta.prefetch { return 3 }
+    if (meta.parser && node == SCRIPT) || (meta.preload && node == FONT) { return 0 }
+    if meta.preload { std.num.min(PAGE[node], 1) } else { PAGE[node] }
+}
+
+// Recall stores only a caller-keyed fingerprint of (partition, origin, kind,
+// URL) and a timestamp. One table per public browsing context. The transport
+// filters authenticated requests and prefetches before consulting this table.
+@derive(Copy)
+priv struct Hint { key: u64, at: u64 }
+priv struct Recall { slots: Vec<Option<Hint>> }
+
+@export("ignite_recall_new")
+pub fn recall_new(private_window: bool) -> u64 {
+    if private_window { return 0 }
+    let table = Recall { slots: Vec.filled<Option<Hint>>(128, .None) }
+    let .Ok(handle) = std.hot.try_box_new_shared(move table) else { return 0 }
+    handle
+}
+
+@export("ignite_recall_free")
+pub fn recall_free(handle: u64) -> bool {
+    std.hot.try_box_drop<Recall>(handle)
+}
+
+@export("ignite_recall_predict")
+pub fn predict(handle: u64, key: u64, url: [u8], hinted: bool, now: u64) -> bool {
+    if url.len() > 2048 || url.len() < 9 { return false }
+    let prefix = std.bytes.of_str("https://")
+    for i in 0..prefix.len() {
+        if url[i] != prefix[i] { return false }
+    }
+    for byte in url {
+        if byte == 63 || byte == 35 { return false }
+    }
+    let index = key % 128
+    std.hot.try_with_box_mut<Recall, bool>(handle, { mut table =>
+        if hinted {
+            table.slots[index] = .Some(Hint { key, at: now })
+            return false
+        }
+        let .Some(hint) = table.slots[index] else { return false }
+        if hint.key != key { return false }
+        table.slots[index] = .None
+        now >= hint.at && now - hint.at <= 120000
+    }) ?? false
+}

@@ -20,7 +20,7 @@ cargo run -p ignite-native --all-features --release --example compare
 
 The provisional x86 count policy uses SSE2 below 64 bytes, AVX2 for longer buffers, and AVX-512 for 4096 bytes or more if supported (AVX-512F, AVX-512BW and POPCNT). AVX2 or NEON handles prefix comparisons from 64 bytes, with baseline assembly or Rust fallback. Prefix comparisons are not constant-time. AVX-512 prefix and UTF-16 kernels remain explicit-only. NEON uses bounded 16-byte vector loads and a four-vector 64-byte count block. Thresholds are not universal tuning; benchmark on each machine.
 
-The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings from 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, falling back to the original upstream implementation otherwise. The safe FFI wrapper accepts only valid Rust strings for this operation. HTTP parser and Ignite Flow wiring remain pending. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
+The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings from 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, falling back to the original upstream implementation otherwise. The safe FFI wrapper accepts only valid Rust strings for this operation. The Servo fetch adapter still uses the Rust Flow scheduler. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
 
 Pull requests test Rust fallback and native assembly on Linux, Windows and Intel macOS. Linux also assembles the Apple Silicon kernels into ARM64 Mach-O objects. This checks assembly syntax and object format only.
 
@@ -59,3 +59,18 @@ cargo test --release --no-default-features -p ignite-native -p ignite-core -p ig
 The second command exercises the Blood implementations without assembly.
 Set `SCORCH_BLOOD=0` or unset it for the original build. An explicit request
 with the wrong SDK or an unsupported target fails at build time. The desktop workflow stages the SDK notices under resources/blood.
+
+
+### Request policies
+
+The [Blood workspace](../../docs/ignite-flow.md#blood-workspace) also builds a
+standalone scheduler, static page priority templates, one-use loading hints,
+domain matching, cache eligibility and memory retention decisions. The desktop
+does not call these exports yet. Existing assembly paths are unchanged.
+
+The caller supplies canonical keys and domain names, handles redirects and
+keeps transport, site identity and authentication checks. Guard takes explicit
+block and exception lists. Recall takes a host-keyed fingerprint of partition,
+origin, kind and URL. Only pass eligible public, unauthenticated requests.
+A private context receives no Recall handle. Never share handles across
+browsing contexts. The archive stores neither URLs nor response bodies in Recall.

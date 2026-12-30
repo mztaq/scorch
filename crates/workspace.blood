@@ -1,0 +1,1 @@
+Workspace { members: ["ignite-native/blood", "ignite-network/blood"] }

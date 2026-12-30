@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.guard
+
+priv struct Rules { blocked: Set<str>, exceptions: Set<str> }
+
+priv fn unroot(host: str) -> str {
+    let end = host.len()
+    while end > 0 && host.byte(end - 1) == 46 { end -= 1 }
+    host[0..end].clone()
+}
+
+priv fn valid(domain: str) -> bool {
+    if domain.len() > 253 || !domain.contains(".") { return false }
+    for label in domain.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") {
+            return false
+        }
+        for i in 0..label.len() {
+            let b = label.byte(i)
+            if b != 45 && !(b >= 97 && b <= 122) && !(b >= 48 && b <= 57) { return false }
+        }
+    }
+    true
+}
+
+priv fn domains(raw: str) -> Set<str> {
+    let result = Set.new<str>()
+    for part in raw.split(",") {
+        let trimmed = part.trim()
+        let base = unroot(trimmed)
+        let name = std.text.ascii_lower_str(base)
+        if valid(name) { let _ = result.insert(move name) }
+    }
+    result
+}
+
+@export("ignite_guard_new")
+pub fn create(blocked: [u8], exceptions: [u8]) -> u64 {
+    let names = std.text.from_utf8_slice(blocked) ?? { return 0 }
+    let allow = std.text.from_utf8_slice(exceptions) ?? { return 0 }
+    let rules = Rules { blocked: domains(names), exceptions: domains(allow) }
+    let .Ok(handle) = std.hot.try_box_new_shared(move rules) else { return 0 }
+    handle
+}
+
+@export("ignite_guard_free")
+pub fn release(handle: u64) -> bool { std.hot.try_box_drop<Rules>(handle) }
+
+// Only check eligible third-party subresources. Servo supplies canonical
+// hostnames and retains same-site and navigation exemptions.
+@export("ignite_guard_blocks")
+pub fn blocks(handle: u64, site: [u8], target: [u8]) -> bool {
+    let top = unroot(std.text.from_utf8_slice(site) ?? { return false })
+    let host = unroot(std.text.from_utf8_slice(target) ?? { return false })
+    if top.is_empty() || host == top || host.len() > 253 { return false }
+    std.hot.try_with_box<Rules, bool>(handle, { rules =>
+        if rules.exceptions.contains(top) { return false }
+        if rules.blocked.contains(host) { return true }
+        for i in 0..host.len() {
+            if host.byte(i) == 46 && rules.blocked.contains(host[i+1..host.len()]) { return true }
+        }
+        false
+    }) ?? false
+}

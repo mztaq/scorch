@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.retention
+
+// Site identity belongs to the caller. Never derive a partition from a URL.
+// A partitioned entry needs a site and must bypass the URL-only disk cache.
+@repr(C) @derive(Copy)
+pub struct CacheKey { partitioned: bool, has_site: bool }
+
+@export("ignite_cache_store")
+pub fn allow_store(key: CacheKey) -> bool {
+    !key.partitioned || key.has_site
+}
+
+@export("ignite_cache_url_disk")
+pub fn url_disk(partitioned: bool) -> bool { !partitioned }
+
+@export("ignite_memory_budget")
+pub fn budget(private_window: bool, mut variants: u64, mut max_body: u64) -> u64 {
+    variants = 8
+    max_body = if private_window { 2097152 } else { 8388608 }
+    if private_window { 256 } else { 1024 }
+}
+
+@repr(C) @derive(Copy)
+pub struct Body { length: u64, known: bool, encoded: bool }
+
+@export("ignite_memory_admits")
+pub fn admits(max_body: u64, body: Body) -> bool {
+    body.known && !body.encoded && body.length <= max_body
+}
+
+// One flag per entry in oldest-first order. The length is the no-victim sentinel.
+@export("ignite_memory_victim")
+pub fn victim(completed: [u8]) -> u64 {
+    std.bytes.find_byte(completed, 0, completed.len(), 1)
+}

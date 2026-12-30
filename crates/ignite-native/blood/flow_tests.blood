@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.flow
+
+priv fn fixture() -> Option<Scheduler> {
+    Scheduler.new(Limits { active: 4, queued: 16, initial: 2, maximum: 4, aging_ms: 100 })
+}
+
+priv fn site(partition: str) -> Scope {
+    Scope { partition: partition.clone(), origin: "https://cdn.test" }
+}
+
+test "invalid limits are rejected before admission" {
+    assert Scheduler.new(Limits { aging_ms: 0 }).is_none()
+    assert Scheduler.new(Limits { minimum: 0 }).is_none()
+    assert Scheduler.new(Limits { initial: 0 }).is_none()
+    assert Scheduler.new(Limits { initial: 7 }).is_none()
+    assert Scheduler.new(Limits { maximum: 33 }).is_none()
+    assert Scheduler.new(Limits { queued: 0 }).is_none()
+}
+
+test "critical FIFO ties survive swap removal and backwards clock readings" {
+    let s = fixture().get()?
+    assert s.enqueue(site("a"), 3, 100) == .Granted(0)
+    assert s.enqueue(site("a"), 0, 101) == .Granted(1)
+    assert s.enqueue(site("a"), 0, 102) == .Granted(2)
+    assert s.dispatch(0) is .Some(a) && a.id == 1
+    assert s.dispatch(102) is .Some(b) && b.id == 2
+    assert s.complete(1, .Success)
+    assert s.dispatch(103) is .Some(c) && c.id == 0
+}
+
+test "age prevents starvation without unsigned underflow" {
+    let s = fixture().get()?
+    assert s.enqueue(site("a"), 3, 0) == .Granted(0)
+    assert s.enqueue(site("a"), 0, 301) == .Granted(1)
+    assert s.dispatch(301) is .Some(a) && a.id == 0
+    assert s.dispatch(std.u64.MAX) is .Some(b) && b.id == 1
+}
+
+test "an overloaded origin does not stall a different partition" {
+    let s = fixture().get()?
+    for i in 0..3 { assert s.enqueue(site("a"), 0, 0) == .Granted(i) }
+    for i in 0..3 { assert s.enqueue(site("b"), 2, 0) == .Granted(i + 3) }
+    for id in [0u64, 1u64, 3u64, 4u64] {
+        assert s.dispatch(0) is .Some(r) && r.id == id
+    }
+    assert s.active() == 4 && s.queued() == 2
+    assert s.dispatch(0).is_none()
+    assert s.admit(site("c")) == .Full
+}
+
+test "congestion changes the next window without revoking a permit" {
+    let s = fixture().get()?
+    assert s.admit(site("a")) == .Granted(0)
+    assert s.admit(site("a")) == .Granted(1)
+    assert s.admit(site("a")) == .Full
+    assert s.enqueue(site("a"), 1, 0) == .Granted(2)
+    assert s.admit(site("b")) == .Full
+    assert s.complete(0, .Congested)
+    assert s.limit(site("a")) == .Some(1)
+    assert s.active() == 1 && s.dispatch(0).is_none()
+    assert s.complete(1, .Success)
+    assert s.limit(site("a")) == .Some(2)
+    assert s.dispatch(1) is .Some(r) && r.id == 2
+    assert !s.cancel(2)
+    assert s.complete(2, .Cancelled)
+    assert !s.complete(2, .Success)
+    assert s.limit(site("a")).is_none()
+}
+
+test "bounded queue, cancellation and idle cleanup preserve unique IDs" {
+    let s = fixture().get()?
+    for i in 0..16 { assert s.enqueue(site("a"), 1, 0) == .Granted(i) }
+    assert s.enqueue(site("a"), 1, 0) == .Full
+    for i in 0..16 {
+        assert s.cancel(i)
+        assert !s.cancel(i)
+    }
+    assert s.limit(site("a")).is_none()
+    assert s.admit(site("a")) == .Granted(16)
+}
+
+test "successes increase the window only up to its ceiling" {
+    let s = fixture().get()?
+    for i in 0..12 { assert s.enqueue(site("a"), 1, 0) == .Granted(i) }
+    for i in 0..10 {
+        assert s.dispatch(0) is .Some(r) && r.id == i
+        assert s.complete(i, .Success)
+    }
+    assert s.limit(site("a")) == .Some(4)
+}
+
+test "each generated request owns at most one permit" (seed: u64, mut tape: std.Tape) {
+    let s = fixture().get()?
+    let a = site("a")
+    let b = site("b")
+    let live = Set.new<u64>()
+    let waiting = Set.new<u64>()
+    let next = 0u64
+    for i in 0..512 {
+        let scope = if tape.pick(2) == 0 { a.clone() } else { b.clone() }
+        let id = tape.pick(next + 1)
+        match tape.pick(6) {
+            0 => {
+                let result = s.enqueue(move scope, tape.pick(4), i)
+                if waiting.len() == 16 { assert result == .Full } else {
+                    assert result == .Granted(next)
+                    assert waiting.insert(next)
+                    next += 1
+                }
+            }
+            1 => {
+                if s.admit(move scope) is .Granted(new_id) {
+                    assert waiting.is_empty() && new_id == next
+                    assert live.insert(new_id)
+                    next += 1
+                }
+            }
+            2 => {
+                if s.dispatch(i) is .Some(r) {
+                    assert waiting.remove(r.id)
+                    assert live.insert(r.id)
+                }
+            }
+            3 => { assert s.cancel(id) == waiting.remove(id) }
+            _ => {
+                let outcome = match tape.pick(4) {
+                    0 => Outcome.Success
+                    1 => Outcome.Congested
+                    2 => Outcome.Failed
+                    _ => Outcome.Cancelled
+                }
+                assert s.complete(id, outcome) == live.remove(id)
+            }
+        }
+        assert s.active() == live.len() && s.active() <= 4
+        assert s.queued() == waiting.len() && s.queued() <= 16
+    }
+    for id in live.items_view() { assert s.complete(id, .Cancelled) }
+    for id in waiting.items_view() { assert s.cancel(id) }
+    assert s.limit(a).is_none() && s.limit(b).is_none()
+}
