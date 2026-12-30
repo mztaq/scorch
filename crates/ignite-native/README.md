@@ -20,7 +20,7 @@ cargo run -p ignite-native --all-features --release --example compare
 
 The provisional x86 count policy uses SSE2 below 64 bytes, AVX2 for longer buffers, and AVX-512 for 4096 bytes or more if supported (AVX-512F, AVX-512BW and POPCNT). AVX2 or NEON handles prefix comparisons from 64 bytes, with baseline assembly or Rust fallback. Prefix comparisons are not constant-time. AVX-512 prefix and UTF-16 kernels remain explicit-only. NEON uses bounded 16-byte vector loads and a four-vector 64-byte count block. Thresholds are not universal tuning; benchmark on each machine.
 
-The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings from 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, falling back to the original upstream implementation otherwise. The safe FFI wrapper accepts only valid Rust strings for this operation. The Servo fetch adapter still uses the Rust Flow scheduler. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
+The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings from 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, falling back to the original upstream implementation otherwise. The safe FFI wrapper accepts only valid Rust strings for this operation. The Servo fetch adapter selects Flow at build time. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
 
 Pull requests test Rust fallback and native assembly on Linux, Windows and Intel macOS. Linux also assembles the Apple Silicon kernels into ARM64 Mach-O objects. This checks assembly syntax and object format only.
 
@@ -63,14 +63,20 @@ with the wrong SDK or an unsupported target fails at build time. The desktop wor
 
 ### Request policies
 
-The [Blood workspace](../../docs/ignite-flow.md#blood-workspace) also builds a
-standalone scheduler, static page priority templates, one-use loading hints,
-domain matching, cache eligibility and memory retention decisions. The desktop
-does not call these exports yet. Existing assembly paths are unchanged.
+With `SCORCH_BLOOD=1`, the [Servo adapter](../../docs/ignite-flow.md#host-integration)
+calls the Blood scheduler, static page priority templates, one-use loading hints,
+domain matching, cache eligibility and memory retention decisions through
+[the host bindings](src/policies.rs). The same setting selects the policy
+implementations in all six crates. Existing assembly paths are unchanged.
+
+The Blood scheduler assigns IDs, enforces limits, ages requests and handles
+completion and cancellation. The host keeps the original dispatch payloads
+until dispatch or cancellation. A shared rule set serializes access to its
+Blood handle. Recall and Flow state belong to the corresponding HTTP context.
 
 The caller supplies canonical keys and domain names, handles redirects and
 keeps transport, site identity and authentication checks. Guard takes explicit
 block and exception lists. Recall takes a host-keyed fingerprint of partition,
 origin, kind and URL. Only pass eligible public, unauthenticated requests.
-A private context receives no Recall handle. Never share handles across
-browsing contexts. The archive stores neither URLs nor response bodies in Recall.
+A private context receives no Recall handle. Keep Flow and Recall handles separate across
+browsing contexts. Recall stores fingerprints and timestamps only.

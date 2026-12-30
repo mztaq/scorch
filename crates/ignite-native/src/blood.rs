@@ -3,6 +3,9 @@
 //! in OUT_DIR/ignite.h. All enabled targets are 64-bit little-endian.
 #![allow(unsafe_code)]
 
+#[path = "policies.rs"]
+pub mod policies;
+
 unsafe extern "C" {
     fn blood_thread_enter() -> i32;
     fn blood_thread_leave();

@@ -2,16 +2,22 @@
 //! Ignite Guard: local, label-boundary matching of canonical DNS names.
 //! Only the engine decides which requests are eligible third-party subresources.
 
+#[cfg(not(ignite_blood))]
 use std::collections::HashSet;
 
 const STARTER: &str = "doubleclick.net,googlesyndication.com,google-analytics.com,adnxs.com";
 
 #[derive(Debug)]
 pub struct Guard {
+    #[cfg(ignite_blood)]
+    rules: ignite_native::portable::policies::Rules,
+    #[cfg(not(ignite_blood))]
     blocked: HashSet<String>,
+    #[cfg(not(ignite_blood))]
     exceptions: HashSet<String>,
 }
 
+#[cfg(not(ignite_blood))]
 fn domains(list: &str) -> HashSet<String> {
     list.split(',')
         .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
@@ -33,6 +39,13 @@ fn domains(list: &str) -> HashSet<String> {
 
 impl Guard {
     pub fn new(blocked: &str, exceptions: &str) -> Self {
+        #[cfg(ignite_blood)]
+        {
+            Self {
+                rules: ignite_native::portable::policies::Rules::new(blocked, exceptions),
+            }
+        }
+        #[cfg(not(ignite_blood))]
         Self {
             blocked: domains(blocked),
             exceptions: domains(exceptions),
@@ -56,18 +69,25 @@ impl Guard {
 
     /// Inputs are ASCII, normalized by Servo. Exceptions refer to the top site.
     pub fn blocks(&self, site: &str, target: &str) -> bool {
-        let site = site.trim_end_matches('.');
-        let mut host = target.trim_end_matches('.');
-        if self.exceptions.contains(site) || host == site {
-            return false;
+        #[cfg(ignite_blood)]
+        {
+            self.rules.blocks(site, target)
         }
-        loop {
-            if self.blocked.contains(host) {
-                return true;
+        #[cfg(not(ignite_blood))]
+        {
+            let site = site.trim_end_matches('.');
+            let mut host = target.trim_end_matches('.');
+            if self.exceptions.contains(site) || host == site {
+                return false;
             }
-            match host.split_once('.') {
-                Some((_, suffix)) => host = suffix,
-                None => return false,
+            loop {
+                if self.blocked.contains(host) {
+                    return true;
+                }
+                match host.split_once('.') {
+                    Some((_, suffix)) => host = suffix,
+                    None => return false,
+                }
             }
         }
     }
@@ -76,6 +96,21 @@ impl Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_rules_are_stable_across_request_threads() {
+        let rules = Guard::new("ads.test", "news.test");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..128 {
+                        assert!(rules.blocks("shop.test", "cdn.ads.test"));
+                        assert!(!rules.blocks("news.test", "cdn.ads.test"));
+                    }
+                });
+            }
+        });
+    }
 
     #[test]
     fn suffixes_are_label_bounded_and_exceptions_are_local() {

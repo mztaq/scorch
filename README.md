@@ -23,8 +23,10 @@ Scorch builds an experimental Servo desktop prototype. Ignite Render batches fra
 
 The Linux and Apple Silicon desktop workflows build the [Blood backend](crates/ignite-native/README.md#blood-backend) for Ignite. Servo and the desktop shell still use Rust. Other desktop targets keep their existing Rust and assembly paths.
 
-The [standalone Ignite scheduler and request policies](docs/ignite-flow.md#blood-workspace)
-build and run with Blood and Clang alone. Servo still uses its Rust fetch adapter.
+With `SCORCH_BLOOD=1`, Servo's fetch adapter uses [Blood request policies](docs/ignite-flow.md#host-integration)
+for admission, resource priority, loading hints, domain matching and cache
+retention. The runtime feature switches still apply. The standalone Flow
+model builds with Blood and Clang alone.
 
 Install stable Rust with rustfmt and Clippy. Run:
 
