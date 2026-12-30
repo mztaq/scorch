@@ -27,6 +27,7 @@ on:
       - 'crates/scorch-overlay/**'
       - 'crates/ignite-native/Cargo.toml'
       - 'crates/ignite-native/build.rs'
+      - 'crates/ignite-native/blood/**'
       - 'crates/ignite-native/src/**'
       - 'benchmarks/native/*.S'
       - 'benchmarks/fixtures/**'
@@ -60,6 +61,7 @@ on:
       - 'crates/scorch-overlay/**'
       - 'crates/ignite-native/Cargo.toml'
       - 'crates/ignite-native/build.rs'
+      - 'crates/ignite-native/blood/**'
       - 'crates/ignite-native/src/**'
       - 'benchmarks/native/*.S'
       - 'benchmarks/fixtures/**'
@@ -104,6 +106,38 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - name: Build the Blood runtime and test both dispatch modes
+        if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
+        shell: bash
+        run: |
+          set -eo pipefail
+          sdk="$RUNNER_TEMP/ignite-blood"
+          mkdir -p "$sdk"
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64)
+              platform=linux-x86_64
+              digest=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
+            Linux-ARM64)
+              platform=linux-arm64
+              digest=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
+            macOS-ARM64)
+              platform=macos-arm64
+              digest=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
+            *) exit 1 ;;
+          esac
+          curl -fsSL --retry 3 -o "$sdk/blood.tgz" "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-$platform.tar.gz"
+          echo "$digest  $sdk/blood.tgz" | shasum -a 256 -c -
+          tar xzf "$sdk/blood.tgz" -C "$sdk"
+          echo "$sdk" >> "$GITHUB_PATH"
+          echo "SCORCH_BLOOD=1" >> "$GITHUB_ENV"
+          export PATH="$sdk:$PATH" SCORCH_BLOOD=1
+          blood --version
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustfmt +stable --edition 2021 --check crates/ignite-native/src/blood.rs
+          args=(-p ignite-native -p ignite-core -p ignite-render)
+          cargo +stable test --release "${args[@]}"
+          cargo +stable test --release --no-default-features "${args[@]}"
+          cargo +stable test --release --locked --manifest-path benchmarks/native/Cargo.toml --test guard_pages
       - name: Test the desktop UI and select a full native build for UI changes
         if: runner.os == 'Linux'
         run: |
@@ -273,6 +307,11 @@ jobs:
             sudo apt-get install -y libcurl4-openssl-dev
           fi
           bash tools/scorch-get/bundle.sh upstream-servo/resources
+          if [[ "${SCORCH_BLOOD:-0}" == 1 ]]; then
+            notices=upstream-servo/resources/blood
+            mkdir -p "$notices"
+            cp "$RUNNER_TEMP/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/"
+          fi
           if [[ "$RUNNER_OS" == Linux ]]; then
             cp upstream-servo/resources/scorch-get/scorch-get upstream-servo/target/production/
           fi

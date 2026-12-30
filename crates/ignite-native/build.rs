@@ -43,6 +43,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/scan_aarch64.S");
     let target = env::var("TARGET").unwrap();
     let host = env::var("HOST").unwrap();
+    build_blood(&target, &host);
     let windows = target == "x86_64-pc-windows-msvc";
     let x86 = windows
         || matches!(
@@ -128,4 +129,60 @@ fn main() {
     run(&mut archive_command);
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=ignite_scan");
+}
+
+fn build_blood(target: &str, host: &str) {
+    println!("cargo:rustc-check-cfg=cfg(ignite_blood)");
+    println!("cargo:rerun-if-env-changed=SCORCH_BLOOD");
+    println!("cargo:rerun-if-changed=blood");
+    match env::var("SCORCH_BLOOD").as_deref() {
+        Err(env::VarError::NotPresent) | Ok("0") => return,
+        Ok("1") => {}
+        _ => panic!("SCORCH_BLOOD must be 0 or 1"),
+    }
+    assert!(
+        target == host
+            && matches!(
+                target,
+                "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" | "aarch64-apple-darwin"
+            ),
+        "Blood needs a native Linux GNU x86-64/ARM64 or Apple Silicon build"
+    );
+    let version = Command::new("blood")
+        .arg("--version")
+        .output()
+        .expect("install Blood 0.0.28");
+    assert!(
+        version.status.success() && version.stdout.starts_with(b"blood 0.0.28 "),
+        "expected Blood 0.0.28"
+    );
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // Use baseline code generation. Only the assembly dispatcher selects AVX2.
+    run(Command::new("blood")
+        .current_dir("blood")
+        .env(
+            "BLOOD_CPU",
+            if target.starts_with("x86_64") {
+                "x86-64"
+            } else {
+                "generic"
+            },
+        )
+        .args([
+            "build",
+            "ignite",
+            "--offline",
+            "--release",
+            "--opt",
+            "3",
+            "--emit",
+            "staticlib",
+            "--emit-header",
+        ])
+        .arg(out.join("ignite.h"))
+        .arg("-o")
+        .arg(out.join("libignite_blood.a")));
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=ignite_blood");
+    println!("cargo:rustc-cfg=ignite_blood");
 }

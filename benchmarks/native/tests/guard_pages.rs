@@ -97,6 +97,7 @@ fn readonly_inputs() {
     assert!(native::prefix_is_native());
     let kinds = [
         Backend::Rust,
+        Backend::Blood,
         Backend::Assembly,
         Backend::Avx2,
         Backend::Avx512,

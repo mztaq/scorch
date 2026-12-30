@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite
+
+// The returned index equals the slice length when the search misses.
+@export("ignite_find")
+pub fn find(data: [u8], needle: u8) -> u64 {
+    std.bytes.find_byte(data, 0, data.len(), needle)
+}
+
+// HTML whitespace and '>'. Vertical tab, '/' and '=' stay in the token.
+priv const STOPS: std.bytes.ByteSet = std.bytes.ByteSet.of([9u8, 10u8, 12u8, 13u8, 32u8, 62u8])
+
+@export("ignite_html_end")
+pub fn html_end(data: [u8]) -> u64 {
+    let .Some(at) = STOPS.find_first(data, 0) else { return data.len() }
+    at
+}
+
+// Leave declarations and short stylesheets to the standard decoder.
+@export("ignite_css_candidate")
+pub fn css_candidate(data: [u8]) -> u64 {
+    if data.len() < 128 || std.bytes.eq_ignore_ascii_case(data, 0, 8, "@charset") { 0 } else { 1 }
+}
+
+// Input is a Rust str. A leading byte represents one UTF-16 code unit,
+// plus one more for a four-byte UTF-8 sequence. Skip continuation bytes.
+@export("ignite_utf16")
+pub fn utf16(data: [u8]) -> u64 {
+    let units = 0u64
+    for b in data {
+        if b < 128 || b >= 192 { units += 1 }
+        if b >= 240 { units += 1 }
+    }
+    units
+}
+
+@export("ignite_prefix")
+pub fn prefix(a: [u8], b: [u8]) -> u64 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        if a[i] != b[i] { return i }
+    }
+    n
+}
+
+@export("ignite_count")
+pub fn count(data: [u8], needle: u8) -> u64 {
+    let result = 0u64
+    for byte in data {
+        if byte == needle { result += 1 }
+    }
+    result
+}
+
+@export("ignite_histogram")
+pub fn histogram(data: [u8], mut bins: [u64]) {
+    assert bins.len() == 256
+    for byte in data {
+        bins[byte.to_u64()] += 1
+    }
+}
