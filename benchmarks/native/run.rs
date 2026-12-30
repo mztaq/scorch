@@ -34,7 +34,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     Ok(opts)
 }
 
-// Independent oracle for the Rust word scan and the assembly counters.
+// Independent oracle for all available byte counters.
 fn expected(bytes: &[u8], needle: u8) -> usize {
     let mut bins = [0usize; 256];
     for &byte in bytes {
@@ -62,6 +62,7 @@ fn scan(kind: Backend, data: &[u8], needle: u8, offset: usize, reps: u32) -> Res
 fn name(kind: &Backend) -> &'static str {
     match kind {
         Backend::Rust => "rust",
+        Backend::Blood => "blood",
         Backend::Assembly => "asm",
         Backend::Avx2 => "avx2",
         Backend::Avx512 => "avx512",
@@ -120,6 +121,7 @@ fn main() -> Result<()> {
     let opts = parse(env::args().skip(1))?;
     let kinds: Vec<_> = [
         Backend::Rust,
+        Backend::Blood,
         Backend::Assembly,
         Backend::Avx2,
         Backend::Avx512,
