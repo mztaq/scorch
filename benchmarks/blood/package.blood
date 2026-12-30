@@ -1,0 +1,6 @@
+Package {
+    name: "scorchbench"
+    src: "."
+    caps: []
+    ffi: Ffi { symbols: ["bench_*"] }
+}
