@@ -23,7 +23,7 @@ on:
         description: 'Native kernel test platforms'
         type: choice
         default: standard
-        options: [standard, apple-silicon, all]
+        options: [standard, apple-silicon, apple-silicon-15, all]
 permissions:
   contents: read
 concurrency:
@@ -34,11 +34,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Keep native ARM runs manual while hosted Apple Silicon capacity is limited.
         os: >-
           ${{ fromJSON(
             github.event_name == 'workflow_dispatch' && inputs.platform == 'apple-silicon' && '["macos-26"]' ||
+            github.event_name == 'workflow_dispatch' && inputs.platform == 'apple-silicon-15' && '["macos-15"]' ||
             github.event_name == 'workflow_dispatch' && inputs.platform == 'all' && '["ubuntu-24.04","windows-latest","macos-15-intel","macos-26"]' ||
-            github.event_name == 'pull_request' && '["ubuntu-24.04","windows-latest","macos-15-intel","macos-26"]' ||
             '["ubuntu-24.04","windows-latest","macos-15-intel"]'
           ) }}
     runs-on: ${{ matrix.os }}
@@ -46,6 +47,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Cross-assemble Apple Silicon kernels
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for src in benchmarks/native/*_aarch64.S crates/ignite-native/src/*_aarch64.S; do
+            obj="$RUNNER_TEMP/${src##*/}.o"
+            clang --target=arm64-apple-darwin -fPIC -c "$src" -o "$obj"
+            file "$obj" | grep -F 'Mach-O 64-bit arm64'
+          done
       - run: rustup toolchain install stable --profile minimal --component clippy
       - name: Configure hosted Windows LLVM
         if: runner.os == 'Windows'

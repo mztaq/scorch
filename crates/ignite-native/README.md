@@ -22,7 +22,11 @@ The provisional x86 count policy uses SSE2 below 64 bytes, AVX2 for longer buffe
 
 The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings from 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, falling back to the original upstream implementation otherwise. The safe FFI wrapper accepts only valid Rust strings for this operation. HTTP parser and Ignite Flow wiring remain pending. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
 
-Automatic CI tests Rust fallback and native assembly on Linux, Windows, Intel macOS and Apple Silicon in pull requests. The experimental Servo desktop workflow runs a quick Linux integration check on relevant PRs and production Unicode checks during full platform builds. Guard pages detect accesses across page boundaries, not all possible memory-safety bugs. The same-process comparison reports available backends with seven rotated samples; unavailable instruction sets are skipped. Apple Silicon and Windows results must be verified on their native runners. Neither local kernel timings nor CI builds establish a browser-level speedup.
+Pull requests test Rust fallback and native assembly on Linux, Windows and Intel macOS. Linux also assembles the Apple Silicon kernels into ARM64 Mach-O objects. This checks assembly syntax and object format only.
+
+To run the tests on Apple Silicon, open **Actions → Ignite native dispatch → Run workflow** and select the branch. Choose `apple-silicon` for macOS 26 or `apple-silicon-15` for macOS 15. The `all` option runs the standard platforms plus macOS 26.
+
+The experimental Servo desktop workflow runs a quick Linux integration check on relevant PRs and production Unicode checks during full platform builds. Guard pages detect accesses across page boundaries, not all possible memory-safety bugs. The same-process comparison reports available backends with seven rotated samples; unavailable instruction sets are skipped. Apple Silicon and Windows results must be verified on their native runners. Neither local kernel timings nor CI builds establish a browser-level speedup.
 
 ## Blood backend
 
