@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace bindings
+
+// Only these stateless exports accept plain slices and scalar arguments.
+// Handle-based policy operations have additional lifetime and locking rules.
+priv fn image_export(name: str) -> bool {
+    match name {
+        "ignite_copy_rect" | "ignite_double" | "ignite_duplicate" |
+        "ignite_expand16" | "ignite_expand8" | "ignite_expand_size" |
+        "ignite_fill" | "ignite_flip_rows" | "ignite_half" | "ignite_opaque" |
+        "ignite_pack_size" | "ignite_png_indexed" | "ignite_png_restore" |
+        "ignite_png_size" | "ignite_rgb_in_place" | "ignite_scale_size" |
+        "ignite_svg_size" | "ignite_transform" => true
+        _ => false
+    }
+}
+
+// Require the paired pointer and length emitted for a Blood slice. This
+// prevents an unrelated pointer and count from being turned into a safe
+// Rust method just because their types happen to match.
+priv fn slice_argument(pointer: str, length: str, param: str,
+                       mut args: Vec<str>, mut values: Vec<str>) fails { std.Malformed } {
+    let words = std.text.split_whitespace(pointer)
+    let label = words[words.len() - 1].clone()
+    let stem = std.text.strip_suffix(std.text.strip_prefix(label, "*") ?? "", "_ptr") ?? ""
+    if !identifier(stem) || std.text.trim(length) != "size_t ${stem}_len" {
+        fail std.Malformed { at: 0 }
+    }
+    let element = type_name(words[words.len() - 2])?
+    if element != "u8" && element != "u16" && element != "u32" {
+        fail std.Malformed { at: 0 }
+    }
+    if words[0] == "const" {
+        args.push("$param: &[$element]")
+        values.push("${param}.as_ptr()")
+    } else {
+        args.push("$param: &mut [$element]")
+        values.push("${param}.as_mut_ptr()")
+    }
+    values.push("${param}.len()")
+}
+
+// Emit the raw declaration inside the wrapper. Only safe slice-taking
+// functions are visible to the pixel adapter. The call helper registers
+// the thread and checks the runtime trap before returning to Rust.
+priv fn image_wrapper(line: str, declaration: str) -> str fails { std.Malformed } {
+    let parts = std.text.split(std.text.strip_suffix(line, ");") ?? "", "(")
+    let fields = std.text.split_whitespace(parts[0])
+    let name = fields[2].clone()
+    let result = type_name(fields[1])?
+    let parameters = std.text.split(parts[1], ",")
+    let args = Vec.new<str>()
+    let values = Vec.new<str>()
+    let skip = false
+    for i in 0..parameters.len() {
+        if skip {
+            skip = false
+            continue
+        }
+        let ty = argument(parameters[i])?
+        let param = "p$i"
+        if std.text.starts_with(ty, "*") {
+            if i + 1 == parameters.len() { fail std.Malformed { at: 0 } }
+            slice_argument(parameters[i], parameters[i + 1], param, mut args, mut values)?
+            skip = true
+        } else if ty == "u64" {
+            // All 64-bit scalar inputs in the image ABI are sizes or dimensions.
+            args.push("$param: usize")
+            values.push("$param as u64")
+        } else {
+            args.push("$param: $ty")
+            values.push(param.clone())
+        }
+    }
+    let formal = std.text.join(args, ", ")
+    let actual = std.text.join(values, ", ")
+    let raw = std.text.strip_prefix(declaration, "pub(super) ") ?? ""
+    "pub(super) fn ${name}($formal) -> $result {\nunsafe extern \"C\" { $raw }\nsuper::call(|| unsafe { ${name}($actual) })\n}\n"
+}

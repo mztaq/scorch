@@ -1,0 +1,6 @@
+Package {
+    name: "fixture"
+    src: "."
+    entry: "fixture.main"
+    caps: [.Stdio, .Net, .Fs, .Env, .Clock, .Scheduler]
+}

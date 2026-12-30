@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.surface
+
+test "packing admits a crop with no final padding and rejects huge strides" {
+    assert pack_size(224, 32, 4, 64) == 128
+    assert pack_size(223, 32, 4, 64) == 0
+    assert pack_size(512, 128, 4, 127) == 0
+    assert pack_size(512, 32, 3, 32) == 0
+    assert pack_size(4096, 31, 4, 32) == 0
+    assert pack_size(4096, 257, 4, 257) == 0
+    assert pack_size(16384, 127, 4, 4096) == 0
+    assert pack_size(16384, 128, 4, 4096) == 512
+    assert pack_size(std.u64.MAX, 64, 4, std.u64.MAX) == 0
+    assert pack_size(std.u64.MAX, 64, std.u64.MAX, 64) == 0
+}
+
+test "scale plans handle limits without overflowing products" {
+    assert scale_size(32, 8, 1, false) == 128
+    assert scale_size(128, 8, 1, true) == 32
+    assert scale_size(127, 8, 1, true) == 0
+    assert scale_size(33, 8, 1, false) == 0
+    assert scale_size(112, 7, 1, true) == 0
+    assert scale_size(67108864, 4096, 4096, false) == 268435456
+    assert scale_size(67125248, 4096, 4097, false) == 0
+    assert scale_size(134217728, 8388608, 1, true) == 33554432
+    assert scale_size(134217744, 8388609, 1, true) == 0
+    assert scale_size(32, std.u64.MAX, 2, false) == 0
+    assert scale_size(128, 8, std.u64.MAX, true) == 0
+}
+
+test "invalid copy destinations and inputs preserve the entire crop" {
+    let src = Vec.filled<u8>(128, 93u8)
+    let dst = Vec.filled<u8>(128, 41u8)
+    assert !copy_rect(src, mut dst, 32, 4, 31, 32)
+    assert !copy_rect(src, mut dst, 32, 4, 32, 33)
+    assert !copy_rect(src, mut dst, 32, 4, std.u64.MAX, 32)
+    assert !copy_rect(src, mut dst, 32, 0, 32, 32)
+    assert !copy_rect(src, mut dst, 0, 4, 0, 0)
+    assert !copy_rect(src[0..127], mut dst, 32, 4, 32, 32)
+    assert !copy_rect(src, mut dst[0..127], 32, 4, 32, 32)
+    for value in dst { assert value == 41 }
+}
+
+test "independent crop strides preserve inter-row gaps" (seed: u64, mut tape: std.Tape) {
+    let row = 1 + tape.pick(256)
+    let rows = 1 + tape.pick(11)
+    let ss = row + tape.pick(45)
+    let ds = row + tape.pick(19)
+    let src = Vec.filled<u8>(ss * (rows - 1) + row, 0u8)
+    let dst = Vec.filled<u8>(ds * rows + 2, 137u8)
+    for i in 0..src.len() { src[i] = ((i * 31) % 251).to_u8() }
+    assert copy_rect(src, mut dst[1..1 + rows * ds], row, rows, ss, ds)
+    assert dst[0] == 137 && dst[1 + rows * ds] == 137
+    for y in 0..rows {
+        for x in 0..row { assert dst[1 + y * ds + x] == src[y * ss + x] }
+        for x in row..ds { assert dst[1 + y * ds + x] == 137 }
+    }
+}
+
+test "vertical flip mirrors odd and even rows exactly" (seed: u64, mut tape: std.Tape) {
+    let stride = 4 * (1 + tape.pick(75))
+    let rows = 2 + tape.pick(13)
+    let data = Vec.filled<u8>(stride * rows, 0u8)
+    for i in 0..data.len() { data[i] = (i % 251).to_u8() }
+    assert flip(mut data, stride)
+    for i in 0..data.len() {
+        let y = rows - 1 - i / stride
+        assert data[i].to_u64() == (y * stride + i % stride) % 251
+    }
+    assert flip(mut data, stride)
+    assert !flip(mut data, 0)
+    assert !flip(mut data, stride * rows)
+    assert !flip(mut data[1..stride * rows], stride)
+    for i in 0..data.len() { assert data[i].to_u64() == i % 251 }
+}
+
+test "doubling replicates every RGBA lane across two rows" (seed: u64, mut tape: std.Tape) {
+    let w = 1 + tape.pick(71)
+    let h = 1 + tape.pick(19)
+    let bytes = w * h * 4
+    let src = Vec.filled<u8>(bytes, 0u8)
+    for i in 0..bytes { src[i] = tape.pick(256).to_u8() }
+    let dst = Vec.filled<u8>(bytes * 4 + 2, 49u8)
+    assert double(src, mut dst[1..1 + bytes * 4], w)
+    assert dst[0] == 49 && dst[1 + bytes * 4] == 49
+    for y in 0..(h * 2) {
+        for x in 0..(w * 2) {
+            let start = 1 + (y * 2 * w + x) * 4
+            let at = ((y / 2) * w + x / 2) * 4
+            for lane in 0..4 { assert dst[start + lane] == src[at + lane] }
+        }
+    }
+    let reduced = Vec.filled<u8>(bytes, 0u8)
+    assert half(dst[1..1 + bytes * 4], mut reduced, w)
+    for i in 0..bytes { assert reduced[i] == src[i] }
+}
+
+test "halving samples the bottom right of each group, including the last pixel" {
+    let src = Vec.filled<u8>(3 * 2 * 16, 0u8)
+    for i in 0..24 { std.bytes.store_u32_le_slice(mut src, 4 * i, i.to_u32()) }
+    let dst = Vec.filled<u8>(24, 0u8)
+    assert half(src, mut dst, 3)
+    let expected = [7u32, 9u32, 11u32, 19u32, 21u32, 23u32]
+    for i in 0..6 { assert std.bytes.load_u32_le(dst, 4 * i) == expected[i] }
+    assert !half(src, mut dst, 4)
+    assert !half(src[0..95], mut dst, 3)
+    assert !double(dst, mut src[0..95], 3)
+    assert !duplicate(dst, mut src[0..47])
+}

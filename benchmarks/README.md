@@ -2,7 +2,7 @@
 
 This suite establishes a correctness-checked stock Servo baseline and a controlled A/B comparison of the integrated Ignite text path. No GUI or personal laptop is required.
 
-- Rust: deterministic HTTP fixture on loopback, bounded server concurrency and unit tests. No additional Cargo dependencies.
+- Blood 0.0.28 serves the HTTP fixtures on IPv4 loopback. Eight connection slots use readiness events and independent five-second timeouts. The server preloads the fixed files in benchmarks/fixtures and builds the bitmap before reporting its port.
 - HTML/CSS/JavaScript: a local page with 256 DOM nodes, 16 SVG resources, layout/style checks, a deterministic integer workload and ASCII/mixed Unicode DOM text length workloads.
 - A separate Rust workspace drives WebDriver, builds test images, compares screenshots and writes JSON, Markdown and offline HTML reports. Its tests also use Node.js for the page workload when available.
 - GitHub Actions: PRs run fixture and report unit tests. Relevant merges or manual runs build the pinned, unmodified Servo production configuration on Ubuntu, run seven paired trials and upload measurements and logs. Full Linux desktop runs also execute the same-binary A/B test.
@@ -11,14 +11,13 @@ Each pair launches a new browser process with a temporary configuration director
 
 ## Local run (Linux)
 
-Build the pinned upstream Servo checkout without applying the Scorch overlay. Run from Scorch's repository:
+Build the pinned upstream Servo checkout without applying the Scorch overlay. Install the [Blood 0.0.28 SDK](https://github.com/anomalyco/blood/releases/tag/v0.0.28) with its bundled standard library on PATH. Start the harness from the Scorch repository root so the fixture finds its input files.
 
 ```sh
-rustc --edition=2021 --test benchmarks/fixture_server.rs -o /tmp/fixture-tests
-/tmp/fixture-tests
+(cd benchmarks/fixture && blood lint && blood test --offline --release)
 cargo +stable test --locked --manifest-path benchmarks/Cargo.toml
 cargo +stable build --release --locked --manifest-path benchmarks/Cargo.toml
-rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
+(cd benchmarks/fixture && blood build fixture.main --offline --release -o /tmp/scorch-fixture)
 xvfb-run -a benchmarks/target/release/run --binary upstream-servo/target/production/servoshell --cwd upstream-servo --fixture /tmp/scorch-fixture --revision "$(cat engine/servo-revision.txt)" --runs 7 --output benchmark-results
 ```
 
@@ -128,7 +127,7 @@ Append `--live` only for the public-site comparisons.
 
 ```sh
 cargo +stable build --release --locked --manifest-path benchmarks/Cargo.toml --bin browser_compare
-rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
+(cd benchmarks/fixture && blood build fixture.main --offline --release -o /tmp/scorch-fixture)
 xvfb-run -a benchmarks/target/release/browser_compare \
     --servo stock/servo/servoshell --scorch patched/servo/servoshell \
     --fixture /tmp/scorch-fixture --output results

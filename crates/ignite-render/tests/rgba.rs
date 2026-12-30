@@ -18,7 +18,7 @@ fn oracle(bytes: &mut [u8]) -> bool {
 #[test]
 fn rgb_decoder_reuses_its_allocation_without_padding_the_input() {
     use ignite_render::convert::{finish_rgb, rgb_buffer};
-    let enabled = ignite_native::pixels::supported() && !ignite_render::reference();
+    let enabled = ignite_native::pixels::available() && !ignite_render::reference();
     let sizes = (64..=321)
         .chain(2047..=2065)
         .chain(65535..=65570)
@@ -184,7 +184,7 @@ fn png_filters_restore_rows_in_place() {
 #[test]
 fn svg_fill_and_opacity_cover_every_boundary() {
     use ignite_render::convert::{solid_svg, svg_opaque};
-    let enabled = ignite_native::pixels::supported() && !ignite_render::reference();
+    let enabled = ignite_native::pixels::available() && !ignite_render::reference();
     let color = [1, 119, 213, 255];
     for width in 1..=137u32 {
         let expected = color.repeat(width as usize * 3);
@@ -288,7 +288,7 @@ fn dispatch_and_tail_contract() {
         oracle(tail)
     });
     assert!(!opaque);
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     assert_eq!(seen, if native { 4 } else { 132 });
     assert_eq!(&data[128..], &[63, 63, 63, 127]);
     let mut invalid = [123; 129];
@@ -322,7 +322,7 @@ fn rectangle_fallback_never_writes_partial_rows() {
 #[test]
 fn half_size_samples_odd_rows_and_columns() {
     use ignite_render::convert::half_rgba;
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     for width in 1..100u32 {
         let w = width as usize;
         let input: Vec<_> = (0..w * 48 + 5).map(|n| (n * 47 + n / 31) as u8).collect();
@@ -344,7 +344,7 @@ fn half_size_samples_odd_rows_and_columns() {
 #[test]
 fn native_swap_and_double_are_byte_exact() {
     use ignite_render::convert::{double_rgba, swap_red_blue};
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     for width in 1..100u32 {
         let len = (width * 4 * 3) as usize;
         let data: Vec<_> = (0..len + 17).map(|n| (n * 29) as u8).collect();
@@ -379,7 +379,7 @@ fn native_swap_and_double_are_byte_exact() {
 #[test]
 fn rgb_expansion_matches_every_channel_and_tail() {
     let expand_rgb = |src: &[u8]| expand(Decoded::Rgb8(src));
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     let data: Vec<_> = (0..200_000).map(|i| (i * 73) as u8).collect();
     for offset in 0..32 {
         for count in (0..=300).chain([2047, 2048, 2049, 65535, 65536, 65552]) {
@@ -403,7 +403,7 @@ fn rgb_expansion_matches_every_channel_and_tail() {
 
 #[test]
 fn canvas_transforms_preserve_guard_bytes_and_tails() {
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     let data: Vec<_> = (0..640).map(|i| (i * 73) as u8).collect();
     for op in [
         Transform::Opaque { swap: false },
@@ -442,7 +442,7 @@ fn canvas_transforms_preserve_guard_bytes_and_tails() {
 
 #[test]
 fn all_sixteen_bit_values_and_decoded_layouts() {
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     let words: Vec<_> = (0..=u16::MAX).map(|i| i.wrapping_mul(523)).collect();
     let narrow = |&x: &u16| ((u32::from(x) + 128) / 257) as u8;
     let bytes: Vec<_> = words.iter().map(narrow).collect();
@@ -483,7 +483,7 @@ fn all_sixteen_bit_values_and_decoded_layouts() {
 #[test]
 fn fused_luma_matches_expansion_then_scalar_premultiply() {
     use ignite_render::convert::decode_luma;
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     let mut la = Vec::new();
     let mut words = Vec::new();
     let mut expected = Vec::new();
@@ -511,7 +511,7 @@ fn fused_luma_matches_expansion_then_scalar_premultiply() {
 #[test]
 fn fused_luma_rounding_and_unaligned_tails() {
     use ignite_render::convert::decode_luma;
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     for n in 64..96 {
         for offset in 0..16 {
             for transparent in [Some(0), Some(n - 1), None] {
@@ -546,7 +546,7 @@ fn fused_luma_rounding_and_unaligned_tails() {
 #[test]
 fn rgba_decode_and_append_match_two_pass_conversion() {
     use ignite_render::convert::{append_rgba8, decode_rgba16};
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     for n in 32..=80 {
         for alpha in [0, 65406, 65407, 65535] {
             let mut words = vec![0u16; 3];
@@ -585,7 +585,7 @@ fn rgba_decode_and_append_match_two_pass_conversion() {
 #[test]
 fn vertical_readback_preserves_middle_row_and_guards() {
     use ignite_render::convert::flip_rgba8;
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     for width in 8..=65 {
         for height in 2..=9 {
             let len = width * height * 4;
@@ -608,7 +608,7 @@ fn vertical_readback_preserves_middle_row_and_guards() {
 
 #[test]
 fn unpremultiply_all_channel_alpha_pairs_and_tails() {
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     for swap in [false, true] {
         for opaque in [false, true] {
             let scalar = |bytes: &mut [u8]| {
@@ -653,7 +653,7 @@ fn unpremultiply_all_channel_alpha_pairs_and_tails() {
 #[test]
 fn packed_rows_validate_layout_and_preserve_edges() {
     use ignite_render::convert::pack_rows;
-    let native = ignite_native::pixels::supported() && !ignite_render::reference();
+    let native = ignite_native::pixels::available() && !ignite_render::reference();
     let source: Vec<_> = (0..4096).map(|i| (i * 37) as u8).collect();
     for width in 32..=256 {
         let stride = width + 23;

@@ -135,6 +135,8 @@ fn build_blood(target: &str, host: &str) {
     println!("cargo:rustc-check-cfg=cfg(ignite_blood)");
     println!("cargo:rerun-if-env-changed=SCORCH_BLOOD");
     println!("cargo:rerun-if-changed=blood");
+    println!("cargo:rerun-if-changed=bindings");
+    println!("cargo:rerun-if-changed=../workspace.blood");
     match env::var("SCORCH_BLOOD").as_deref() {
         Err(env::VarError::NotPresent) | Ok("0") => return,
         Ok("1") => {}
@@ -182,6 +184,11 @@ fn build_blood(target: &str, host: &str) {
         .arg(out.join("ignite.h"))
         .arg("-o")
         .arg(out.join("libignite_blood.a")));
+    run(Command::new("blood")
+        .current_dir("bindings")
+        .args(["run", "--offline", "bindings.main", "--"])
+        .arg(out.join("ignite.h"))
+        .arg(out.join("ignite.rs")));
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=ignite_blood");
     println!("cargo:rustc-cfg=ignite_blood");

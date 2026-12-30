@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.pixels
+
+test "conversion plans reject fractional pixels and overflowing allocations" {
+    assert expand_size(0, 0, false) == 0
+    assert expand_size(320, 5, true) == 0
+    assert expand_size(193, 3, false) == 0
+    assert expand_size(63, 1, false) == 0
+    assert expand_size(64, 1, false) == 256
+    assert expand_size(126, 2, true) == 0
+    assert expand_size(128, 2, true) == 256
+    assert expand_size(124, 4, true) == 0
+    assert expand_size(128, 4, true) == 128
+    assert expand_size(std.u64.MAX, 1, true) == 0
+    assert expand_size(std.u64.MAX - 1, 2, true) == 0
+}
+
+test "SVG fill is little endian and respects the opacity and dimension limits" {
+    assert svg_size(0, 5000, 255) == 0
+    assert svg_size(7, 1, 255) == 0
+    assert svg_size(8, 1, 255) == 32
+    assert svg_size(5000, 5000, 255) == 100000000
+    assert svg_size(5001, 1, 255) == 0
+    assert svg_size(1, 5001, 255) == 0
+    assert svg_size(8, 8, 254) == 0
+    let canvas = Vec.filled<u8>(34, 77u8)
+    assert fill(mut canvas[1..33], 0xff1337ac)
+    for i in 0..8 {
+        assert canvas[1 + 4 * i] == 172
+        assert canvas[2 + 4 * i] == 55
+        assert canvas[3 + 4 * i] == 19
+        assert canvas[4 + 4 * i] == 255
+    }
+    assert canvas[0] == 77 && canvas[33] == 77
+    assert opaque(canvas[1..33])
+    canvas[32] = 254
+    assert !opaque(canvas[1..33])
+    assert !opaque(canvas[1..32])
+}
+
+test "every 16-bit sample narrows to the nearest eight-bit channel" {
+    let src = Vec.filled<u16>(65536, 0u16)
+    for i in 0..src.len() { src[i] = i.to_u16() }
+    let dst = Vec.filled<u8>(src.len() * 4, 0u8)
+    assert expand16(src, 1, false, mut dst) == 2
+    for i in 0..src.len() {
+        let rounded = dst[4 * i].to_u64() * 257
+        assert rounded <= i + 128 && i <= rounded + 128
+        assert dst[i * 4] == dst[i * 4 + 1]
+        assert dst[i * 4] == dst[i * 4 + 2]
+        assert dst[i * 4 + 3] == 255
+    }
+}
+
+test "all alpha and channel pairs use round-to-nearest premultiplication" {
+    let pixels = Vec.filled<u8>(256 * 4, 0u8)
+    for a in 0..256 {
+        for value in 0..256 {
+            let at = value * 4
+            pixels[at] = value.to_u8()
+            pixels[at + 1] = 255
+            pixels[at + 2] = 0
+            pixels[at + 3] = a.to_u8()
+        }
+        let result = transform(mut pixels, 1, 1)
+        assert (result == 2) == (a == 255)
+        for value in 0..256 {
+            let at = value * 4
+            let product = value * a
+            let rounded = pixels[at + 2].to_u64() * 255
+            assert product <= rounded + 127 && rounded <= product + 127
+            assert pixels[at] == 0
+            assert pixels[at + 1].to_u64() == a
+            assert pixels[at + 3].to_u64() == a
+        }
+    }
+}
+
+test "unassociation preserves zero alpha lanes before optional opacity" {
+    let data = Vec.filled<u8>(8, 0u8)
+    assert fill(mut data[0..4], 0x00030201)
+    assert fill(mut data[4..8], 0x80402010)
+    assert transform(mut data, 2, 3) == 2
+    assert std.bytes.load_u32_le(data, 0) == 0xff010203
+    assert std.bytes.load_u32_le(data, 4) == 0xff204080
+}
+
+test "invalid layouts and flags do not write even the first pixel" {
+    let data = Vec.filled<u8>(16, 33u8)
+    let src = Vec.filled<u8>(12, 255u8)
+    assert expand8(src, 0, false, mut data) == 0
+    assert expand8(src, 4, true, mut data) == 0
+    assert expand8(src, 3, false, mut data[0..15]) == 0
+    assert !rgb_in_place(mut data[0..15])
+    assert transform(mut data, 3, 0) == 0
+    assert transform(mut data, 1, 4) == 0
+    assert transform(mut data[0..15], 1, 0) == 0
+    assert !fill(mut data[0..15], 0)
+    for x in data { assert x == 33 }
+}
+
+test "in-place RGB expansion agrees with a disjoint buffer" (seed: u64, mut tape: std.Tape) {
+    let count = 1 + tape.pick(181)
+    let src = Vec.filled<u8>(count * 3, 0u8)
+    for i in 0..src.len() { src[i] = tape.pick(256).to_u8() }
+    let actual = Vec.filled<u8>(count * 4 + 2, 19u8)
+    let expected = Vec.filled<u8>(count * 4, 0u8)
+    let _ = std.slice.copy_bytes(mut actual[1..1 + src.len()], src)
+    assert expand8(src, 3, false, mut expected) == 2
+    assert rgb_in_place(mut actual[1..1 + count * 4])
+    assert actual[0] == 19 && actual[count * 4 + 1] == 19
+    for i in 0..expected.len() { assert actual[i + 1] == expected[i] }
+}
+
+test "narrowing precedes alpha association in LA and RGBA" (seed: u64, mut tape: std.Tape) {
+    let count = 1 + tape.pick(103)
+    for channels in [2u64, 4u64] {
+        let wide = Vec.filled<u16>(count * channels, 0u16)
+        let narrow_input = Vec.filled<u8>(count * channels, 0u8)
+        for i in 0..wide.len() {
+            let value = tape.pick(65536)
+            wide[i] = value.to_u16()
+            narrow_input[i] = ((value * 255 + 32767) / 65535).to_u8()
+        }
+        let a = Vec.filled<u8>(count * 4, 0u8)
+        let b = Vec.filled<u8>(count * 4, 255u8)
+        let status = expand16(wide, channels, true, mut a)
+        assert status == expand8(narrow_input, channels, true, mut b)
+        assert (status == 2) == opaque(a)
+        for i in 0..a.len() { assert a[i] == b[i] }
+    }
+}

@@ -31,10 +31,11 @@ on:
       - 'crates/ignite-native/build.rs'
       - 'crates/ignite-native/policy-build.rs'
       - 'crates/ignite-native/blood/**'
+      - 'crates/ignite-native/bindings/**'
       - 'crates/ignite-native/src/**'
       - 'benchmarks/native/*.S'
       - 'benchmarks/fixtures/**'
-      - 'benchmarks/fixture_server.rs'
+      - 'benchmarks/fixture/**'
       - 'assets/icons/**'
       - '.github/workflows/servo-desktop.yml'
   push:
@@ -68,10 +69,11 @@ on:
       - 'crates/ignite-native/build.rs'
       - 'crates/ignite-native/policy-build.rs'
       - 'crates/ignite-native/blood/**'
+      - 'crates/ignite-native/bindings/**'
       - 'crates/ignite-native/src/**'
       - 'benchmarks/native/*.S'
       - 'benchmarks/fixtures/**'
-      - 'benchmarks/fixture_server.rs'
+      - 'benchmarks/fixture/**'
       - 'assets/icons/**'
       - '.github/workflows/servo-desktop.yml'
   workflow_dispatch:
@@ -125,7 +127,7 @@ jobs:
             blood check --offline
             blood lint
             blood test --offline --release
-            blood test --offline --release --seeds 64 -k "each generated request"
+            blood test --offline --release --seeds 64
             blood run --offline --release flow_model.main
           )
           rustup toolchain install stable --profile minimal --component rustfmt
@@ -351,7 +353,7 @@ jobs:
         id: ab_fixture
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
         run: |
-          rustc --edition=2021 -O benchmarks/fixture_server.rs -o /tmp/scorch-fixture
+          (cd benchmarks/fixture && blood build fixture.main --offline --release -o /tmp/scorch-fixture)
           cargo +stable build --manifest-path benchmarks/Cargo.toml --locked --release
           cargo +stable test --manifest-path benchmarks/Cargo.toml --locked
       - name: Compare integrated text backends (Linux)

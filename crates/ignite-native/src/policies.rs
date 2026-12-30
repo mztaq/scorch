@@ -1,38 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Safe host bindings to the request exports in the generated ignite.h.
-use super::call;
+use super::{call, ffi::*};
 use std::sync::Mutex;
 
-#[repr(C)]
-struct Metadata {
-    parser: bool,
-    preload: bool,
-    prefetch: bool,
-}
-#[repr(C)]
-struct CacheKey {
-    partitioned: bool,
-    has_site: bool,
-}
-#[repr(C)]
-struct Body {
-    length: u64,
-    known: bool,
-    encoded: bool,
-}
-
-// Matches ignite_flow_Limits on the supported 64-bit hosts.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct Config {
-    pub max_in_flight: usize,
-    pub max_queued: usize,
-    pub min_per_scope: usize,
-    pub initial_per_scope: usize,
-    pub max_per_scope: usize,
-    pub aging_ms: u64,
-}
-
+pub use super::ffi::Config;
 const _: () = assert!(size_of::<Config>() == 48);
 impl Config {
     pub fn profile(legacy: bool) -> Self {
@@ -43,60 +14,6 @@ impl Default for Config {
     fn default() -> Self {
         Self::profile(true)
     }
-}
-
-unsafe extern "C" {
-    fn ignite_flow_profile(legacy: bool) -> Config;
-    fn ignite_flow_new(
-        active: u64,
-        queued: u64,
-        minimum: u64,
-        initial: u64,
-        maximum: u64,
-        age: u64,
-    ) -> u64;
-    fn ignite_flow_free(h: u64) -> u64;
-    fn ignite_flow_submit(
-        h: u64,
-        p: *const u8,
-        n: usize,
-        o: *const u8,
-        m: usize,
-        priority: u64,
-        now: u64,
-        direct: u64,
-        id: *mut u64,
-    ) -> u64;
-    fn ignite_flow_dispatch(h: u64, now: u64, id: *mut u64) -> u64;
-    fn ignite_flow_counts(h: u64, queued: *mut u64, active: *mut u64) -> u64;
-    fn ignite_flow_limit(
-        h: u64,
-        p: *const u8,
-        n: usize,
-        o: *const u8,
-        m: usize,
-        limit: *mut u64,
-    ) -> u64;
-    fn ignite_flow_finish(h: u64, id: u64, event: u64) -> u64;
-    fn ignite_guard_new(block: *const u8, n: usize, allow: *const u8, m: usize) -> u64;
-    fn ignite_guard_free(h: u64) -> bool;
-    fn ignite_guard_blocks(h: u64, site: *const u8, n: usize, target: *const u8, m: usize) -> bool;
-    fn ignite_recall_new(private: bool) -> u64;
-    fn ignite_recall_free(h: u64) -> bool;
-    fn ignite_recall_predict(
-        h: u64,
-        key: u64,
-        url: *const u8,
-        n: usize,
-        hinted: bool,
-        now: u64,
-    ) -> bool;
-    fn ignite_priority(node: u64, meta: *const Metadata) -> u64;
-    fn ignite_cache_store(key: *const CacheKey) -> bool;
-    fn ignite_cache_url_disk(partitioned: bool) -> bool;
-    fn ignite_memory_budget(private: bool, variants: *mut u64, max_body: *mut u64) -> u64;
-    fn ignite_memory_admits(max_body: u64, body: *const Body) -> bool;
-    fn ignite_memory_victim(flags: *const u8, n: usize) -> u64;
 }
 
 // SAFETY throughout: call registers the thread and checks the trap record.

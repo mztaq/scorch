@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.surface
+
+// Check extents with division before computing any offset. A cropped view
+// may end immediately after the last visible pixel, with no trailing padding.
+priv fn fits(size: u64, row: u64, rows: u64, stride: u64) -> bool {
+    row > 0 && rows > 0 && stride >= row && size >= row &&
+        rows - 1 <= (size - row) / stride
+}
+
+@export("ignite_copy_rect")
+pub fn copy_rect(src: [u8], mut dst: [u8], row: u64, rows: u64,
+                 src_stride: u64, dst_stride: u64) -> bool {
+    if !fits(src.len(), row, rows, src_stride) ||
+       !fits(dst.len(), row, rows, dst_stride) { return false }
+    for y in 0..rows {
+        let at = y * src_stride
+        let to = y * dst_stride
+        let _ = std.slice.copy_bytes(mut dst[to..to + row], src[at..at + row])
+    }
+    true
+}
+
+@export("ignite_flip_rows")
+pub fn flip(mut bytes: [u8], stride: u64) -> bool {
+    if stride == 0 || stride % 4 != 0 || bytes.len() % stride != 0 { return false }
+    let rows = bytes.len() / stride
+    if rows < 2 { return false }
+    for y in 0..(rows / 2) {
+        let a = y * stride
+        let b = (rows - 1 - y) * stride
+        for x in 0..(stride / 4) {
+            let first = a + x * 4
+            let last = b + x * 4
+            let top = std.bytes.load_u32_le(bytes, first)
+            let bottom = std.bytes.load_u32_le(bytes, last)
+            std.bytes.store_u32_le_slice(mut bytes, first, bottom)
+            std.bytes.store_u32_le_slice(mut bytes, last, top)
+        }
+    }
+    true
+}
+
+// Read the lower-right input sample for each output pixel. This is the
+// nearest-neighbor sample center used by Servo for an exact 2:1 reduction.
+@export("ignite_half")
+pub fn half(src: [u8], mut dst: [u8], width: u64) -> bool {
+    if width == 0 || dst.len() == 0 || dst.len() % 4 != 0 ||
+       dst.len() / 4 % width != 0 || src.len() % 4 != 0 ||
+       src.len() / 4 != dst.len() { return false }
+    let rows = dst.len() / 4 / width
+    for y in 0..rows {
+        let start = (2 * y + 1) * width * 8
+        for x in 0..width {
+            let pixel = std.bytes.load_u32_le(src, start + x * 8 + 4)
+            std.bytes.store_u32_le_slice(mut dst, (y * width + x) * 4, pixel)
+        }
+    }
+    true
+}
+
+priv fn duplicate_row(src: [u8], mut dst: [u8]) {
+    for x in 0..(src.len() / 4) {
+        let pixel = std.bytes.load_u32_le(src, x * 4).to_u64()
+        let pair = pixel | (pixel << 32)
+        std.bytes.store_u64_le_slice(mut dst, x * 8, pair)
+    }
+}
+
+@export("ignite_duplicate")
+pub fn duplicate(src: [u8], mut dst: [u8]) -> bool {
+    if src.len() % 4 != 0 || dst.len() % 8 != 0 || dst.len() / 2 != src.len() {
+        return false
+    }
+    duplicate_row(src, mut dst)
+    true
+}
+
+@export("ignite_double")
+pub fn double(src: [u8], mut dst: [u8], width: u64) -> bool {
+    if width == 0 || src.len() == 0 || src.len() % 4 != 0 ||
+       src.len() / 4 % width != 0 || dst.len() % 4 != 0 ||
+       dst.len() / 4 != src.len() { return false }
+    let stride = width * 4
+    let row = stride * 2
+    for y in 0..(src.len() / stride) {
+        let at = y * stride
+        let to = y * row * 2
+        duplicate_row(src[at..at + stride], mut dst[to..to + row])
+        std.slice.copy_within(mut dst, to + row, to, row)
+    }
+    true
+}
+
+// Validate the allocation before the host reserves storage. Prove the
+// last visible row fits before multiplying, even for a hostile stride.
+@export("ignite_pack_size")
+pub fn pack_size(length: u64, row: u64, rows: u64, stride: u64) -> u64 {
+    if rows < 4 || row < 32 || row > 256 { return 0 }
+    if row < 128 && stride % 4096 == 0 { return 0 }
+    if !fits(length, row, rows, stride) { return 0 }
+    row * rows
+}
+
+// Width and height describe the smaller surface in either direction.
+// The 2:1 limit keeps half-pixel centers exact in Servo's f32 sampler.
+// A 1:2 expansion is limited to 64 MiB of input.
+@export("ignite_scale_size")
+pub fn scale_size(length: u64, width: u64, height: u64, reduce: bool) -> u64 {
+    if width < 8 || height == 0 { return 0 }
+    if reduce {
+        if width > 8388608 || height > 8388608 { return 0 }
+        let bytes = width * height * 4
+        if length != bytes * 4 { return 0 }
+        return bytes
+    }
+    if length > 67108864 || length % 4 != 0 { return 0 }
+    let pixels = length / 4
+    if pixels % width != 0 || pixels / width != height { return 0 }
+    length * 4
+}

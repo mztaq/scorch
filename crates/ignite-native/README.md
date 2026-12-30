@@ -41,9 +41,18 @@ in Rust. The assembly download helper is independent.
 - It handles HTML byte and token searches, changed row bounds, common prefixes,
   byte counts, histograms and UTF-16 lengths when the associated assembly
   routine is unavailable or the input is below its dispatch threshold.
+- Blood handles portable image expansion and alpha conversion, packed
+  palette indices, tagged RGBA8 PNG scanlines, SVG fills, strided copies,
+  vertical flips and exact 2× resampling. These operations prefer the
+  existing assembly path where one is available. The PNG kernels have
+  AVX2 and Blood implementations.
 - The adapter borrows Rust slices synchronously. Each thread registers once
   with Blood, checks the trap status after each export and unregisters at exit.
-  The generated C header lives in the Cargo build output as `ignite.h`.
+  The SDK writes `ignite.h` in Cargo's output directory. The [Blood
+  binding generator](bindings) reads that header and writes `ignite.rs`
+  beside it. The image wrappers pair each pointer with the corresponding
+  slice length. The generator accepts the pinned SDK's declaration format
+  and rejects unsupported types. Keep the SDK and generator in sync.
 
 For native Linux GNU (x86-64 or ARM64) or Apple Silicon builds, put the extracted
 [Blood 0.0.28 SDK](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
