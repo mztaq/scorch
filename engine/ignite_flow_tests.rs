@@ -9,6 +9,12 @@ use ignite_network::{Config, Outcome, Priority, Scope};
 use net::ignite_flow::FlowGate;
 use tokio::time::timeout;
 
+#[test]
+fn ignite_flow_backend_matches_build() {
+    let requested = std::env::var_os("SCORCH_BLOOD").is_some_and(|value| value == "1");
+    assert_eq!(ignite_network::USES_BLOOD, requested);
+}
+
 // Poll exactly once without enabling extra futures crate features.
 fn assert_pending<F: Future>(future: Pin<&mut F>) {
     let mut context = Context::from_waker(Waker::noop());

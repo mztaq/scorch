@@ -1,0 +1,30 @@
+name: Set up the Ignite Blood SDK
+description: Verify the pinned SDK and select Blood for subsequent Cargo builds.
+runs:
+  using: composite
+  steps:
+    - name: Install Blood 0.0.28
+      shell: bash
+      run: |
+        set -eo pipefail
+        sdk="$RUNNER_TEMP/ignite-blood"
+        mkdir -p "$sdk"
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64)
+            platform=linux-x86_64
+            digest=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
+          Linux-ARM64)
+            platform=linux-arm64
+            digest=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
+          macOS-ARM64)
+            platform=macos-arm64
+            digest=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
+          *) exit 1 ;;
+        esac
+        curl -fsSL --retry 3 -o "$sdk/blood.tgz" "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-$platform.tar.gz"
+        echo "$digest  $sdk/blood.tgz" | shasum -a 256 -c -
+        tar xzf "$sdk/blood.tgz" -C "$sdk"
+        echo "$sdk" >> "$GITHUB_PATH"
+        echo "SCORCH_BLOOD=1" >> "$GITHUB_ENV"
+        export PATH="$sdk:$PATH" SCORCH_BLOOD=1
+        blood --version

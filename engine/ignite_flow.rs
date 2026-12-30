@@ -127,15 +127,7 @@ impl FlowGate {
     }
 
     pub fn profile_config(legacy: bool) -> Config {
-        if legacy {
-            Config::default()
-        } else {
-            Config {
-                initial_per_scope: 16,
-                max_per_scope: 24,
-                ..Config::default()
-            }
-        }
+        Config::profile(legacy)
     }
 
     pub fn with_config(config: Config) -> Self {

@@ -1,8 +1,12 @@
 [package]
+build = "../ignite-native/policy-build.rs"
 name = "ignite-memory"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+ignite-native = { path = "../ignite-native", default-features = false }
 
 [lints]
 workspace = true

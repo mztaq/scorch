@@ -140,3 +140,13 @@ test "each generated request owns at most one permit" (seed: u64, mut tape: std.
     for id in waiting.items_view() { assert s.cancel(id) }
     assert s.limit(a).is_none() && s.limit(b).is_none()
 }
+
+test "browser window leaves global caps and aging unchanged" {
+    let base = profile(true)
+    let browser = profile(false)
+    assert base.initial == 4 && base.maximum == 6
+    assert browser.initial == 16 && browser.maximum == 24
+    assert browser.active == base.active && browser.active == 32
+    assert browser.queued == base.queued && browser.queued == 1024
+    assert browser.minimum == base.minimum && browser.aging_ms == base.aging_ms
+}

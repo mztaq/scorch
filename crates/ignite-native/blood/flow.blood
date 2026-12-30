@@ -3,7 +3,7 @@ namespace ignite.flow
 
 // The transport supplies canonical keys and a monotonic clock. Each browsing
 // context owns its own scheduler, including private windows.
-@derive(Copy)
+@repr(C) @derive(Copy)
 pub struct Limits {
     active: u64 = 32
     queued: u64 = 1024
@@ -11,6 +11,13 @@ pub struct Limits {
     initial: u64 = 4
     maximum: u64 = 6
     aging_ms: u64 = 500
+}
+
+// The browser uses the wider initial window. Keep the original limits for
+// deterministic comparison runs and the generic scheduler constructor.
+@export("ignite_flow_profile")
+pub fn profile(legacy: bool) -> Limits {
+    if legacy { Limits {} } else { Limits { initial: 16, maximum: 24 } }
 }
 
 @derive(Eq, Hash)

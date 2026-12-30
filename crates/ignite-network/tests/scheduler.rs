@@ -168,3 +168,41 @@ fn immediate_admission_respects_caps_queue_and_congestion() {
     assert_eq!(s.in_flight(), 4);
     assert_eq!(s.queued(), 0);
 }
+
+#[test]
+fn permits_and_payloads_survive_worker_handoffs() {
+    let a = scope("site", "https://cdn.test:443");
+    let mut s = scheduler();
+    let held = s.try_admit(a.clone()).unwrap();
+    let first = s.enqueue(a.clone(), Priority::Background, 10).unwrap();
+    let next = s.enqueue(a.clone(), Priority::Critical, 11).unwrap();
+    let mut s = std::thread::spawn(move || {
+        let d = s.dispatch(12).unwrap();
+        assert_eq!(d.id, next);
+        assert_eq!(d.priority, Priority::Critical);
+        assert_eq!(d.scope, scope("site", "https://cdn.test:443"));
+        assert!(s.complete(held, Outcome::Congested));
+        assert!(s.dispatch(13).is_none());
+        assert!(s.complete(next, Outcome::Cancelled));
+        s
+    })
+    .join()
+    .unwrap();
+    let d = s.dispatch(14).unwrap();
+    assert_eq!(d.id, first);
+    assert_eq!(d.scope, a);
+    assert_eq!(d.priority, Priority::Background);
+    assert!(s.complete(first, Outcome::OtherFailure));
+    assert_eq!(s.scope_limit(&a), None);
+    assert_eq!((s.queued(), s.in_flight()), (0, 0));
+}
+
+#[test]
+fn browser_profile_preserves_global_limits_and_age() {
+    let c = Config::profile(false);
+    assert_eq!((c.initial_per_scope, c.max_per_scope), (16, 24));
+    assert_eq!((c.max_in_flight, c.max_queued), (32, 1024));
+    assert_eq!((c.min_per_scope, c.aging_ms), (1, 500));
+    let legacy = Config::profile(true);
+    assert_eq!((legacy.initial_per_scope, legacy.max_per_scope), (4, 6));
+}

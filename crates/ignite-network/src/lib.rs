@@ -6,6 +6,13 @@
 
 use std::collections::HashMap;
 
+#[cfg(ignite_blood)]
+mod blood;
+#[cfg(ignite_blood)]
+pub use blood::Scheduler;
+
+pub const USES_BLOOD: bool = cfg!(ignite_blood);
+
 /// Opaque canonical keys supplied by the engine, never raw page input.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Scope {
@@ -34,6 +41,10 @@ pub enum Outcome {
     Cancelled,
 }
 
+#[cfg(ignite_blood)]
+pub use ignite_native::portable::policies::Config;
+
+#[cfg(not(ignite_blood))]
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     pub max_in_flight: usize,
@@ -44,6 +55,22 @@ pub struct Config {
     pub aging_ms: u64,
 }
 
+#[cfg(not(ignite_blood))]
+impl Config {
+    pub fn profile(legacy: bool) -> Self {
+        if legacy {
+            Config::default()
+        } else {
+            Config {
+                initial_per_scope: 16,
+                max_per_scope: 24,
+                ..Config::default()
+            }
+        }
+    }
+}
+
+#[cfg(not(ignite_blood))]
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -75,12 +102,14 @@ pub struct Dispatch {
     pub priority: Priority,
 }
 
+#[cfg(not(ignite_blood))]
 #[derive(Debug)]
 struct Pending {
     request: Dispatch,
     enqueued_ms: u64,
 }
 
+#[cfg(not(ignite_blood))]
 #[derive(Debug)]
 struct ScopeState {
     limit: usize,
@@ -89,6 +118,7 @@ struct ScopeState {
     successes: usize,
 }
 
+#[cfg(not(ignite_blood))]
 #[derive(Debug)]
 pub struct Scheduler {
     config: Config,
@@ -98,6 +128,7 @@ pub struct Scheduler {
     scopes: HashMap<Scope, ScopeState>,
 }
 
+#[cfg(not(ignite_blood))]
 impl Scheduler {
     pub fn new(config: Config) -> Result<Self, ConfigError> {
         if config.max_in_flight == 0

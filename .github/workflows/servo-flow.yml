@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - '.github/actions/servo-linux/action.yml'
+      - '.github/actions/setup-blood/action.yml'
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
@@ -15,12 +16,15 @@ on:
       - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
       - 'crates/scorch-overlay/**'
+      - 'crates/workspace.blood'
+      - 'crates/ignite-native/**'
       - 'crates/ignite-network/**'
       - '.github/workflows/servo-flow.yml'
   push:
     branches: [main]
     paths:
       - '.github/actions/servo-linux/action.yml'
+      - '.github/actions/setup-blood/action.yml'
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
@@ -33,6 +37,8 @@ on:
       - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
       - 'crates/scorch-overlay/**'
+      - 'crates/workspace.blood'
+      - 'crates/ignite-native/**'
       - 'crates/ignite-network/**'
       - '.github/workflows/servo-flow.yml'
   workflow_dispatch:
@@ -125,6 +131,8 @@ jobs:
             grep -F 'Scorch Render: fused Rgba16' "$RUNNER_TEMP/rgb.log"
             grep -F 'Scorch Render: fused animated RGBA8' "$RUNNER_TEMP/rgb.log"
           fi
+      - name: Set up Blood for Servo networking
+        uses: ./.github/actions/setup-blood
       - name: Build real net crate and run Flow, Recall, H2, Guard, Graph and cache tests
         env:
           SCORCH_EXPERIMENTAL_FLOW: "1"
@@ -137,4 +145,7 @@ jobs:
           SCORCH_GUARD_ALLOW_SITES: news.test
         working-directory: upstream-servo
         run: |
-          cargo test --locked -p servo-net --test main --release -- ignite_flow_ image_cache::
+          set -eo pipefail
+          test "$SCORCH_BLOOD" = 1
+          cargo test --locked -p servo-net --test main --release -- ignite_flow_ image_cache:: 2>&1 | tee "$RUNNER_TEMP/flow.log"
+          grep -F 'ignite_flow_backend_matches_build ... ok' "$RUNNER_TEMP/flow.log"

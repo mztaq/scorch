@@ -1,6 +1,6 @@
 # Ignite Flow: request admission v1 (experimental)
 
-The dependency-free policy in `crates/ignite-network` is now connected to the pinned Servo HTTP fetch path by the overlay in `engine/ignite_flow.rs`. It is opt-in: set `SCORCH_EXPERIMENTAL_FLOW=1` before launching the experimental browser. Unset it to use Servo’s existing admission behavior.
+The overlay in `engine/ignite_flow.rs` connects `crates/ignite-network` to Servo's HTTP fetch path. Set `SCORCH_EXPERIMENTAL_FLOW=1` before launching to enable request scheduling. Leave it unset to keep Servo's default admission behavior.
 
 ## Behavior
 
@@ -40,10 +40,27 @@ work at 70 ms. These are fixed inputs and model results, not website timings.
 
 ### Host integration
 
-The Servo fetch adapter still calls the Rust scheduler. Run
-`cargo test -p ignite-network` from the repository root to test that path.
-The Blood archive exposes a separate interface for a host that owns the
-transport. Use one scheduler per context and serialize access to its handle.
+Set `SCORCH_BLOOD=1` at build time on a supported host to route Flow, Graph,
+Recall, Guard, Cache and Memory through the Blood library. Linux and Apple
+Silicon desktop CI select it. Other builds default to the Rust implementations.
+The [runtime switches](ignite-runtime.md) are independent of the build setting.
+Servo still owns HTTP, security checks, partition identities, asynchronous
+waiters, cancellation acknowledgements and the request payloads. Assembly
+downloads run separately.
+
+Run both adapters against the same tests from the repository root with the
+[SDK installed](../crates/ignite-native/README.md#blood-backend).
+
+```sh
+SCORCH_BLOOD=1 cargo test --release --workspace
+SCORCH_BLOOD=0 cargo test --release --workspace
+```
+
+The Servo Flow workflow builds the real network crate with Blood enabled and
+checks which scheduler the test binary linked. It exercises request windows,
+cancellation, independent partitions, HTTP/2, metadata, cache and Guard.
+
+For direct library callers, use one scheduler per context and serialize access to its handle.
 Register each calling thread with `blood_thread_enter`, check
 `blood_last_trap_code` after every call and call `blood_thread_leave` on exit.
 
