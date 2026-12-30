@@ -41,13 +41,10 @@ pub fn indexed_png(
         return None;
     }
     let mut palette = [0u32; 256];
-    for (i, &[r, g, b]) in colors.iter().enumerate() {
-        let a = alpha.get(i).copied().unwrap_or(255);
-        let scale = |c: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
-        palette[i] = u32::from_le_bytes([scale(r), scale(g), scale(b), a]);
-    }
+    let all_opaque =
+        ignite_native::portable::prepare_palette(rgb, alpha, &mut palette[..colors.len()]);
     let bytes = pixels::indexed_png(input, width, depth, &palette[..colors.len()])?;
-    let opaque = alpha.iter().all(|&a| a == 255) || pixels::svg_opaque(&bytes);
+    let opaque = all_opaque || pixels::svg_opaque(&bytes);
     Some((bytes, opaque))
 }
 

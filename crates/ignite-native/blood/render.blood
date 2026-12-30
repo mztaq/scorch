@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite
+
+@export("ignite_workers")
+pub fn workers(limit: u64, cpus: u64) -> u64 {
+    if cpus <= 1 || limit == 0 { return 1 }
+    if limit < cpus { limit } else { cpus - 1 }
+}
+
+@export("ignite_delay")
+pub fn delay(phase: u64, period: u64) -> u64 {
+    assert phase < period
+    let remaining = period - phase
+    if remaining < period / 4 { period / 4 } else { remaining }
+}
+
+// Output uses RGBA byte order. Missing alpha entries are opaque.
+@export("ignite_palette")
+pub fn palette(rgb: [u8], alpha: [u8], mut rgba: [u8]) -> u64 {
+    let colors = rgb.len() / 3
+    assert rgb.len() % 3 == 0 && colors <= 256 && alpha.len() <= colors
+    assert rgba.len() == colors * 4
+    let opaque = 1u64
+    for i in 0..colors {
+        let a = if i < alpha.len() { alpha[i] } else { 255u8 }
+        if a != 255 { opaque = 0 }
+        for c in 0..3 {
+            let value = rgb[i * 3 + c].to_u32() * a.to_u32()
+            rgba[i * 4 + c] = ((value + 127) / 255).to_u8()
+        }
+        rgba[i * 4 + 3] = a
+    }
+    opaque
+}
+
+// Horizontal half-open byte bounds across one or more rows. The caller
+// supplies equally sized frames and a nonzero stride dividing their size.
+@export("ignite_edges")
+pub fn edges(old: [u8], new: [u8], stride: u64, mut left: u64) -> u64 {
+    assert old.len() == new.len() && stride > 0 && old.len() % stride == 0
+    left = stride
+    let right = 0u64
+    for row in 0..(old.len() / stride) {
+        let base = row * stride
+        for x in 0..left {
+            if old[base + x] != new[base + x] {
+                left = x
+                break
+            }
+        }
+        for j in 0..(stride - right) {
+            let x = stride - 1 - j
+            if old[base + x] != new[base + x] {
+                right = x + 1
+                break
+            }
+        }
+        if left == 0 && right == stride { break }
+    }
+    right
+}

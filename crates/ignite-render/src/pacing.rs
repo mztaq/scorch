@@ -8,7 +8,7 @@ pub fn next_delay(elapsed: Duration, period: Duration) -> Duration {
     let nanos = u64::try_from(period.as_nanos()).expect("frame period exceeds u64 nanoseconds");
     assert!(nanos > 0);
     let phase = (elapsed.as_nanos() % u128::from(nanos)) as u64;
-    Duration::from_nanos(nanos - phase).max(period / 4)
+    Duration::from_nanos(ignite_native::portable::frame_delay(phase, nanos))
 }
 
 #[cfg(test)]

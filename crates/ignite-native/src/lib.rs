@@ -3,12 +3,16 @@
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg_attr(ignite_blood, path = "blood.rs")]
+pub mod portable;
+
 pub mod pixels;
 pub mod scan;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {
     Rust,
+    Blood,
     Assembly,
     Avx2,
     Avx512,
@@ -20,6 +24,7 @@ impl Backend {
     pub fn available(self) -> bool {
         match self {
             Self::Rust => true,
+            Self::Blood => cfg!(ignite_blood),
             Self::Assembly => cfg!(ignite_native_x86),
             Self::Avx2 => avx2_available(),
             Self::Avx512 => avx512_available(),
@@ -280,6 +285,8 @@ mod ffi {
 pub fn count_with(backend: Backend, data: &[u8], needle: u8) -> Option<usize> {
     match backend {
         Backend::Rust => Some(count_rust(data, needle)),
+        #[cfg(ignite_blood)]
+        Backend::Blood => Some(portable::count(data, needle)),
         #[cfg(ignite_native_x86)]
         Backend::Assembly => Some(ffi::assembly(data, needle)),
         #[cfg(ignite_native_x86)]
@@ -301,6 +308,8 @@ pub fn selected_backend() -> Backend {
         Backend::Assembly
     } else if neon_available() {
         Backend::Neon
+    } else if cfg!(ignite_blood) {
+        Backend::Blood
     } else {
         Backend::Rust
     }
@@ -326,6 +335,8 @@ pub fn count_byte(data: &[u8], needle: u8) -> usize {
 pub const fn histogram_backend() -> Backend {
     if cfg!(any(ignite_native_x86, ignite_native_neon)) {
         Backend::Assembly
+    } else if cfg!(ignite_blood) {
+        Backend::Blood
     } else {
         Backend::Rust
     }
@@ -341,7 +352,11 @@ pub fn histogram(data: &[u8]) -> [usize; 256] {
     {
         ffi::histogram(data)
     }
-    #[cfg(not(any(ignite_native_x86, ignite_native_neon)))]
+    #[cfg(all(ignite_blood, not(any(ignite_native_x86, ignite_native_neon))))]
+    {
+        portable::histogram(data)
+    }
+    #[cfg(not(any(ignite_blood, ignite_native_x86, ignite_native_neon)))]
     {
         let mut bins = [0; 256];
         for &byte in data {
@@ -359,7 +374,11 @@ pub fn common_prefix(a: &[u8], b: &[u8]) -> usize {
             return size;
         }
     }
-    prefix_asm(a, b).unwrap_or_else(|| prefix_rust(a, b))
+    #[cfg(ignite_blood)]
+    let fallback = portable::prefix;
+    #[cfg(not(ignite_blood))]
+    let fallback = prefix_rust;
+    prefix_asm(a, b).unwrap_or_else(|| fallback(a, b))
 }
 
 /// Explicit portable prefix comparison for differential tests and benchmarks.
@@ -423,6 +442,8 @@ pub fn prefix_avx512(a: &[u8], b: &[u8]) -> Option<usize> {
 pub fn utf16_len_with(backend: Backend, text: &str) -> Option<usize> {
     match backend {
         Backend::Rust => Some(text.encode_utf16().count()),
+        #[cfg(ignite_blood)]
+        Backend::Blood => Some(portable::utf16(text)),
         #[cfg(ignite_native_x86)]
         Backend::Avx2 => ffi::utf16_avx2(text),
         #[cfg(ignite_native_x86)]
@@ -440,6 +461,8 @@ fn detect_utf16_backend() -> Option<Backend> {
     }
     if neon_available() {
         Some(Backend::Neon)
+    } else if cfg!(ignite_blood) {
+        Some(Backend::Blood)
     } else {
         None
     }

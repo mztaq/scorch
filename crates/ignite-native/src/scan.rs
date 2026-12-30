@@ -96,7 +96,7 @@ pub fn find(data: &[u8], needle: u8) -> Option<usize> {
         let n = ffi::find(data, needle);
         return (n < data.len()).then_some(n);
     }
-    data.iter().position(|&b| b == needle)
+    crate::portable::find(data, needle)
 }
 
 /// First HTML space character or '>'. Slash and '=' belong to unquoted values.
@@ -106,14 +106,13 @@ pub fn html_end(data: &[u8]) -> Option<usize> {
         let n = ffi::html_end(data);
         return (n < data.len()).then_some(n);
     }
-    data.iter()
-        .position(|b| b.is_ascii_whitespace() || *b == b'>')
+    crate::portable::html_end(data)
 }
 
 /// Leave encoding declarations, BOMs and non-ASCII sheets to Stylo.
 /// The loader separately checks the transport encoding.
 pub fn ascii_css(data: &[u8]) -> Option<&str> {
-    if data.len() < 128 || data[..8].eq_ignore_ascii_case(b"@charset") {
+    if !crate::portable::css_candidate(data) {
         return None;
     }
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
@@ -131,9 +130,7 @@ pub fn changed_span(a: &[u8], b: &[u8]) -> Option<(usize, usize)> {
         let packed = ffi::span(a, b);
         return (packed != 0).then_some((packed as u32 as usize, (packed >> 32) as usize));
     }
-    let first = a.iter().zip(b).position(|(x, y)| x != y)?;
-    let last = a.iter().zip(b).rposition(|(x, y)| x != y)?;
-    Some((first, last + 1))
+    crate::portable::edges(a, b, a.len())
 }
 
 /// Half-open horizontal byte bounds over all changed rows of two strips.
@@ -145,17 +142,7 @@ pub fn strip_edges(a: &[u8], b: &[u8], stride: usize) -> Option<(usize, usize)> 
         let packed = ffi::edges(a, b, stride);
         return (packed != 0).then_some((packed as u32 as usize, (packed >> 32) as usize));
     }
-    let (mut left, mut right) = (stride, 0);
-    for (old, new) in a.chunks_exact(stride).zip(b.chunks_exact(stride)) {
-        if let Some((start, end)) = changed_span(old, new) {
-            left = left.min(start);
-            right = right.max(end);
-            if left == 0 && right == stride {
-                break;
-            }
-        }
-    }
-    (right != 0).then_some((left, right))
+    crate::portable::edges(a, b, stride)
 }
 
 #[cfg(test)]

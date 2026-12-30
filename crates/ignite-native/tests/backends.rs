@@ -6,6 +6,7 @@ fn compare(data: &[u8], needle: u8) {
     assert_eq!(count_byte(data, needle), expected);
     for backend in [
         Backend::Rust,
+        Backend::Blood,
         Backend::Assembly,
         Backend::Avx2,
         Backend::Avx512,
@@ -137,7 +138,12 @@ fn utf16_lengths_match_standard_library() {
             let text = seed.repeat(n);
             let expected = text.encode_utf16().count();
             assert_eq!(utf16_len_with(Backend::Rust, &text), Some(expected));
-            for backend in [Backend::Avx2, Backend::Avx512, Backend::Neon] {
+            for backend in [
+                Backend::Avx2,
+                Backend::Avx512,
+                Backend::Neon,
+                Backend::Blood,
+            ] {
                 if let Some(actual) = utf16_len_with(backend, &text) {
                     assert_eq!(actual, expected);
                 }
@@ -152,4 +158,59 @@ fn utf16_lengths_match_standard_library() {
         }
     }
     assert_eq!(utf16_len_accelerated("short"), None);
+}
+
+#[test]
+fn portable_palette_matches_each_alpha_and_channel() {
+    use ignite_native::portable::prepare_palette;
+    let rgb: Vec<_> = (0..=255u8)
+        .flat_map(|c| [c, 255 - c, c.rotate_left(3)])
+        .collect();
+    let mut palette = [0u32; 256];
+    for a in 0..=255u8 {
+        assert_eq!(prepare_palette(&rgb, &[a; 256], &mut palette), a == 255);
+        for (pixel, color) in palette.iter().zip(rgb.as_chunks::<3>().0) {
+            let scale = |n: u8| ((u32::from(n) * u32::from(a) + 127) / 255) as u8;
+            assert_eq!(
+                pixel.to_le_bytes(),
+                [scale(color[0]), scale(color[1]), scale(color[2]), a]
+            );
+        }
+    }
+    assert!(!prepare_palette(&rgb, &[0], &mut palette));
+    assert_eq!(palette[0], 0);
+    assert_eq!(palette[1].to_le_bytes(), [1, 254, 8, 255]);
+}
+
+#[cfg(ignite_blood)]
+#[test]
+fn blood_dispatch_and_thread_lifetime() {
+    use ignite_native::{histogram_backend, portable, utf16_len_with};
+    assert!(Backend::Blood.available());
+    if !cfg!(any(ignite_native_x86, ignite_native_neon)) {
+        assert_eq!(selected_backend(), Backend::Blood);
+        assert_eq!(histogram_backend(), Backend::Blood);
+    }
+    std::thread::scope(|scope| {
+        for lane in 0..16 {
+            scope.spawn(move || {
+                let text = "a🙂漢".repeat(64 + lane);
+                for _ in 0..100 {
+                    assert_eq!(
+                        utf16_len_with(Backend::Blood, &text),
+                        Some(text.encode_utf16().count())
+                    );
+                    assert_eq!(
+                        count_with(Backend::Blood, text.as_bytes(), b'a'),
+                        Some(64 + lane)
+                    );
+                    assert_eq!(
+                        portable::render_workers(usize::MAX, lane),
+                        lane.saturating_sub(1).max(1)
+                    );
+                    assert_eq!(portable::frame_delay(u64::MAX - 1, u64::MAX), u64::MAX / 4);
+                }
+            });
+        }
+    });
 }

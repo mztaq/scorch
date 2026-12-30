@@ -4,7 +4,7 @@
 pub use ignite_native::Backend;
 
 /// Default byte-count implementation: handwritten AVX-512, AVX2, SSE2 or NEON on supported native
-/// builds, with portable Rust on unsupported platforms or feature opt-out.
+/// builds, with a portable Blood or Rust fallback.
 pub fn count_byte(data: &[u8], needle: u8) -> usize {
     ignite_native::count_byte(data, needle)
 }
@@ -38,9 +38,7 @@ pub const fn prefix_is_native() -> bool {
 
 /// Leave one logical CPU for script, input and compositing when possible.
 /// Never increase Servo's selected worker count or request Rayon's automatic mode.
-pub fn render_workers(servo_limit: usize, logical_cpus: usize) -> usize {
-    servo_limit.min(logical_cpus.saturating_sub(1)).max(1)
-}
+pub use ignite_native::portable::render_workers;
 
 #[cfg(test)]
 mod tests {

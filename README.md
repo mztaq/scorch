@@ -1,6 +1,6 @@
 # Scorch
 
-An experimental independent Rust browser powered by Ignite. Our goal is to improve real-world page loading, responsiveness, privacy and efficiency using a pinned Servo engine foundation.
+An experimental browser built with Servo, Blood and handwritten assembly. Our goal is to improve real-world page loading, responsiveness, privacy and efficiency using a pinned Servo engine foundation.
 
 ## Ignite
 
@@ -20,6 +20,8 @@ An experimental independent Rust browser powered by Ignite. Our goal is to impro
 Scorch builds an experimental Servo desktop prototype. Ignite Render batches frame notifications and avoids temporary repaint lists and cursor hit-test copies. Core has a native Unicode text hook and an optional WebRender worker budget. Flow, Graph, Recall, Guard, HTTP memory limits and site-partitioned caching are opt-in. See [runtime controls and limitations](docs/ignite-runtime.md). Launch without a URL for the [experimental Scorch desktop](docs/desktop.md). UI profiles share site data. Experimental packages are not production releases. No overall browser performance advantage has been established.
 
 ## Development
+
+The Linux and Apple Silicon desktop workflows build the [Blood backend](crates/ignite-native/README.md#blood-backend) for Ignite. Servo and the desktop shell still use Rust. Other desktop targets keep their existing Rust and assembly paths.
 
 Install stable Rust with rustfmt and Clippy. Run:
 
