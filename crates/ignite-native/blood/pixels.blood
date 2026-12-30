@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.pixels
+
+// Each conversion returns 0 for an invalid layout, 1 for a translucent
+// image and 2 for an opaque image. Alpha is measured after narrowing.
+priv const INVALID: u64 = 0
+priv const TRANSLUCENT: u64 = 1
+priv const OPAQUE: u64 = 2
+
+priv fn narrow(sample: u16) -> u8 {
+    ((sample.to_u32() + 128) / 257).to_u8()
+}
+
+priv fn associate(value: u8, alpha: u8) -> u8 {
+    let product = value.to_u32() * alpha.to_u32()
+    ((product + 127) / 255).to_u8()
+}
+
+priv fn unassociate(value: u8, alpha: u8) -> u8 {
+    // Servo preserves channel bytes at zero alpha. Its integer cast
+    // truncates to eight bits even for non-premultiplied source bytes.
+    if alpha == 0 { return value }
+    let a = alpha.to_u32()
+    let scaled = (value.to_u32() * 255 + a / 2) / a
+    (scaled & 255).to_u8()
+}
+
+priv fn shape(samples: u64, channels: u64, output: u64) -> bool {
+    channels >= 1 && channels <= 4 && samples != 0 &&
+    samples % channels == 0 && output % 4 == 0 &&
+    samples / channels == output / 4
+}
+
+priv fn emit(mut dst: [u8], at: u64, r: u8, g: u8, b: u8, a: u8, multiply: bool) {
+    if multiply && a != 255 {
+        dst[at] = associate(r, a)
+        dst[at + 1] = associate(g, a)
+        dst[at + 2] = associate(b, a)
+    } else {
+        dst[at] = r
+        dst[at + 1] = g
+        dst[at + 2] = b
+    }
+    dst[at + 3] = a
+}
+
+// Decoder channels are L, LA, RGB or RGBA. Luminance is replicated into
+// all color lanes. Only decoder paths requesting associated alpha scale it.
+@export("ignite_expand8")
+pub fn expand8(src: [u8], channels: u64, multiply: bool, mut dst: [u8]) -> u64 {
+    if !shape(src.len(), channels, dst.len()) { return INVALID }
+    let result = OPAQUE
+    for i in 0..(src.len() / channels) {
+        let start = i * channels
+        let r = src[start]
+        let g = if channels >= 3 { src[start + 1] } else { r }
+        let b = if channels >= 3 { src[start + 2] } else { r }
+        let a = if channels % 2 == 0 { src[start + channels - 1] } else { 255u8 }
+        if a != 255 { result = TRANSLUCENT }
+        emit(mut dst, i * 4, r, g, b, a, multiply)
+    }
+    result
+}
+
+// Narrow each component before multiplication, including alpha. Scaling
+// at full precision and narrowing once gives different low-alpha pixels.
+@export("ignite_expand16")
+pub fn expand16(src: [u16], channels: u64, multiply: bool, mut dst: [u8]) -> u64 {
+    if !shape(src.len(), channels, dst.len()) { return INVALID }
+    let result = OPAQUE
+    for i in 0..(src.len() / channels) {
+        let start = i * channels
+        let r = narrow(src[start])
+        let g = if channels >= 3 { narrow(src[start + 1]) } else { r }
+        let b = if channels >= 3 { narrow(src[start + 2]) } else { r }
+        let a = if channels % 2 == 0 { narrow(src[start + channels - 1]) } else { 255u8 }
+        if a != 255 { result = TRANSLUCENT }
+        emit(mut dst, i * 4, r, g, b, a, multiply)
+    }
+    result
+}
+
+@export("ignite_rgb_in_place")
+pub fn rgb_in_place(mut pixels: [u8]) -> bool {
+    if pixels.len() == 0 || pixels.len() % 4 != 0 { return false }
+    // Only the first 3*n bytes contain input. Work from right to left
+    // and load each triple before overwriting any part of that triple.
+    let n = pixels.len() / 4
+    for offset in 0..n {
+        let i = n - 1 - offset
+        let r = pixels[i * 3]
+        let g = pixels[i * 3 + 1]
+        let b = pixels[i * 3 + 2]
+        pixels[i * 4] = r
+        pixels[i * 4 + 1] = g
+        pixels[i * 4 + 2] = b
+        pixels[i * 4 + 3] = 255
+    }
+    true
+}
+
+// Mode 0 preserves RGB, 1 associates alpha, 2 removes association.
+// Flag bit 0 swaps red/blue. Bit 1 forces alpha to 255 after conversion.
+@export("ignite_transform")
+pub fn transform(mut pixels: [u8], mode: u8, flags: u8) -> u64 {
+    if pixels.len() % 4 != 0 || mode > 2 || flags > 3 { return INVALID }
+    let swap = (flags & 1) != 0
+    let solid = (flags & 2) != 0
+    let result = OPAQUE
+    for i in 0..(pixels.len() / 4) {
+        let base = i * 4
+        let alpha = pixels[base + 3]
+        if alpha != 255 {
+            if !solid { result = TRANSLUCENT }
+            if mode == 1 {
+                for j in 0..3 {
+                    pixels[base + j] = associate(pixels[base + j], alpha)
+                }
+            } else if mode == 2 {
+                for j in 0..3 {
+                    pixels[base + j] = unassociate(pixels[base + j], alpha)
+                }
+            }
+            if solid { pixels[base + 3] = 255 }
+        }
+        if swap { std.slice.swap(mut pixels, base, base + 2) }
+    }
+    result
+}
+
+@export("ignite_opaque")
+pub fn opaque(pixels: [u8]) -> bool {
+    if pixels.len() == 0 || pixels.len() % 4 != 0 { return false }
+    for i in 0..(pixels.len() / 4) {
+        if pixels[i * 4 + 3] != 255 { return false }
+    }
+    true
+}
+
+@export("ignite_fill")
+pub fn fill(mut pixels: [u8], color: u32) -> bool {
+    if pixels.len() == 0 || pixels.len() % 4 != 0 { return false }
+    for i in 0..(pixels.len() / 4) {
+        std.bytes.store_u32_le_slice(mut pixels, i * 4, color)
+    }
+    true
+}
+
+// Enforce the decoder's dispatch thresholds before the host allocates.
+@export("ignite_expand_size")
+pub fn expand_size(count: u64, channels: u64, multiply: bool) -> u64 {
+    if channels == 0 || channels > 4 || count % channels != 0 { return 0 }
+    let pixels = count / channels
+    let minimum = if multiply && channels == 4 { 32u64 } else { 64u64 }
+    if pixels < minimum || pixels > std.u64.MAX / 4 { return 0 }
+    pixels * 4
+}
+
+@export("ignite_svg_size")
+pub fn svg_size(width: u32, height: u32, alpha: u8) -> u64 {
+    if alpha != 255 || width > 5000 || height > 5000 { return 0 }
+    let bytes = width.to_u64() * height.to_u64() * 4
+    if bytes >= 32 { bytes } else { 0 }
+}

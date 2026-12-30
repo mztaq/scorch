@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace fixture
+
+priv const WIDTH: u64 = 1025
+priv const HEIGHT: u64 = 769
+priv const STRIDE: u64 = ((WIDTH * 3 + 3) / 4) * 4
+
+// The odd dimensions exercise both BMP padding and a partial SIMD block.
+// Positive height encodes bottom-up rows. The channels on disk are BGR.
+priv fn bitmap() -> std.bytes.Bytes {
+    let size = 54 + HEIGHT * STRIDE
+    let data = Vec.filled<u8>(size, 0u8)
+    data[0] = 66
+    data[1] = 77
+    std.bytes.store_u32_le_slice(mut data, 2, size.to_u32())
+    std.bytes.store_u32_le_slice(mut data, 10, 54)
+    std.bytes.store_u32_le_slice(mut data, 14, 40)
+    std.bytes.store_u32_le_slice(mut data, 18, WIDTH.to_u32())
+    std.bytes.store_u32_le_slice(mut data, 22, HEIGHT.to_u32())
+    std.bytes.store_u32_le_slice(mut data, 34, (size - 54).to_u32())
+    data[26] = 1
+    data[28] = 24
+    for y in 0..HEIGHT {
+        let row = 54 + y * STRIDE
+        for x in 0..WIDTH {
+            let start = row + 3 * x
+            data[start] = ((x ^ y) & 255).to_u8()
+            data[start + 1] = (y & 255).to_u8()
+            data[start + 2] = (x & 255).to_u8()
+        }
+    }
+    std.bytes.Bytes.from_vec(move data)
+}
+
+priv fn bytes_of(s: str) -> std.bytes.Bytes {
+    let data = std.bytes.Bytes.new()
+    data.push_str(s)
+    data
+}
+
+priv fn icon(n: u64) -> std.bytes.Bytes {
+    let data = bytes_of(r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill=""#)
+    data.push_byte(35)
+    data.push_hex((n * 7919 + 0x123456) & 0xffffff, 6, .Lower)
+    data.push_str("\"/></svg>")
+    data
+}
+
+priv struct Assets {
+    index: std.bytes.Bytes
+    workload: std.bytes.Bytes
+    style: std.bytes.Bytes
+    atlas: std.bytes.Bytes
+    pipeline: std.bytes.Bytes
+    blur: std.bytes.Bytes
+    rgb: std.bytes.Bytes
+    bmp: std.bytes.Bytes
+    icons: Vec<std.bytes.Bytes>
+}
+
+priv fn read_asset(name: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    std.sys.Fs.read_into("benchmarks/fixtures/$name", mut data)?
+    data
+}
+
+// Load fixed names before announcing the port. No request path ever reaches Fs.
+priv fn load_assets() -> Assets needs { std.sys.Fs } fails { std.sys.IoError } {
+    let icons = Vec.new<std.bytes.Bytes>()
+    for n in 0..16 { icons.push(icon(n)) }
+    Assets {
+        index: read_asset("index.html")?
+        workload: read_asset("workload.js")?
+        style: read_asset("style.css")?
+        atlas: read_asset("atlas.html")?
+        pipeline: read_asset("pipeline.html")?
+        blur: read_asset("blur.svg")?
+        rgb: read_asset("rgb.html")?
+        bmp: bitmap()
+        icons: move icons
+    }
+}

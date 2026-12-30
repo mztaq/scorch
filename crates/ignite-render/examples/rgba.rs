@@ -38,14 +38,16 @@ fn measure(src: &[u8], work: &mut [u8], native: bool) -> (bool, f64) {
 }
 
 fn main() {
-    if !ignite_native::pixels::supported() || ignite_render::reference() {
+    if !ignite_native::pixels::available() || ignite_render::reference() {
         println!("Scalar fallback active. No SIMD comparison.");
         return;
     }
     let backend = if ignite_native::neon_available() {
         "NEON"
-    } else {
+    } else if ignite_native::avx2_available() {
         "AVX2"
+    } else {
+        "Blood"
     };
     for kind in ["opaque", "transparent", "mixed", "sparse"] {
         let mut src = vec![0; 1920 * 1080 * 4];

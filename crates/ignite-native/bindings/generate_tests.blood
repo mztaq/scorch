@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace bindings
+
+test "C pointer qualifiers and slice lengths survive generation" {
+    let raw = "extern bool ignite_example(const uint16_t *src_ptr, size_t src_len, uint8_t *out_ptr, size_t out_len);"
+    let expected = "pub(super) fn ignite_example(p0: *const u16, p1: usize, p2: *mut u8, p3: usize) -> bool;\n"
+    assert signature(raw)? == expected
+    assert signature("extern void blood_thread_leave(void);")? ==
+        "pub(super) fn blood_thread_leave();\n"
+    assert signature("extern int32_t blood_thread_enter(void);")? ==
+        "pub(super) fn blood_thread_enter() -> i32;\n"
+}
+
+test "scheduler record keeps header order and public count names" {
+    let header = r#"typedef struct ignite_flow_Limits {
+    uint64_t active;
+    uint64_t queued;
+    uint64_t minimum;
+    uint64_t initial;
+    uint64_t maximum;
+    uint64_t aging_ms;
+} ignite_flow_Limits;
+extern ignite_flow_Limits ignite_flow_profile(bool legacy);"#
+    let output = generate(header)?
+    let fields = r#"pub struct Config {
+pub max_in_flight: usize,
+pub max_queued: usize,
+pub min_per_scope: usize,
+pub initial_per_scope: usize,
+pub max_per_scope: usize,
+pub aging_ms: u64,
+}"#
+    assert std.text.contains(output, fields)
+    assert std.text.contains(output, "fn ignite_flow_profile(p0: bool) -> Config;")
+}
+
+test "runtime declarations stay limited to the embedding hooks" {
+    let header = r#"extern "C" {
+extern const char *blood_last_trap_msg(void);
+extern int32_t blood_last_trap_code(void);
+extern int32_t blood_cdylib_last_trap(void);
+extern void ignite_histogram(uint64_t *bins_ptr, size_t bins_len);"#
+    let output = generate(header)?
+    assert std.text.contains(output, "fn blood_last_trap_code() -> i32;")
+    assert !std.text.contains(output, "blood_last_trap_msg")
+    assert !std.text.contains(output, "blood_cdylib")
+    assert std.text.contains(output, "cfg(not(any(ignite_native_x86, ignite_native_neon)))")
+    assert std.text.contains(output, "p0: *mut u64")
+}
+
+test "unsupported declarations fail instead of producing a guessed ABI" {
+    for header in [
+        "extern bool ignite_sample(const uint8_t **src);",
+        "extern bool ignite_sample(uint8_t *src[3]);",
+        "extern char ignite_sample(void);",
+        "extern void ignite_sample(void x);",
+        "extern void ignite_sample(int32_t id, ...);",
+        "extern void ignite_sample(uint8_t *a) extra;",
+        "extern void ignite_sample(unsigned long x);",
+        "extern void ignite_sample(const uint8_t x);",
+        "typedef struct ignite_retention_Body {\n    uint64_t length;",
+        "typedef struct ignite_unknown {\n} ignite_unknown;",
+        "typedef struct ignite_flow_Limits {\n    bool active;\n} ignite_flow_Limits;"
+    ] {
+        let output = generate(header) ?? ""
+        assert output == ""
+    }
+}
+
+test "image bridge pairs slices and routes the call through trap checking" {
+    let header = "extern bool ignite_half(const uint8_t *src_ptr, size_t src_len, uint8_t *dst_ptr, size_t dst_len, uint64_t width);"
+    let output = generate(header)?
+    assert std.text.contains(output, "fn ignite_half(p0: &[u8], p2: &mut [u8], p4: usize) -> bool")
+    assert std.text.contains(output, "super::call(|| unsafe")
+    assert std.text.contains(output, "p0.as_ptr(), p0.len(), p2.as_mut_ptr(), p2.len(), p4 as u64")
+}
+
+test "unpaired or mismatched C pointer arguments are never exposed as slices" {
+    for raw in [
+        "extern bool ignite_fill(uint8_t *pixels_ptr);",
+        "extern bool ignite_fill(uint8_t *pixels_ptr, size_t other_len);",
+        "extern bool ignite_fill(uint8_t *pixels_ptr, uint64_t pixels_len);",
+        "extern bool ignite_fill(uint8_t *pixels, size_t pixels_len);",
+        "extern bool ignite_fill(bool *pixels_ptr, size_t pixels_len);"
+    ] {
+        let output = generate(raw) ?? ""
+        assert output == ""
+    }
+}

@@ -259,6 +259,8 @@ fn pixel_backend(log: &str, painter: &str, avx2: bool) -> Result<&'static str> {
         "avx2"
     } else if painter == "optimized" && log.contains("Scorch RGBA8 backend: neon") {
         "neon"
+    } else if painter == "optimized" && log.contains("Scorch RGBA8 backend: blood") {
+        "blood"
     } else {
         "scalar"
     };
@@ -444,6 +446,10 @@ mod tests {
         assert_eq!(
             pixel_backend("Scorch RGBA8 backend: neon", "optimized", false).unwrap(),
             "neon"
+        );
+        assert_eq!(
+            pixel_backend("Scorch RGBA8 backend: blood", "optimized", false).unwrap(),
+            "blood"
         );
         pixel_backend(scalar, "reference", true).unwrap();
         pixel_backend(scalar, "optimized", false).unwrap();

@@ -3,40 +3,15 @@
 //! in OUT_DIR/ignite.h. All enabled targets are 64-bit little-endian.
 #![allow(unsafe_code)]
 
+#[path = "blood_pixels.rs"]
+pub(crate) mod pixels;
 #[path = "policies.rs"]
 pub mod policies;
 
-unsafe extern "C" {
-    fn blood_thread_enter() -> i32;
-    fn blood_thread_leave();
-    fn blood_last_trap_code() -> i32;
-    fn ignite_find(p: *const u8, n: usize, needle: u8) -> u64;
-    fn ignite_html_end(p: *const u8, n: usize) -> u64;
-    fn ignite_css_candidate(p: *const u8, n: usize) -> u64;
-    fn ignite_utf16(p: *const u8, n: usize) -> u64;
-    fn ignite_prefix(a: *const u8, n: usize, b: *const u8, m: usize) -> u64;
-    fn ignite_count(p: *const u8, n: usize, needle: u8) -> u64;
-    #[cfg(not(any(ignite_native_x86, ignite_native_neon)))]
-    fn ignite_histogram(p: *const u8, n: usize, bins: *mut u64, count: usize);
-    fn ignite_workers(limit: u64, cpus: u64) -> u64;
-    fn ignite_delay(phase: u64, period: u64) -> u64;
-    fn ignite_palette(
-        rgb: *const u8,
-        n: usize,
-        alpha: *const u8,
-        m: usize,
-        out: *mut u8,
-        size: usize,
-    ) -> u64;
-    fn ignite_edges(
-        a: *const u8,
-        n: usize,
-        b: *const u8,
-        m: usize,
-        stride: u64,
-        left: *mut u64,
-    ) -> u64;
+mod ffi {
+    include!(concat!(env!("OUT_DIR"), "/ignite.rs"));
 }
+use ffi::*;
 
 struct Registration;
 impl Drop for Registration {

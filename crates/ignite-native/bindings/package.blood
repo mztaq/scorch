@@ -1,0 +1,6 @@
+Package {
+    name: "bindings"
+    src: "."
+    entry: "bindings.main"
+    caps: [.Env, .Fs]
+}

@@ -75,6 +75,10 @@ pub fn neon_available() -> bool {
 /// Premultiply complete eight-pixel blocks in place and report full opacity.
 /// None means the buffer is untouched and needs the portable implementation.
 pub fn premultiply_rgba8_blocks(blocks: &mut [[u8; 32]]) -> Option<bool> {
+    #[cfg(ignite_blood)]
+    if !pixels::supported() {
+        return portable::pixels::transform(blocks.as_flattened_mut(), None);
+    }
     #[cfg(ignite_native_x86)]
     {
         ffi::premultiply(blocks)

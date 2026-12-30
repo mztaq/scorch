@@ -36,8 +36,10 @@ pub fn premultiply_rgba8(pixels: &mut [u8], scalar: impl FnOnce(&mut [u8]) -> bo
         if let Some(opaque) = ignite_native::premultiply_rgba8_blocks(blocks) {
             let backend = if ignite_native::neon_available() {
                 "neon"
-            } else {
+            } else if ignite_native::avx2_available() {
                 "avx2"
+            } else {
+                "blood"
             };
             report_pixels(backend);
             // The tail must still be written when the prefix is translucent.

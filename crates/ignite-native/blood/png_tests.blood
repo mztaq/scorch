@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.png
+
+// Construct independent encoded scanlines from the unfiltered surface.
+// Use the PNG specification's full predictor, including its tie order.
+priv fn reference_filter(tag: u8, a: u8, b: u8, c: u8) -> u64 {
+    if tag == 0 { return 0 }
+    if tag == 1 { return a.to_u64() }
+    if tag == 2 { return b.to_u64() }
+    if tag == 3 { return (a.to_u64() + b.to_u64()) / 2 }
+    let prediction = a.to_i32() + b.to_i32() - c.to_i32()
+    let best = 1000i32
+    let value = 0u8
+    for candidate in [a, b, c] {
+        let delta = prediction - candidate.to_i32()
+        let magnitude = if delta < 0 { -delta } else { delta }
+        if magnitude < best {
+            best = magnitude
+            value = candidate
+        }
+    }
+    value.to_u64()
+}
+
+test "every filter restores mixed rows, including byte wraparound" (seed: u64, mut tape: std.Tape) {
+    let stride = 4 * (1 + tape.pick(70))
+    let rows = 5 + tape.pick(17)
+    let first = tape.pick(5)
+    let raw = Vec.filled<u8>(stride * rows, 0u8)
+    let input = Vec.filled<u8>((stride + 1) * rows + 2, 239u8)
+    for i in 0..raw.len() { raw[i] = tape.pick(256).to_u8() }
+    for y in 0..rows {
+        let start = 1 + y * (stride + 1)
+        let tag = ((y + first) % 5).to_u8()
+        input[start] = tag
+        for x in 0..stride {
+            let i = y * stride + x
+            let a = if x < 4 { 0u8 } else { raw[i - 4] }
+            let b = if y == 0 { 0u8 } else { raw[i - stride] }
+            let c = if y == 0 || x < 4 { 0u8 } else { raw[i - stride - 4] }
+            let guess = reference_filter(tag, a, b, c)
+            input[start + 1 + x] = ((256 + raw[i].to_u64() - guess) % 256).to_u8()
+        }
+    }
+    let end = input.len() - 1
+    assert restore(mut input[1..end], stride) == raw.len()
+    assert input[0] == 239 && input[end] == 239
+    for i in 0..raw.len() { assert input[i + 1] == raw[i] }
+}
+
+test "Paeth handles ties and signed prediction extremes" {
+    for a in [0u8, 1u8, 2u8, 3u8, 127u8, 128u8, 254u8, 255u8] {
+        for b in [0u8, 1u8, 2u8, 3u8, 127u8, 128u8, 254u8, 255u8] {
+            for c in 0..256 {
+                let value = paeth(a, b, c.to_u8())
+                assert value.to_u64() == reference_filter(4, a, b, c.to_u8())
+            }
+        }
+    }
+}
+
+test "a bad final filter rejects the whole image before any compaction" {
+    let data = Vec.filled<u8>(27, 81u8)
+    data[0] = 4
+    data[9] = 1
+    for tag in 5..256 {
+        data[18] = tag.to_u8()
+        assert restore(mut data, 8) == 0
+        assert data[0] == 4 && data[9] == 1 && data[18].to_u64() == tag
+        for i in 0..data.len() {
+            if i % 9 != 0 { assert data[i] == 81 }
+        }
+    }
+    data[18] = 2
+    assert restore(mut data[0..26], 8) == 0
+    assert restore(mut data, 0) == 0
+    assert restore(mut data, 2) == 0
+    assert restore(mut data, std.u64.MAX) == 0
+    assert data[0] == 4 && data[9] == 1 && data[18] == 2
+}
+
+test "indexed size validates palette depth, row completeness and the 32 MiB limit" {
+    assert size(1, 8, 1, 2) == 32
+    assert size(1, 7, 1, 2) == 0
+    assert size(2, 8, 2, 5) == 0
+    assert size(8, 8, 8, 0) == 0
+    assert size(8, 8, 8, 257) == 0
+    assert size(0, 8, 8, 256) == 0
+    assert size(4, 9, 2, 4) == 0
+    assert size(8388608, 8388608, 8, 256) == 33554432
+    assert size(8388609, 8388609, 8, 256) == 0
+    assert size(1048577, 8, 1, 2) == 0
+    assert size(std.u64.MAX, 8, 1, 1) == 0
+    assert size(8, std.u64.MAX, 8, 1) == 0
+    for depth in [0u64, 3u64, 5u64, 16u64, 64u64, std.u64.MAX] {
+        assert size(8, 8, depth, 1) == 0
+    }
+}
+
+test "packed indices restart at the high bit of every padded row" (seed: u64, mut tape: std.Tape) {
+    for depth in [1u64, 2u64, 4u64, 8u64] {
+        let entries = 1u64 << depth
+        let colors = Vec.filled<u32>(entries, 0u32)
+        for i in 0..entries { colors[i] = 0x80200100 + i.to_u32() }
+        let width = 8 + tape.pick(57)
+        let rows = 1 + tape.pick(9)
+        let stride = (width * depth + 7) / 8
+        let source = Vec.filled<u8>(stride * rows, 0u8)
+        for i in 0..source.len() { source[i] = tape.pick(256).to_u8() }
+        let output = Vec.filled<u8>(width * rows * 4, 0u8)
+        assert indexed(source, width, depth, colors, mut output)
+        for y in 0..rows {
+            let remaining = 0u64
+            let packed = 0u64
+            let next = y * stride
+            for x in 0..width {
+                if remaining == 0 {
+                    packed = source[next].to_u64()
+                    next = next + 1
+                    remaining = 8
+                }
+                let index = packed * entries / 256
+                packed = (packed * entries) % 256
+                remaining = remaining - depth
+                let offset = (y * width + x) * 4
+                assert std.bytes.load_u32_le(output, offset) == colors[index]
+            }
+            assert next == (y + 1) * stride
+        }
+    }
+}
+
+test "unused padding never reads a nonexistent color" {
+    let palette = [0x44332211u32]
+    let input = Vec.filled<u8>(4, 0u8)
+    input[1] = 127
+    input[3] = 127
+    let out = Vec.filled<u8>(72, 0u8)
+    assert indexed(input, 9, 1, palette, mut out)
+    for i in 0..18 { assert std.bytes.load_u32_le(out, i * 4) == palette[0] }
+    assert !indexed(input, 9, 1, palette, mut out[0..71])
+    input[3] = 255
+    assert !indexed(input, 9, 1, palette, mut out)
+}

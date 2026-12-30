@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.png
+
+// The host validates the PNG container and decompresses the scanlines.
+// This stage consumes only tagged, non-interlaced RGBA8 rows.
+priv fn distance(x: i32) -> i32 {
+    if x < 0 { -x } else { x }
+}
+
+priv fn paeth(left: u8, above: u8, corner: u8) -> u8 {
+    let a = left.to_i32()
+    let b = above.to_i32()
+    let c = corner.to_i32()
+    let da = distance(b - c)
+    let db = distance(a - c)
+    let dc = distance(a + b - 2 * c)
+    // Equal distances prefer the left sample, then the one above.
+    if da <= db && da <= dc { return left }
+    if db <= dc { above } else { corner }
+}
+
+priv fn predict(tag: u8, left: u8, above: u8, corner: u8) -> u8 {
+    match tag {
+        1 => left
+        2 => above
+        3 => ((left.to_u16() + above.to_u16()) / 2).to_u8()
+        4 => paeth(left, above, corner)
+        _ => 0
+    }
+}
+
+// Return the length of the compacted prefix. Rejection leaves every byte
+// intact so the caller can use the original decoding path.
+@export("ignite_png_restore")
+pub fn restore(mut data: [u8], stride: u64) -> u64 {
+    if stride == 0 || stride >= data.len() || stride % 4 != 0 { return 0 }
+    let tagged = stride + 1
+    if data.len() % tagged != 0 { return 0 }
+    let rows = data.len() / tagged
+    for y in 0..rows {
+        if data[y * tagged] > 4 { return 0 }
+    }
+    for y in 0..rows {
+        let src = y * tagged
+        let dst = y * stride
+        let tag = data[src]
+        if tag == 0 {
+            std.slice.copy_within(mut data, dst, src + 1, stride)
+            continue
+        }
+        // Compaction always writes behind the unread input, including row 0.
+        for x in 0..stride {
+            let at = dst + x
+            let delta = data[src + 1 + x]
+            let a = if x >= 4 { data[at - 4] } else { 0u8 }
+            let b = if y > 0 { data[at - stride] } else { 0u8 }
+            let c = if x >= 4 && y > 0 { data[at - stride - 4] } else { 0u8 }
+            let value = delta.to_u16() + predict(tag, a, b, c).to_u16()
+            data[at] = (value & 255).to_u8()
+        }
+    }
+    rows * stride
+}
+
+priv fn valid_depth(depth: u64) -> bool {
+    depth == 1 || depth == 2 || depth == 4 || depth == 8
+}
+
+// Determine the allocation size before crossing the host allocation boundary.
+// Limit indexed output to the same 32 MiB as the x86 implementation.
+@export("ignite_png_size")
+pub fn size(input_len: u64, width: u64, depth: u64, colors: u64) -> u64 {
+    let max_pixels = 8388608u64
+    if !valid_depth(depth) || colors == 0 || colors > (1u64 << depth) { return 0 }
+    if width < 8 || width > max_pixels || input_len == 0 { return 0 }
+    let stride = (width * depth + 7) / 8
+    if input_len % stride != 0 { return 0 }
+    let height = input_len / stride
+    if height > max_pixels / width { return 0 }
+    width * height * 4
+}
+
+// The destination is a new scratch surface. Discard it on a bad palette
+// index. Padding bits at the end of each row never reference a color.
+@export("ignite_png_indexed")
+pub fn indexed(src: [u8], width: u64, depth: u64, colors: [u32], mut dst: [u8]) -> bool {
+    let bytes = size(src.len(), width, depth, colors.len())
+    if bytes == 0 || bytes != dst.len() { return false }
+    let stride = (width * depth + 7) / 8
+    let mask = (1u64 << depth) - 1
+    for y in 0..(src.len() / stride) {
+        let row = y * stride
+        let base = y * width
+        for x in 0..width {
+            let bit = x * depth
+            let shift = 8 - depth - (bit % 8)
+            let index = (src[row + bit / 8].to_u64() >> shift) & mask
+            if index >= colors.len() { return false }
+            std.bytes.store_u32_le_slice(mut dst, (base + x) * 4, colors[index])
+        }
+    }
+    true
+}

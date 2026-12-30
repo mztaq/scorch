@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace bindings
+
+// This is a reader for the pinned SDK's --emit-header format. Unknown
+// exported types and pointer shapes fail the build instead of guessing.
+priv fn identifier(s: str) -> bool {
+    if s.len() == 0 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 95 || std.text.is_ascii_alpha(b) { continue }
+        if i == 0 || !std.text.is_ascii_digit(b) { return false }
+    }
+    true
+}
+
+priv fn type_name(c: str) -> str fails { std.Malformed } {
+    match c {
+        "void" => "()"
+        "uint8_t" => "u8"
+        "uint16_t" => "u16"
+        "uint32_t" => "u32"
+        "uint64_t" => "u64"
+        "int32_t" => "i32"
+        "bool" => "bool"
+        "size_t" => "usize"
+        "ignite_flow_Limits" => "Config"
+        "ignite_retention_CacheKey" => "CacheKey"
+        "ignite_retention_Body" => "Body"
+        "ignite_priority_Metadata" => "Metadata"
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+priv fn argument(s: str) -> str fails { std.Malformed } {
+    let words = std.text.split_whitespace(s)
+    let constant = words.len() == 3 && words[0] == "const"
+    if !constant && words.len() != 2 { fail std.Malformed { at: 0 } }
+    let name = words[words.len() - 1].clone()
+    let base = type_name(words[words.len() - 2])?
+    if base == "()" { fail std.Malformed { at: 0 } }
+    if std.text.starts_with(name, "*") {
+        let bare = std.text.strip_prefix(name, "*") ?? ""
+        if !identifier(bare) { fail std.Malformed { at: 0 } }
+        if constant { return "*const $base" }
+        return "*mut $base"
+    }
+    if constant || !identifier(name) { fail std.Malformed { at: 0 } }
+    base
+}
+
+priv fn signature(s: str) -> str fails { std.Malformed } {
+    let declaration = std.text.strip_suffix(s, ");") ?? ""
+    let parts = std.text.split(declaration, "(")
+    if parts.len() != 2 { fail std.Malformed { at: 0 } }
+    let fields = std.text.split_whitespace(parts[0])
+    if fields.len() != 3 || fields[0] != "extern" || !identifier(fields[2]) {
+        fail std.Malformed { at: 0 }
+    }
+    let name = fields[2].clone()
+    let result = type_name(fields[1])?
+    let args = Vec.new<str>()
+    if parts[1] != "void" {
+        for arg in std.text.split(parts[1], ",") {
+            let ty = argument(arg)?
+            let index = args.len()
+            args.push("p${index}: $ty")
+        }
+    }
+    let parameters = std.text.join(args, ", ")
+    let suffix = if result == "()" { "" } else { " -> $result" }
+    let guard = if name == "ignite_histogram" {
+        "#[cfg(not(any(ignite_native_x86, ignite_native_neon)))]\n"
+    } else { "" }
+    "${guard}pub(super) fn ${name}($parameters)${suffix};\n"
+}
+
+// Preserve the public scheduler field names while deriving the C layout
+// from the header. These count fields are usize on the three 64-bit hosts.
+priv fn config_field(name: str) -> str fails { std.Malformed } {
+    match name {
+        "active" => "max_in_flight"
+        "queued" => "max_queued"
+        "minimum" => "min_per_scope"
+        "initial" => "initial_per_scope"
+        "maximum" => "max_per_scope"
+        "aging_ms" => "aging_ms"
+        _ => fail std.Malformed { at: 0 }
+    }
+}
+
+priv fn field(record: str, line: str) -> str fails { std.Malformed } {
+    let words = std.text.split_whitespace(std.text.strip_suffix(line, ";") ?? "")
+    if words.len() != 2 || !identifier(words[1]) { fail std.Malformed { at: 0 } }
+    let ty = type_name(words[0])?
+    let name = words[1].clone()
+    if record == "ignite_flow_Limits" {
+        if ty != "u64" { fail std.Malformed { at: 0 } }
+        let rust = config_field(name)?
+        let count = if name == "aging_ms" { "u64" } else { "usize" }
+        return "pub $rust: $count,\n"
+    }
+    "pub(super) $name: $ty,\n"
+}
+
+priv fn selected(line: str) -> bool {
+    if !std.text.starts_with(line, "extern ") { return false }
+    std.text.contains(line, " ignite_") ||
+    std.text.contains(line, " blood_thread_enter(") ||
+    std.text.contains(line, " blood_thread_leave(") ||
+    std.text.contains(line, " blood_last_trap_code(")
+}
+
+priv fn generate(header: str) -> str fails { std.Malformed } {
+    let definitions = std.bytes.Bytes.new()
+    let functions = std.bytes.Bytes.new()
+    let record = ""
+    let has_exports = false
+    for raw in std.text.lines(header) {
+        let line = std.text.trim(raw)
+        if record != "" {
+            if line == "} $record;" {
+                definitions.push_str("}\n")
+                record = ""
+            } else {
+                definitions.push_str(field(record, line)?)
+            }
+        } else if std.text.starts_with(line, "typedef struct ignite_") {
+            let tokens = std.text.split_whitespace(line)
+            if tokens.len() != 4 || tokens[3] != "{" { fail std.Malformed { at: 0 } }
+            record = tokens[2].clone()
+            let name = type_name(record)?
+            definitions.push_str("#[repr(C)]\n")
+            if name == "Config" {
+                definitions.push_str("#[derive(Clone, Copy, Debug)]\npub struct Config {\n")
+            } else {
+                definitions.push_str("pub(super) struct $name {\n")
+            }
+        } else if selected(line) {
+            let declaration = signature(line)?
+            has_exports = true
+            let name = std.text.split_whitespace(std.text.split(line, "(")[0])[2].clone()
+            if image_export(name) {
+                definitions.push_str(image_wrapper(line, declaration)?)
+            } else {
+                functions.push_str(declaration)
+            }
+        }
+    }
+    if record != "" || !has_exports { fail std.Malformed { at: header.len() } }
+    definitions.push_str("unsafe extern \"C\" {\n")
+    definitions.push_bytes(functions.view_of())
+    definitions.push_str("}\n")
+    definitions.to_str()?
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 { fail std.Malformed { at: 0 } }
+        let code = generate(std.sys.Fs.read_text(args[0])?)?
+        let output = std.bytes.Bytes.new()
+        output.push_str(code)
+        std.sys.Fs.write(args[1], output.into_vec())?
+    }
+}
