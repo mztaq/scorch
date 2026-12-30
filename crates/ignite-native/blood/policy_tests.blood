@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.flow
+
+test "host interface rejects invalid input, stale handles and duplicate completions" {
+    assert create(1, 1, 1, 1, 1, 0) == 0
+    let h = create(1, 1, 1, 1, 1, 100)
+    assert h != 0
+    let p = std.bytes.of_str("https://site.test")
+    let o = std.bytes.of_str("https://cdn.test")
+    let id = 99u64
+    assert submit(h, [255u8], o, 0, 0, 1, mut id) == 0
+    assert submit(h, p, o, 4, 0, 0, mut id) == 0
+    assert submit(h, p, o, 1, 0, 1, mut id) == 1 && id == 0
+    assert submit(h, p, o, 1, 0, 1, mut id) == 2
+    assert submit(h, p, o, 0, 1, 0, mut id) == 1 && id == 1
+    assert submit(h, p, o, 0, 1, 0, mut id) == 2
+    let q = 0u64
+    let a = 0u64
+    assert counts(h, mut q, mut a) == 1 && q == 1 && a == 1
+    assert dispatch_next(h, 2, mut id) == 2
+    assert finish(h, 0, 4) == 2
+    assert finish(h, 0, 0) == 1 && finish(h, 0, 0) == 2
+    assert dispatch_next(h, 3, mut id) == 1 && id == 1
+    assert finish(h, 1, 3) == 1
+    assert scope_limit(h, p, o, mut q) == 2
+    assert release(h) == 1
+    assert release(h) == 0
+    assert counts(h, mut q, mut a) == 0
+}
+
+namespace ignite.priority
+
+test "preloads, prefetches and parser scripts follow the graph templates" {
+    let plain = Metadata { parser: false, preload: false, prefetch: false }
+    for i in 0..8 {
+        assert rank(i, Metadata { prefetch: true, preload: true, ..plain }) == 3
+        assert rank(i, Metadata { preload: true, ..plain }) <= 1
+    }
+    assert rank(4, plain) == 1
+    assert rank(4, Metadata { preload: true, ..plain }) == 0
+    assert rank(5, plain) == 1
+    assert rank(5, Metadata { parser: true, ..plain }) == 0
+    assert rank(6, plain) == 2
+    assert rank(7, plain) == 3
+}
+
+test "private contexts never allocate hints and public contexts do not share state" {
+    assert recall_new(true) == 0
+    let h = recall_new(false)
+    let other = recall_new(false)
+    let url = std.bytes.of_str("https://cdn.test/a")
+    assert !predict(h, 1, url, true, 10)
+    assert !predict(other, 1, url, false, 11)
+    assert !predict(h, 129, url, false, 11)
+    assert predict(h, 1, url, false, 120010)
+    assert !predict(h, 1, url, false, 120010)
+    assert !predict(h, 1, url, true, 20)
+    assert !predict(h, 1, url, false, 120021)
+    assert !predict(h, 1, url, true, 10)
+    assert !predict(h, 1, url, false, 9)
+    assert !predict(h, 1, url, false, 11)
+    for text in ["http://cdn.test", "https://cdn.test/?x", "https://cdn.test/#a"] {
+        assert !predict(h, 1, std.bytes.of_str(text), true, 1)
+        assert !predict(h, 1, url, false, 2)
+    }
+    assert recall_free(h) && recall_free(other)
+}
+
+namespace ignite.guard
+
+test "guard rejects malformed rules and matches exact suffix labels" {
+    let h = create(std.bytes.of_str(" Ads.TEST.,invalid,*.test,https://bad.test,a..test,-ad.test,ad-.test"),
+                   std.bytes.of_str("news.test"))
+    let site = std.bytes.of_str("shop.test")
+    let target = std.bytes.of_str("a.ads.test.")
+    assert blocks(h, site, target)
+    assert !blocks(h, std.bytes.of_str("news.test."), target)
+    assert !blocks(h, target, target)
+    for domain in ["notads.test", "ads.test.example", "bad.test", "invalid", "ad-.test", "-ad.test", "a..test"] {
+        assert !blocks(h, site, std.bytes.of_str(domain))
+    }
+    assert release(h)
+}
+
+namespace ignite.retention
+
+test "partition keys are mandatory and only bounded bodies are retained" {
+    assert !allow_store(CacheKey { partitioned: true, has_site: false })
+    assert allow_store(CacheKey { partitioned: true, has_site: true })
+    assert allow_store(CacheKey { partitioned: false, has_site: false })
+    assert url_disk(false) && !url_disk(true)
+    let variants = 0u64
+    let size = 0u64
+    assert budget(false, mut variants, mut size) == 1024 && variants == 8 && size == 8388608
+    let body = Body { length: size, encoded: false, known: true }
+    assert admits(size, body)
+    assert !admits(size, Body { encoded: true, ..body })
+    assert !admits(size, Body { known: false, ..body })
+    assert budget(true, mut variants, mut size) == 256 && size == 2097152
+    assert !admits(size, body)
+    assert victim([0u8, 1u8, 1u8]) == 1
+    assert victim([0u8, 0u8]) == 2
+    assert victim([]) == 0
+}

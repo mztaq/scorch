@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.flow
+
+// One shared, exclusively accessed scheduler per transport context. The
+// transport retains the actual requests, indexed by the returned IDs.
+// Zero means invalid input/handle or a busy handle. Check the Blood trap
+// record after each call. No input pointer survives the call.
+@export("ignite_flow_new")
+pub fn create(active: u64, queued: u64, minimum: u64, initial: u64, maximum: u64, aging_ms: u64) -> u64 {
+    let .Some(s) = Scheduler.new(Limits { active, queued, minimum, initial, maximum, aging_ms }) else { return 0 }
+    let .Ok(handle) = std.hot.try_box_new_shared(move s) else { return 0 }
+    handle
+}
+
+@export("ignite_flow_free")
+pub fn release(handle: u64) -> u64 {
+    if std.hot.try_box_drop<Scheduler>(handle) { 1 } else { 0 }
+}
+
+priv fn key(partition: [u8], origin: [u8]) -> Option<Scope> {
+    let p = std.text.from_utf8_slice(partition) ?? { return .None }
+    let o = std.text.from_utf8_slice(origin) ?? { return .None }
+    .Some(Scope { partition: move p, origin: move o })
+}
+
+// direct=1 never queues. Status 1 writes an ID, 2 means backpressure,
+// 3 means ID exhaustion. Only the client decides whether to enqueue.
+@export("ignite_flow_submit")
+pub fn submit(handle: u64, partition: [u8], origin: [u8], priority: u64, now: u64,
+              direct: u64, mut id: u64) -> u64 {
+    if priority > 3 || direct > 1 { return 0 }
+    let .Some(scope) = key(partition, origin) else { return 0 }
+    let status = std.hot.try_with_box_mut<Scheduler, Admission>(handle, { mut s =>
+        if direct == 1 { s.admit(scope.clone()) } else { s.enqueue(scope.clone(), priority, now) }
+    })
+    match status {
+        .Some(.Granted(value)) => {
+            id = value
+            1
+        }
+        .Some(.Full) => 2
+        .Some(.Exhausted) => 3
+        .None => 0
+    }
+}
+
+// Status 2 means no eligible request. No ID is reserved in that case.
+@export("ignite_flow_dispatch")
+pub fn dispatch_next(handle: u64, now: u64, mut id: u64) -> u64 {
+    let .Some(result) = std.hot.try_with_box_mut<Scheduler, Option<Request>>(handle, { mut s =>
+        s.dispatch(now)
+    }) else { return 0 }
+    let .Some(item) = result else { return 2 }
+    id = item.id
+    1
+}
+
+// 0 success, 1 congestion, 2 other failure, 3 confirmed cancellation,
+// 4 remove from queue. A queued cancellation never frees an active slot.
+@export("ignite_flow_finish")
+pub fn finish(handle: u64, id: u64, event: u64) -> u64 {
+    if event > 4 { return 0 }
+    let .Some(done) = std.hot.try_with_box_mut<Scheduler, bool>(handle, { mut s =>
+        match event {
+            0 => s.complete(id, .Success)
+            1 => s.complete(id, .Congested)
+            2 => s.complete(id, .Failed)
+            3 => s.complete(id, .Cancelled)
+            _ => s.cancel(id)
+        }
+    }) else { return 0 }
+    if done { 1 } else { 2 }
+}
+
+@export("ignite_flow_counts")
+pub fn counts(handle: u64, mut queued: u64, mut active: u64) -> u64 {
+    let .Some(pair) = std.hot.try_with_box<Scheduler, (u64, u64)>(handle, { s =>
+        (s.queued(), s.active())
+    }) else { return 0 }
+    queued = pair.0
+    active = pair.1
+    1
+}
+
+@export("ignite_flow_limit")
+pub fn scope_limit(handle: u64, partition: [u8], origin: [u8], mut limit: u64) -> u64 {
+    let .Some(scope) = key(partition, origin) else { return 0 }
+    let .Some(window) = std.hot.try_with_box<Scheduler, Option<u64>>(handle, { s =>
+        s.limit(scope)
+    }) else { return 0 }
+    let .Some(value) = window else { return 2 }
+    limit = value
+    1
+}

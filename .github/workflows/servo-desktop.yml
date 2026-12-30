@@ -23,6 +23,7 @@ on:
       - 'benchmarks/Cargo.toml'
       - 'benchmarks/Cargo.lock'
       - 'benchmarks/src/**'
+      - 'crates/workspace.blood'
       - 'crates/ignite-network/**'
       - 'crates/scorch-overlay/**'
       - 'crates/ignite-native/Cargo.toml'
@@ -57,6 +58,7 @@ on:
       - 'benchmarks/Cargo.toml'
       - 'benchmarks/Cargo.lock'
       - 'benchmarks/src/**'
+      - 'crates/workspace.blood'
       - 'crates/ignite-network/**'
       - 'crates/scorch-overlay/**'
       - 'crates/ignite-native/Cargo.toml'
@@ -132,6 +134,14 @@ jobs:
           echo "SCORCH_BLOOD=1" >> "$GITHUB_ENV"
           export PATH="$sdk:$PATH" SCORCH_BLOOD=1
           blood --version
+          (
+            cd crates
+            blood check --offline
+            blood lint
+            blood test --offline --release
+            blood test --offline --release --seeds 64 -k "each generated request"
+            blood run --offline --release flow_model.main
+          )
           rustup toolchain install stable --profile minimal --component rustfmt
           rustfmt +stable --edition 2021 --check crates/ignite-native/src/blood.rs
           args=(-p ignite-native -p ignite-core -p ignite-render)

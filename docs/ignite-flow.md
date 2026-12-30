@@ -17,14 +17,47 @@ The limits are admitted requests, NOT connection counts or HTTP/2/3 stream limit
 
 Servo adapters must supply canonical network isolation and origin keys (including scheme/host/port), and engine-derived resource priorities. It must retain full request ownership, enforce existing origin, redirect, HTTP cache, credentials, TLS and protocol rules, report congestion only when supported by transport/server signals, respect Retry-After, and release permits exactly once when transport work actually ends. A queue-full result is backpressure, not a reason to drop a request. Do not apply a second independent connection pool. Evaluate HTTP/2 and HTTP/3 multiplexing separately. In particular the current model does not enforce an aggregate per-origin budget across separate partitions; the existing transport cap must remain authoritative. No speculative unsafe requests.
 
-## Verify
+## Blood workspace
+
+The standalone Flow model and request scheduler build with Blood 0.0.28 and Clang.
+They do not require Cargo, Servo or a network connection after SDK installation.
+Run these commands from the repository root.
 
 ```sh
-cargo test -p ignite-network
-cargo run -p ignite-network --release --example flow_model
+cd crates
+blood check --offline
+blood lint
+blood test --offline --release
+blood test --offline --release --seeds 64 -k "each generated request"
+blood run --offline --release flow_model.main
+blood build ignite --offline --release --emit staticlib --emit-header /tmp/ignite.h -o /tmp/libignite.a
 ```
 
-The model submits 24 background and four critical requests at time zero, four concurrent slots, and fixed 10 ms service. FIFO uses identical limits with uniform priority. The assertions compare critical completion and total makespan. These synthetic times show scheduling behavior only; they are not measured latency or speed gains on real websites.
+The model queues 24 normal and four critical requests at time zero. Four slots
+process one batch every 10 ms. With equal priorities, critical requests finish
+at 70 ms. With priorities enabled they finish at 10 ms. Both runs finish all
+work at 70 ms. These are fixed inputs and model results, not website timings.
+
+### Host integration
+
+The Servo fetch adapter still calls the Rust scheduler. Run
+`cargo test -p ignite-network` from the repository root to test that path.
+The Blood archive exposes a separate interface for a host that owns the
+transport. Use one scheduler per context and serialize access to its handle.
+Register each calling thread with `blood_thread_enter`, check
+`blood_last_trap_code` after every call and call `blood_thread_leave` on exit.
+
+- `ignite_flow_new` returns a nonzero handle for valid limits. Release it once
+  with `ignite_flow_free` after the last request finishes.
+- `ignite_flow_submit` takes separate UTF-8 partition and origin keys. Pass
+  priorities 0 through 3 from critical to background. Direct admission never
+  queues requests. Keep each request in the host under the returned ID.
+- `ignite_flow_dispatch` returns the next eligible ID. A queued cancellation
+  uses `ignite_flow_finish` event 4. For active requests use events 0 through
+  3 for success, congestion, other failure and confirmed cancellation.
+- Operations return 1 on success, 2 for unavailable capacity or no match,
+  3 for exhausted IDs and 0 for invalid input or an unavailable handle.
+  Only read output parameters on success. ID zero is valid.
 
 ## Adapter scope and lifecycle
 

@@ -1,0 +1,7 @@
+Package {
+    name: "flow_model"
+    src: "."
+    entry: "flow_model.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "ignite", allow_ffi: true }]
+}
