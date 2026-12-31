@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace bindings
+
+// Evaluate the finite, context-free policy inputs once at build time.
+// These tables never contain an origin, site key, request ID or URL.
+// Dynamic state and decisions involving actual response data stay in
+// the runtime. The host indexes by booleans and the graph node ordinal.
+priv fn write_cache_rules(mut output: std.bytes.Bytes) fails { std.Malformed } {
+    let store = Vec.new<str>()
+    let disk = Vec.new<str>()
+    for partitioned in [false, true] {
+        let url_only = ignite.retention.url_disk(partitioned)
+        if partitioned && url_only { fail std.Malformed { at: 0 } }
+        disk.push("$url_only")
+        let row = Vec.new<str>()
+        for has_site in [false, true] {
+            let key = ignite.retention.CacheKey { partitioned, has_site }
+            let allowed = ignite.retention.allow_store(key)
+            if partitioned && !has_site && allowed { fail std.Malformed { at: 0 } }
+            row.push("$allowed")
+        }
+        let values = std.text.join(row, ", ")
+        store.push("[$values]")
+    }
+    let stores = std.text.join(store, ", ")
+    let disks = std.text.join(disk, ", ")
+    output.push_str("pub(super) const STORE: [[bool; 2]; 2] = [$stores];\n")
+    output.push_str("pub(super) const URL_DISK: [bool; 2] = [$disks];\n")
+}
+
+priv fn write_budgets(mut output: std.bytes.Bytes) fails { std.Malformed } {
+    let rows = Vec.new<str>()
+    for private_window in [false, true] {
+        let variants = 0u64
+        let max_body = 0u64
+        let entries = ignite.retention.budget(private_window, mut variants, mut max_body)
+        if entries == 0 || variants == 0 || max_body == 0 { fail std.Malformed { at: 0 } }
+        rows.push("($entries, $variants, $max_body)")
+    }
+    let values = std.text.join(rows, ", ")
+    output.push_str("pub(super) const BUDGET: [(usize, usize, u64); 2] = [$values];\n")
+}
+
+// One row per resource kind. The low bits select parser, preload and
+// prefetch, in that order. Use the same rank function as the Blood tests.
+priv fn write_ranks(mut output: std.bytes.Bytes) fails { std.Malformed } {
+    output.push_str("pub(super) const PRIORITY: [[u8; 8]; 8] = [\n")
+    for node in 0..8 {
+        let row = Vec.new<str>()
+        for flags in 0..8 {
+            let meta = ignite.priority.Metadata {
+                parser: (flags & 1) != 0
+                preload: (flags & 2) != 0
+                prefetch: (flags & 4) != 0
+            }
+            let rank = ignite.priority.rank(node, meta)
+            if rank >= 4 { fail std.Malformed { at: node } }
+            row.push("$rank")
+        }
+        let values = std.text.join(row, ", ")
+        output.push_str("    [$values],\n")
+    }
+    output.push_str("];\n")
+}
+
+priv fn write_policy_tables(mut output: std.bytes.Bytes) fails { std.Malformed } {
+    write_cache_rules(mut output)?
+    write_budgets(mut output)?
+    write_ranks(mut output)?
+}

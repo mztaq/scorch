@@ -79,22 +79,10 @@ impl Animation {
 }
 
 fn difference(old: &[u8], new: &[u8], stride: usize) -> Damage {
-    // One bounded scan skips equal rows above and below a changed patch.
-    // The exclusive end might be exactly on a row boundary.
-    let Some((start, end)) = ignite_native::scan::changed_span(old, new) else {
+    let Some([left, top, right, bottom]) = ignite_native::scan::rgba_bounds(old, new, stride)
+    else {
         return Damage::Unchanged;
     };
-    let top = start / stride;
-    let bottom = end.div_ceil(stride);
-    let mut left = start % stride;
-    let mut right = end - (bottom - 1) * stride;
-    if bottom > top + 1 && (left >= 4 || right <= stride - 4) {
-        let rows = top * stride..bottom * stride;
-        (left, right) = ignite_native::scan::strip_edges(&old[rows.clone()], &new[rows], stride)
-            .expect("the outer scan found a change");
-    }
-    let left = left / 4;
-    let right = right.div_ceil(4);
     if (right - left) * (bottom - top) * 4 == old.len() {
         return Damage::Full;
     }

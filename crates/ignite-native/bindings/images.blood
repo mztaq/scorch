@@ -3,8 +3,12 @@ namespace bindings
 
 // Only these stateless exports accept plain slices and scalar arguments.
 // Handle-based policy operations have additional lifetime and locking rules.
-priv fn image_export(name: str) -> bool {
+priv fn slice_export(name: str) -> bool {
     match name {
+        "ignite_find" | "ignite_html_end" | "ignite_css_candidate" | "ignite_css_ascii" |
+        "ignite_count" | "ignite_prefix" | "ignite_utf16" | "ignite_glyphs" |
+        "ignite_memory_victim" | "ignite_damage" | "ignite_edges" | "ignite_histogram" |
+        "ignite_palette" | "ignite_workers" | "ignite_delay" |
         "ignite_copy_rect" | "ignite_double" | "ignite_duplicate" |
         "ignite_expand16" | "ignite_expand8" | "ignite_expand_size" |
         "ignite_fill" | "ignite_flip_rows" | "ignite_half" | "ignite_opaque" |
@@ -27,7 +31,7 @@ priv fn slice_argument(pointer: str, length: str, param: str,
         fail std.Malformed { at: 0 }
     }
     let element = type_name(words[words.len() - 2])?
-    if element != "u8" && element != "u16" && element != "u32" {
+    if element != "u8" && element != "u16" && element != "u32" && element != "u64" {
         fail std.Malformed { at: 0 }
     }
     if words[0] == "const" {
@@ -41,9 +45,9 @@ priv fn slice_argument(pointer: str, length: str, param: str,
 }
 
 // Emit the raw declaration inside the wrapper. Only safe slice-taking
-// functions are visible to the pixel adapter. The call helper registers
+// functions are visible to the host adapters. The call helper registers
 // the thread and checks the runtime trap before returning to Rust.
-priv fn image_wrapper(line: str, declaration: str) -> str fails { std.Malformed } {
+priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed } {
     let parts = std.text.split(std.text.strip_suffix(line, ");") ?? "", "(")
     let fields = std.text.split_whitespace(parts[0])
     let name = fields[2].clone()
@@ -59,12 +63,16 @@ priv fn image_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
         }
         let ty = argument(parameters[i])?
         let param = "p$i"
-        if std.text.starts_with(ty, "*") {
+        if name == "ignite_edges" && std.text.trim(parameters[i]) == "uint64_t *left" {
+            // The left edge is one output scalar, never an unbounded slice.
+            args.push("$param: &mut u64")
+            values.push(param.clone())
+        } else if std.text.starts_with(ty, "*") {
             if i + 1 == parameters.len() { fail std.Malformed { at: 0 } }
             slice_argument(parameters[i], parameters[i + 1], param, mut args, mut values)?
             skip = true
-        } else if ty == "u64" {
-            // All 64-bit scalar inputs in the image ABI are sizes or dimensions.
+        } else if ty == "u64" && name != "ignite_delay" {
+            // Keep timestamps as u64. Other wide scalar inputs are sizes.
             args.push("$param: usize")
             values.push("$param as u64")
         } else {
@@ -75,5 +83,9 @@ priv fn image_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
     let formal = std.text.join(args, ", ")
     let actual = std.text.join(values, ", ")
     let raw = std.text.strip_prefix(declaration, "pub(super) ") ?? ""
-    "pub(super) fn ${name}($formal) -> $result {\nunsafe extern \"C\" { $raw }\nsuper::call(|| unsafe { ${name}($actual) })\n}\n"
+    let guard = if name == "ignite_histogram" {
+        "#[cfg(not(any(ignite_native_x86, ignite_native_neon)))]\n"
+    } else { "" }
+    let suffix = if result == "()" { "" } else { " -> $result" }
+    "${guard}pub(super) fn ${name}($formal)${suffix} {\nunsafe extern \"C\" { $raw }\nsuper::call(|| unsafe { ${name}($actual) })\n}\n"
 }

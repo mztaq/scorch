@@ -20,7 +20,7 @@ cargo run -p ignite-native --all-features --release --example compare
 
 The provisional x86 count policy uses SSE2 below 64 bytes, AVX2 for longer buffers, and AVX-512 for 4096 bytes or more if supported (AVX-512F, AVX-512BW and POPCNT). AVX2 or NEON handles prefix comparisons from 64 bytes, with baseline assembly or Rust fallback. Prefix comparisons are not constant-time. AVX-512 prefix and UTF-16 kernels remain explicit-only. NEON uses bounded 16-byte vector loads and a four-vector 64-byte count block. Thresholds are not universal tuning; benchmark on each machine.
 
-The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings from 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, falling back to the original upstream implementation otherwise. The safe FFI wrapper accepts only valid Rust strings for this operation. The Servo fetch adapter selects Flow at build time. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
+The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings from 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, then the Blood implementation when enabled. Other targets retain the upstream implementation. The safe FFI wrapper accepts only valid Rust strings for this operation. The Servo fetch adapter selects Flow at build time. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
 
 Pull requests test Rust fallback and native assembly on Linux, Windows and Intel macOS. Linux also assembles the Apple Silicon kernels into ARM64 Mach-O objects. This checks assembly syntax and object format only.
 
@@ -36,8 +36,15 @@ Rust module. Existing CPU dispatch still chooses handwritten assembly first.
 Servo, its bindings, the UI host and the explicit Rust reference paths remain
 in Rust. The assembly download helper is independent.
 
-- Blood handles the CSS encoding declaration check, PNG palette
-  premultiplication, render worker limits and frame delay calculation.
+- Blood checks CSS encoding declarations and validates ASCII sheets on
+  portable builds. Servo decodes non-ASCII input. Blood also handles PNG
+  palette premultiplication, render worker limits and frame delay calculation.
+- Portable HTML scans check 16 lanes for the five space characters and
+  the closing angle bracket. UTF-16 counting classifies 32 UTF-8 bytes
+  per block. Both kernels finish partial blocks without reading padding.
+- With no supported assembly implementation, Blood positions simple glyphs
+  and calculates animated frame bounds in one call per comparison. Complex
+  runs still fall back to Servo. The host owns the frame history.
 - It handles HTML byte and token searches, changed row bounds, common prefixes,
   byte counts, histograms and UTF-16 lengths when the associated assembly
   routine is unavailable or the input is below its dispatch threshold.
@@ -54,8 +61,8 @@ in Rust. The assembly download helper is independent.
   with Blood, checks the trap status after each export and unregisters at exit.
   The SDK writes `ignite.h` in Cargo's output directory. The [Blood
   binding generator](bindings) reads that header and writes `ignite.rs`
-  beside it. The image wrappers pair each pointer with the corresponding
-  slice length. The generator accepts the pinned SDK's declaration format
+  beside it. Generated wrappers pair each slice pointer with its length
+  and check scalar output types. The generator accepts the pinned SDK's declaration format
   and rejects unsupported types. Keep the SDK and generator in sync.
 
 For native Linux GNU (x86-64 or ARM64) or Apple Silicon builds, put the extracted
@@ -81,6 +88,13 @@ calls the Blood scheduler, static page priority templates, one-use loading hints
 domain matching, cache eligibility and memory retention decisions through
 [the host bindings](src/policies.rs). The same setting selects the policy
 implementations in all six crates. Existing assembly paths are unchanged.
+
+The binding generator evaluates the Blood rules for 64 priority combinations,
+four cache eligibility cases, URL-only disk access and two retention budgets.
+These constant tables avoid a runtime crossing on each lookup. They contain
+no request data. Guard indexes accepted domain lengths in four words per
+list and probes only whole-label suffixes. Recall scans for query and
+fragment delimiters together.
 
 The Blood scheduler assigns IDs, enforces limits, ages requests and handles
 completion and cancellation. The host keeps the original dispatch payloads

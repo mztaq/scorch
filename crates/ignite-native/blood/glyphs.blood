@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite
+
+// Simple Servo entries contain a 16-bit glyph index and a nonnegative
+// 14-bit advance in app units. One CSS pixel equals 60 app units.
+// Return the low 32 bits of the final signed pen and the maximum advance
+// above them. The caller discards any partial output on a complex entry.
+@export("ignite_glyphs")
+pub fn glyphs(words: [u32], mut dst: [u32], x: i32, y_bits: u32) -> u64 {
+    if words.len() < 32 || words.len() > 16384 || dst.len() / 3 < words.len() ||
+       x < -536870912 || x > 536870912 { return std.u64.MAX }
+    let pen = x
+    let largest = 0u32
+    for i in 0..words.len() {
+        let entry = words[i]
+        if (entry & 0x80000000) == 0 { return std.u64.MAX }
+        let advance = (entry >> 16) & 16383
+        let at = i * 3
+        dst[at] = entry & 65535
+        dst[at + 1] = (pen.to_f32() / 60.0f32).to_bits()
+        dst[at + 2] = y_bits
+        largest = std.num.max(largest, advance)
+        pen += advance.to_i32()
+    }
+    let low = (pen.to_i64() + 4294967296) & 0xffffffff
+    (largest.to_u64() << 32) | low.to_u64()
+}

@@ -158,33 +158,26 @@ impl Drop for Hints {
     }
 }
 
+// Blood evaluates these fixed policies while generating the host bindings.
+// Only these finite inputs are indexed. No browsing data is cached here.
+#[inline]
 pub fn priority(node: u64, parser: bool, preload: bool, prefetch: bool) -> u64 {
-    call(|| unsafe {
-        ignite_priority(
-            node,
-            &Metadata {
-                parser,
-                preload,
-                prefetch,
-            },
-        )
-    })
+    let flags = parser as usize | ((preload as usize) << 1) | ((prefetch as usize) << 2);
+    PRIORITY
+        .get(node as usize)
+        .map_or(3, |row| u64::from(row[flags]))
 }
+#[inline]
 pub fn allow_store(partitioned: bool, has_site: bool) -> bool {
-    call(|| unsafe {
-        ignite_cache_store(&CacheKey {
-            partitioned,
-            has_site,
-        })
-    })
+    STORE[partitioned as usize][has_site as usize]
 }
+#[inline]
 pub fn url_disk(partitioned: bool) -> bool {
-    call(|| unsafe { ignite_cache_url_disk(partitioned) })
+    URL_DISK[partitioned as usize]
 }
+#[inline]
 pub fn budget(private: bool) -> (usize, usize, u64) {
-    let (mut variants, mut max_body) = (0, 0);
-    let entries = call(|| unsafe { ignite_memory_budget(private, &mut variants, &mut max_body) });
-    (entries as usize, variants as usize, max_body)
+    BUDGET[private as usize]
 }
 pub fn admits(max_body: u64, length: Option<u64>, encoded: bool) -> bool {
     let body = Body {
@@ -195,6 +188,6 @@ pub fn admits(max_body: u64, length: Option<u64>, encoded: bool) -> bool {
     call(|| unsafe { ignite_memory_admits(max_body, &body) })
 }
 pub fn victim(flags: &[u8]) -> Option<usize> {
-    let i = call(|| unsafe { ignite_memory_victim(flags.as_ptr(), flags.len()) }) as usize;
+    let i = ignite_memory_victim(flags) as usize;
     (i < flags.len()).then_some(i)
 }

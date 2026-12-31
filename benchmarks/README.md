@@ -55,18 +55,21 @@ See [Ignite runtime validation](../docs/ignite-runtime.md) for the frame-batch m
 
 ## Stock Servo and Scorch on one Linux runner
 
-Use the **Browser comparison** workflow. It packages the production build from the pinned
-Servo checkout twice. Only Scorch receives the overlay. The jobs cache packages by runner
-image, source inputs and revision. Bump the cache prefix if compiler options change.
-The measurement job runs the two packages serially on one machine with software GL.
-It rejects identical executables and records their hashes, CPU count and timer resolution.
+The **Browser comparison** workflow packages upstream Servo, the Scorch
+baseline and the current Scorch build. For pull requests, both Scorch
+revisions use their pinned Blood SDK and the baseline is the PR base commit.
+Manual runs retain the older PR 24 control, which predates Blood. Each
+Scorch build uses its own pinned Servo checkout and overlay. The job checks
+for the Blood archive before packaging enabled builds and includes SDK
+notices. The package cache key covers runner, source, SDK setup and revision.
+Measurements run serially on one machine with software GL.
 
 Each site starts with an extra round in disposable profiles to warm shared runner
 caches. The manifest records this round under `warmups` with trial number -1.
-Warm-up values never enter the timing distributions. The job then runs seven
+Warm-up values never enter the timing distributions. The job then runs 20
 measured rounds on a deterministic colour atlas. Each configuration visits
 the page in a fresh process and disposable profile, then repeats in the same session
-with a different document URL and unchanged asset URLs. The Rust server counts image
+with a different document URL and unchanged asset URLs. The fixture server counts image
 GETs. A reduction indicates fewer requests reaching the server. It does not identify
 which cache served a resource. The job checks each image, layout, first paint, first
 contentful paint (FCP), and exact decoded pixels across all fixture screenshots.
@@ -80,7 +83,10 @@ Missing samples or invalid fixture results fail the job.
 | flow | Reference plus Flow | reference |
 | graph | Reference plus Flow and Graph | flow |
 | cache | Reference plus partitioned HTTP keys | reference |
+| immediate | Default with immediate uploads | default |
 | combined | Default plus Flow, Graph and Cache | default and servo |
+| baseline | Previous Scorch with default policies | default |
+| baseCombined | Previous Scorch with Flow, Graph and Cache | combined |
 
 Compare default with reference to isolate Render. Graph ranks resources during Flow
 admission. A standalone Graph toggle would leave it idle. Combined keeps optional
@@ -89,9 +95,10 @@ Flow admissions, Graph classification and creation of partitioned keys. Logging 
 some overhead and shows use of a path, without proving any cache hit or queue win.
 
 On same-repository PRs and manual runs the workflow also contacts servo.org and
-www.w3.org for six rounds of servo, default and combined. Forks run the fixture only.
+www.w3.org for 12 rounds of servo, default, immediate, combined, baseline
+and baseCombined. Forks run the fixture only.
 Every visit starts a new process. Live visits have no repeat navigation. Each mode
-occupies each position equally often across all six permutations. Failed loads, missing documents, blank frames,
+occupies each position equally often across the rotated orders. Failed loads, missing documents, blank frames,
 unexpected origins or absent policy evidence are recorded separately. Timing pairs
 exclude changes in viewport, title or image count, added broken images and text
 length differences over 5%. Dynamic screenshot differences are listed for review.

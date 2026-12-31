@@ -11,10 +11,14 @@ publish = false
 name = "scorch-kernels"
 path = "run.rs"
 
+[features]
+default = ["native-asm"]
+native-asm = ["ignite-native/native-asm"]
+
 [dependencies]
 fastrand = "2"
 serde_json = "1"
-ignite-native = { path = "../../crates/ignite-native", features = ["native-asm"] }
+ignite-native = { path = "../../crates/ignite-native" }
 
 [dev-dependencies]
 region = "3"

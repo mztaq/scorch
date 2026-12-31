@@ -24,9 +24,7 @@ priv fn type_name(c: str) -> str fails { std.Malformed } {
         "bool" => "bool"
         "size_t" => "usize"
         "ignite_flow_Limits" => "Config"
-        "ignite_retention_CacheKey" => "CacheKey"
         "ignite_retention_Body" => "Body"
-        "ignite_priority_Metadata" => "Metadata"
         _ => fail std.Malformed { at: 0 }
     }
 }
@@ -68,10 +66,7 @@ priv fn signature(s: str) -> str fails { std.Malformed } {
     }
     let parameters = std.text.join(args, ", ")
     let suffix = if result == "()" { "" } else { " -> $result" }
-    let guard = if name == "ignite_histogram" {
-        "#[cfg(not(any(ignite_native_x86, ignite_native_neon)))]\n"
-    } else { "" }
-    "${guard}pub(super) fn ${name}($parameters)${suffix};\n"
+    "pub(super) fn ${name}($parameters)${suffix};\n"
 }
 
 // Preserve the public scheduler field names while deriving the C layout
@@ -139,8 +134,8 @@ priv fn generate(header: str) -> str fails { std.Malformed } {
             let declaration = signature(line)?
             has_exports = true
             let name = std.text.split_whitespace(std.text.split(line, "(")[0])[2].clone()
-            if image_export(name) {
-                definitions.push_str(image_wrapper(line, declaration)?)
+            if slice_export(name) {
+                definitions.push_str(slice_wrapper(line, declaration)?)
             } else {
                 functions.push_str(declaration)
             }
@@ -160,6 +155,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
         let code = generate(std.sys.Fs.read_text(args[0])?)?
         let output = std.bytes.Bytes.new()
         output.push_str(code)
+        write_policy_tables(mut output)?
         std.sys.Fs.write(args[1], output.into_vec())?
     }
 }

@@ -7,6 +7,10 @@ on:
       - 'benchmarks/Cargo.lock'
       - 'benchmarks/src/**'
       - '.github/actions/setup-blood/action.yml'
+      - 'crates/ignite-native/blood/**'
+      - 'crates/ignite-native/bindings/**'
+      - 'crates/ignite-native/src/**'
+      - 'crates/ignite-native/build.rs'
       - 'benchmarks/fixture/**'
       - 'benchmarks/fixtures/**'
       - 'engine/servo-revision.txt'
@@ -41,8 +45,8 @@ jobs:
           [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
           # Harness changes do not change either executable.
-          sources=$(git ls-tree -r HEAD -- Cargo.toml crates engine scripts assets benchmarks/native .github/actions/servo-linux | sha256sum | cut -d' ' -f1)
-          echo "key=compare-v1-$ImageOS-$ImageVersion-${{ runner.arch }}-${{ matrix.browser }}-$revision-$sources" >> "$GITHUB_OUTPUT"
+          sources=$(git ls-tree -r HEAD -- Cargo.toml crates engine scripts assets benchmarks/native .github/actions/servo-linux .github/actions/setup-blood | sha256sum | cut -d' ' -f1)
+          echo "key=compare-v2-$ImageOS-$ImageVersion-${{ runner.arch }}-${{ matrix.browser }}-$revision-$sources" >> "$GITHUB_OUTPUT"
       - name: Reuse exact production package
         id: package
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -60,6 +64,10 @@ jobs:
         if: steps.package.outputs.cache-hit != 'true'
         with:
           enable-cache: false
+      # The fixed manual control predates Blood. PRs build both Scorch
+      # revisions with their own pinned SDK, leaving upstream untouched.
+      - uses: ./.github/actions/setup-blood
+        if: steps.package.outputs.cache-hit != 'true' && (matrix.browser == 'scorch' || (matrix.browser == 'baseline' && github.event_name == 'pull_request'))
       - name: Apply overlay to Scorch only
         if: matrix.browser != 'servo' && steps.package.outputs.cache-hit != 'true'
         run: cargo run --quiet -p scorch-overlay -- upstream-servo
@@ -83,6 +91,11 @@ jobs:
         run: |
           if [[ '${{ steps.sccache.outcome }}' == success ]]; then export RUSTC_WRAPPER=sccache; fi
           ./mach build --locked --profile production
+          if [[ "${SCORCH_BLOOD:-0}" == 1 ]]; then
+            test -n "$(find target/production -name libignite_blood.a -print -quit)"
+            mkdir -p resources/blood
+            cp "$RUNNER_TEMP/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} resources/blood/
+          fi
           ./mach package --profile production
           cp target/production/servo-tech-demo.tar.gz ../browser.tar.gz
       - name: Verify package layout

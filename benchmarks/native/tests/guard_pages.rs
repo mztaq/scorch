@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exercise each assembly leaf against inaccessible pages on both sides.
+//! Exercise native and portable kernels against inaccessible pages on both sides.
 #![cfg(any(
     all(
         target_arch = "x86_64",
@@ -8,10 +8,14 @@
     all(target_arch = "aarch64", target_os = "macos")
 ))]
 
-use ignite_native::{self as native, Backend};
+use ignite_native as native;
+#[cfg(feature = "native-asm")]
+use ignite_native::Backend;
 use region::Protection;
 
+#[cfg(feature = "native-asm")]
 type Expand = unsafe extern "C" fn(*const u8, *mut u8, usize);
+#[cfg(feature = "native-asm")]
 unsafe extern "C" {
     fn scorch_svg_fill(dst: *mut u8, len: usize, rgba: u32);
     fn scorch_half_rgba(src: *const u8, dst: *mut u8, width: usize, height: usize);
@@ -58,6 +62,7 @@ fn guarded(fill: impl FnOnce(&mut [u8]), check: impl FnOnce(&[u8])) {
     }
 }
 
+#[cfg(feature = "native-asm")]
 fn check_units(data: &[u8], expected: usize) {
     // SAFETY: these leaves count byte classes even for partial UTF-8.
     // Never construct an invalid Rust str. All loads stay inside data.
@@ -76,6 +81,7 @@ fn check_units(data: &[u8], expected: usize) {
     }
 }
 
+#[cfg(feature = "native-asm")]
 fn prefix(a: &[u8], b: &[u8], n: usize) {
     assert_eq!(native::prefix_asm(a, b), Some(n));
     assert_eq!(
@@ -92,6 +98,7 @@ fn prefix(a: &[u8], b: &[u8], n: usize) {
     );
 }
 
+#[cfg(feature = "native-asm")]
 #[test]
 fn readonly_inputs() {
     assert!(native::prefix_is_native());
@@ -171,7 +178,7 @@ fn readonly_inputs() {
 #[test]
 fn glyph_runs_end_at_guard_and_match_scalar_positions() {
     use std::mem::MaybeUninit;
-    if !native::pixels::supported() {
+    if !native::pixels::available() {
         return;
     }
     guarded(
@@ -219,7 +226,7 @@ fn glyph_runs_end_at_guard_and_match_scalar_positions() {
 
 #[test]
 fn compact_texture_strips_match_exact_byte_edges() {
-    if !native::pixels::supported() {
+    if !native::pixels::available() {
         return;
     }
     guarded(
@@ -252,7 +259,7 @@ fn compact_texture_strips_match_exact_byte_edges() {
 
 #[test]
 fn document_scans_and_animation() {
-    if !native::pixels::supported() {
+    if !native::pixels::available() {
         return;
     }
     guarded(
@@ -272,24 +279,32 @@ fn document_scans_and_animation() {
                     assert_eq!(native::scan::html_end(data), Some(0));
                     data.fill(32);
                 }
-                // SAFETY: CPU checked above. Search needs 16 bytes, ASCII 32.
-                unsafe {
-                    assert_eq!(scorch_find_in_slice(a.as_ptr(), n, b'<'), n);
-                    assert_eq!(scorch_find_in_slice(b.as_ptr(), n, b'<'), n);
-                    if n >= 32 {
-                        assert_ne!(scorch_ascii_slice(a.as_ptr(), n), 0);
-                        assert_ne!(scorch_ascii_slice(b.as_ptr(), n), 0);
+                assert_eq!(native::scan::ascii_css(b).is_some(), n >= 128);
+                #[cfg(feature = "native-asm")]
+                if native::pixels::supported() {
+                    // SAFETY: CPU checked above. Search needs 16 bytes, ASCII 32.
+                    unsafe {
+                        assert_eq!(scorch_find_in_slice(a.as_ptr(), n, b'<'), n);
+                        assert_eq!(scorch_find_in_slice(b.as_ptr(), n, b'<'), n);
+                        if n >= 32 {
+                            assert_ne!(scorch_ascii_slice(a.as_ptr(), n), 0);
+                            assert_ne!(scorch_ascii_slice(b.as_ptr(), n), 0);
+                        }
                     }
                 }
                 for i in 0..n {
                     b[i] = 128;
+                    assert_eq!(native::scan::ascii_css(b), None);
                     assert_eq!(native::scan::changed_span(a, b), Some((i, i + 1)));
                     assert_eq!(native::scan::changed_span(b, a), Some((i, i + 1)));
-                    // SAFETY: same bounds as above, including all partial tails.
-                    unsafe {
-                        assert_eq!(scorch_find_in_slice(b.as_ptr(), n, 128), i);
-                        if n >= 32 {
-                            assert_eq!(scorch_ascii_slice(b.as_ptr(), n), 0);
+                    #[cfg(feature = "native-asm")]
+                    if native::pixels::supported() {
+                        // SAFETY: same bounds as above, including all partial tails.
+                        unsafe {
+                            assert_eq!(scorch_find_in_slice(b.as_ptr(), n, 128), i);
+                            if n >= 32 {
+                                assert_eq!(scorch_ascii_slice(b.as_ptr(), n), 0);
+                            }
                         }
                     }
                     b[i] = 32;
@@ -303,6 +318,7 @@ fn document_scans_and_animation() {
     );
 }
 
+#[cfg(feature = "native-asm")]
 #[test]
 fn append_stops_at_both_frame_boundaries() {
     if !native::pixels::supported() {
@@ -352,6 +368,7 @@ fn append_stops_at_both_frame_boundaries() {
     );
 }
 
+#[cfg(feature = "native-asm")]
 #[test]
 fn conversion_boundaries() {
     if !native::pixels::supported() {
@@ -480,6 +497,7 @@ fn conversion_boundaries() {
     );
 }
 
+#[cfg(feature = "native-asm")]
 #[test]
 fn fused_decode_and_scale_at_both_page_edges() {
     if !native::pixels::supported() {
@@ -550,6 +568,7 @@ fn fused_decode_and_scale_at_both_page_edges() {
     );
 }
 
+#[cfg(feature = "native-asm")]
 #[test]
 fn rgb_expands_backwards_at_guard_pages() {
     if !native::pixels::supported() {
@@ -579,6 +598,7 @@ fn rgb_expands_backwards_at_guard_pages() {
     );
 }
 
+#[cfg(feature = "native-asm")]
 #[test]
 fn svg_surface_boundaries() {
     if !native::pixels::supported() {
@@ -609,6 +629,7 @@ fn svg_surface_boundaries() {
     );
 }
 
+#[cfg(feature = "native-asm")]
 #[test]
 fn padded_rectangles_stop_at_each_page_boundary() {
     use native::pixels::{copy_rect, supported};
@@ -646,6 +667,7 @@ fn padded_rectangles_stop_at_each_page_boundary() {
     );
 }
 
+#[cfg(feature = "native-asm")]
 #[test]
 fn frame_and_readback_edges() {
     if !native::pixels::supported() {
@@ -674,6 +696,38 @@ fn frame_and_readback_edges() {
                     let (_, words, _) = unsafe { frame.align_to::<u16>() };
                     let (_, opaque) = native::pixels::decode_rgba16(words).unwrap();
                     assert!(!opaque);
+                }
+            }
+        },
+        |_| {},
+    );
+}
+
+#[test]
+fn portable_text_and_frame_tails() {
+    if !native::Backend::Blood.available() {
+        return;
+    }
+    guarded(
+        |page| {
+            for n in 1..=512 {
+                let (head, b) = page.split_at_mut(page.len() - n);
+                let a = &mut head[..n];
+                a.fill(b'a');
+                b.fill(b'a');
+                if n >= 4 {
+                    b[n - 4..].copy_from_slice("🙂".as_bytes());
+                }
+                let text = std::str::from_utf8(b).unwrap();
+                assert_eq!(
+                    native::utf16_len_with(native::Backend::Blood, text),
+                    Some(text.encode_utf16().count())
+                );
+                if n % 4 == 0 {
+                    assert_eq!(
+                        native::scan::rgba_bounds(a, b, 4),
+                        Some([0, n / 4 - 1, 1, n / 4])
+                    );
                 }
             }
         },

@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite
+
+test "HTML delimiters across two SIMD groups and a partial tail" {
+    let buf = Vec.filled<u8>(47, 120u8)
+    assert html_end([]) == 0
+    for pos in 0..buf.len() {
+        for b in 0..256 {
+            buf[pos] = b.to_u8()
+            let stop = b == 9 || b == 10 || b == 12 || b == 13 || b == 32 || b == 62
+            assert html_end(buf) == (if stop { pos } else { buf.len() })
+        }
+        buf[pos] = 120
+    }
+}
+
+test "CSS rejects encoding declarations and every high byte including the last lane" {
+    let sheet = Vec.filled<u8>(257, 32u8)
+    assert !css_ascii(sheet[0..127])
+    assert css_ascii(sheet[0..128])
+    for b in 128..256 {
+        for pos in [0u64, 15, 16, 31, 32, 127, 128, 255, 256] {
+            sheet[pos] = b.to_u8()
+            assert !css_ascii(sheet)
+            sheet[pos] = 32
+        }
+    }
+    for i in 0..8 { sheet[i] = "@CHaRsEt".byte(i) }
+    assert !css_ascii(sheet)
+    sheet[7] = 120
+    assert css_ascii(sheet)
+}
+
+test "surrogate pairs and shorter scalars straddle every UTF-8 block boundary" {
+    for start in 0..65 {
+        let pad = std.text.repeat("a", start)
+        let text = "${pad}é中🙂${pad}🙂"
+        assert utf16(std.bytes.of_str(text)) == start * 2 + 6
+    }
+}
+
+test "random strips agree with independent pixel bounds in both directions" (seed: u64, mut tape: std.Tape) {
+    let w = tape.pick(97) + 1
+    let h = tape.pick(31) + 1
+    let size = w * h * 4
+    let a = Vec.filled<u8>(size, 17u8)
+    let b = Vec.filled<u8>(size, 17u8)
+    let rect = Vec.filled<u32>(4, 0u32)
+    assert !damage(a, b, w * 4, mut rect)
+    for i in 0..(tape.pick(24) + 1) { b[tape.pick(size)] = 42 }
+    let left = w
+    let top = h
+    let right = 0u64
+    let bottom = 0u64
+    for i in 0..size {
+        if a[i] == b[i] { continue }
+        let x = (i / 4) % w
+        let y = (i / 4) / w
+        left = std.num.min(left, x)
+        top = std.num.min(top, y)
+        right = std.num.max(right, x + 1)
+        bottom = std.num.max(bottom, y + 1)
+    }
+    assert damage(a, b, w * 4, mut rect)
+    assert rect[0] == left.to_u32() && rect[1] == top.to_u32()
+    assert rect[2] == right.to_u32() && rect[3] == bottom.to_u32()
+    assert damage(b, a, w * 4, mut rect)
+    assert rect[0] == left.to_u32() && rect[1] == top.to_u32()
+    assert rect[2] == right.to_u32() && rect[3] == bottom.to_u32()
+}
+
+test "simple glyph runs reject invalid lengths, complex entries and origins" {
+    let words = Vec.filled<u32>(16385, 0x80010042u32)
+    let dst = Vec.filled<u32>(16384 * 3, 0u32)
+    assert glyphs(words, mut dst, 0, 0) == std.u64.MAX
+    assert glyphs(words[0..31], mut dst, 0, 0) == std.u64.MAX
+    assert glyphs(words[0..32], mut dst[0..95], 0, 0) == std.u64.MAX
+    assert glyphs(words[0..32], mut dst, -536870913, 0) == std.u64.MAX
+    let packed = glyphs(words[0..16384], mut dst, -60, 77)
+    assert packed == 4294967296 + 16384 - 60
+    assert dst[0] == 66 && dst[1] == (-1.0f32).to_bits() && dst[2] == 77
+    assert dst[dst.len() - 2] == (16323.0f32 / 60.0f32).to_bits()
+    words[31] = 42
+    assert glyphs(words[0..32], mut dst, 0, 0) == std.u64.MAX
+}
+
+test "palette writes packed RGBA, with rounding and missing alpha" {
+    let out = Vec.filled<u32>(3, 0u32)
+    let rgb = [255u8, 128, 1, 22, 33, 44, 1, 2, 3]
+    assert palette(rgb, [128u8, 0], mut out) == 0
+    assert out[0] == 0x80014080 && out[1] == 0 && out[2] == 0xff030201
+    assert palette(rgb, [], mut out) == 1
+    assert out[0] == 0xff0180ff && out[1] == 0xff2c2116
+}

@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 namespace ignite.guard
 
-priv struct Rules { blocked: Set<str>, exceptions: Set<str> }
+// Only lengths present in the rule set need a hash lookup. Each valid
+// hostname fits into 253 bytes, so the index takes four words per set.
+priv struct Domains {
+    names: Set<str>
+    lengths: [u64; 4] = [0, 0, 0, 0]
+    longest: u64 = 0
+}
+
+priv struct Rules { blocked: Domains, exceptions: Domains }
 
 priv fn unroot(host: str) -> str {
     let end = host.len()
@@ -23,13 +31,17 @@ priv fn valid(domain: str) -> bool {
     true
 }
 
-priv fn domains(raw: str) -> Set<str> {
-    let result = Set.new<str>()
+priv fn domains(raw: str) -> Domains {
+    let result = Domains { names: Set.new<str>() }
     for part in raw.split(",") {
         let trimmed = part.trim()
         let base = unroot(trimmed)
         let name = std.text.ascii_lower_str(base)
-        if valid(name) { let _ = result.insert(move name) }
+        if !valid(name) { continue }
+        let n = name.len()
+        result.longest = std.num.max(result.longest, n)
+        result.lengths[n / 64] = result.lengths[n / 64] | (1u64 << (n % 64))
+        let _ = result.names.insert(move name)
     }
     result
 }
@@ -46,19 +58,51 @@ pub fn create(blocked: [u8], exceptions: [u8]) -> u64 {
 @export("ignite_guard_free")
 pub fn release(handle: u64) -> bool { std.hot.try_box_drop<Rules>(handle) }
 
-// Only check eligible third-party subresources. Servo supplies canonical
-// hostnames and retains same-site and navigation exemptions.
+priv fn trimmed_len(raw: [u8]) -> u64 {
+    let n = raw.len()
+    while n > 0 && raw[n - 1] == 46 { n -= 1 }
+    n
+}
+
+@inline(always)
+priv fn exact(set: Domains, name: [u8]) -> bool {
+    let n = name.len()
+    if n > set.longest || (set.lengths[n / 64] & (1u64 << (n % 64))) == 0 { return false }
+    set.names.contains_bytes(name)
+}
+
+// Start with the shortest possible rule (a.b). Never hash a suffix
+// unless it is a complete DNS label sequence of a known length.
+priv fn matches_suffix(set: Domains, host: [u8]) -> bool {
+    let n = host.len()
+    let limit = std.num.min(n, set.longest)
+    if limit < 3 { return false }
+    for word in 0..(limit / 64 + 1) {
+        let bits = set.lengths[word]
+        while bits != 0 {
+            let length = word * 64 + bits.trailing_zeros()
+            if length > limit { return false }
+            let at = n - length
+            if (at == 0 || host[at - 1] == 46) && set.names.contains_bytes(host[at..n]) {
+                return true
+            }
+            bits = bits & (bits - 1)
+        }
+    }
+    false
+}
+
+// Servo supplies canonical hosts and decides request eligibility. Borrow
+// the byte slices only for this call. No request names enter the rule set.
 @export("ignite_guard_blocks")
 pub fn blocks(handle: u64, site: [u8], target: [u8]) -> bool {
-    let top = unroot(std.text.from_utf8_slice(site) ?? { return false })
-    let host = unroot(std.text.from_utf8_slice(target) ?? { return false })
-    if top.is_empty() || host == top || host.len() > 253 { return false }
-    std.hot.try_with_box<Rules, bool>(handle, { rules =>
-        if rules.exceptions.contains(top) { return false }
-        if rules.blocked.contains(host) { return true }
-        for i in 0..host.len() {
-            if host.byte(i) == 46 && rules.blocked.contains(host[i+1..host.len()]) { return true }
-        }
-        false
+    let top = site[0..trimmed_len(site)]
+    let host = target[0..trimmed_len(target)]
+    if top.len() == 0 || host.len() < 3 || host.len() > 253 || std.bytes.eq(host, top) { return false }
+    let hit = std.hot.try_with_box<Rules, bool>(handle, { rules =>
+        !exact(rules.exceptions, top) && matches_suffix(rules.blocked, host)
     }) ?? false
+    // Byte probes are safe for arbitrary input. Only a positive decision
+    // needs the full UTF-8 check to rule out malformed host prefixes.
+    hit && std.bytes.is_valid_utf8(top) && std.bytes.is_valid_utf8(host)
 }

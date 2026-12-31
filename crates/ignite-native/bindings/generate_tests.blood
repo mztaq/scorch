@@ -45,6 +45,7 @@ extern void ignite_histogram(uint64_t *bins_ptr, size_t bins_len);"#
     assert !std.text.contains(output, "blood_last_trap_msg")
     assert !std.text.contains(output, "blood_cdylib")
     assert std.text.contains(output, "cfg(not(any(ignite_native_x86, ignite_native_neon)))")
+    assert std.text.contains(output, "fn ignite_histogram(p0: &mut [u64]) {")
     assert std.text.contains(output, "p0: *mut u64")
 }
 
@@ -86,4 +87,22 @@ test "unpaired or mismatched C pointer arguments are never exposed as slices" {
         let output = generate(raw) ?? ""
         assert output == ""
     }
+}
+
+test "fixed tables preserve partition isolation and private cache limits" {
+    let code = std.bytes.Bytes.new()
+    write_policy_tables(mut code)?
+    let output = code.to_str()?
+    assert std.text.contains(output, "const STORE: [[bool; 2]; 2] = [[true, true], [false, true]];")
+    assert std.text.contains(output, "const URL_DISK: [bool; 2] = [true, false];")
+    assert std.text.contains(output, "(1024, 8, 8388608)")
+    assert std.text.contains(output, "(256, 8, 2097152)")
+}
+
+test "scalar edge output is distinct from size-paired slices" {
+    let raw = "extern uint64_t ignite_edges(const uint8_t *old_ptr, size_t old_len, uint64_t stride, uint64_t *left);"
+    let output = generate(raw)?
+    assert std.text.contains(output, "fn ignite_edges(p0: &[u8], p2: usize, p3: &mut u64) -> u64")
+    let bad = generate("extern uint64_t ignite_edges(uint64_t *other);") ?? ""
+    assert bad == ""
 }

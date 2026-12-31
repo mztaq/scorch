@@ -6,15 +6,12 @@ namespace ignite.retention
 @repr(C) @derive(Copy)
 pub struct CacheKey { partitioned: bool, has_site: bool }
 
-@export("ignite_cache_store")
 pub fn allow_store(key: CacheKey) -> bool {
     !key.partitioned || key.has_site
 }
 
-@export("ignite_cache_url_disk")
 pub fn url_disk(partitioned: bool) -> bool { !partitioned }
 
-@export("ignite_memory_budget")
 pub fn budget(private_window: bool, mut variants: u64, mut max_body: u64) -> u64 {
     variants = 8
     max_body = if private_window { 2097152 } else { 8388608 }

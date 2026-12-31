@@ -85,8 +85,13 @@ pub fn glyph_run(
         let run = ffi::glyphs(words, slots, origin);
         return (run != u64::MAX).then_some((run as i32, (run >> 32) as i32));
     }
-    let _ = y;
-    None
+    #[cfg(ignite_blood)]
+    return crate::portable::glyphs(words, slots, x, y);
+    #[cfg(not(ignite_blood))]
+    {
+        let _ = y;
+        None
+    }
 }
 
 /// Locate an HTML delimiter without reading past a network buffer.
@@ -112,6 +117,10 @@ pub fn html_end(data: &[u8]) -> Option<usize> {
 /// Leave encoding declarations, BOMs and non-ASCII sheets to Stylo.
 /// The loader separately checks the transport encoding.
 pub fn ascii_css(data: &[u8]) -> Option<&str> {
+    #[cfg(ignite_blood)]
+    if !crate::pixels::supported() {
+        return crate::portable::ascii_css(data);
+    }
     if !crate::portable::css_candidate(data) {
         return None;
     }
@@ -143,6 +152,32 @@ pub fn strip_edges(a: &[u8], b: &[u8], stride: usize) -> Option<(usize, usize)> 
         return (packed != 0).then_some((packed as u32 as usize, (packed >> 32) as usize));
     }
     crate::portable::edges(a, b, stride)
+}
+
+/// Exact pixel bounds for two tightly packed RGBA frames, up to one megapixel.
+/// Returns None for identical frames. The right and bottom edges are exclusive.
+pub fn rgba_bounds(old: &[u8], new: &[u8], stride: usize) -> Option<[usize; 4]> {
+    assert!(old.len() == new.len() && old.len() <= 4 * 1_048_576);
+    assert!(stride > 0 && stride.is_multiple_of(4) && old.len().is_multiple_of(stride));
+    #[cfg(ignite_blood)]
+    if !crate::pixels::supported() {
+        return crate::portable::rgba_bounds(old, new, stride);
+    }
+    // One bounded scan skips equal rows above and below a changed patch.
+    // The exclusive end might be exactly on a row boundary.
+    let (start, end) = changed_span(old, new)?;
+    let top = start / stride;
+    let bottom = end.div_ceil(stride);
+    let mut left = start % stride;
+    let mut right = end - (bottom - 1) * stride;
+    if bottom > top + 1 && (left >= 4 || right <= stride - 4) {
+        let rows = top * stride..bottom * stride;
+        (left, right) = strip_edges(&old[rows.clone()], &new[rows], stride)
+            .expect("the outer scan found a change");
+    }
+    let left = left / 4;
+    let right = right.div_ceil(4);
+    Some([left, top, right, bottom])
 }
 
 #[cfg(test)]
@@ -222,7 +257,7 @@ mod tests {
     #[test]
     fn css_never_borrows_non_ascii_or_encoding_declarations() {
         let mut data = [b'a'; 319];
-        if crate::pixels::supported() {
+        if crate::pixels::available() {
             assert_eq!(ascii_css(&data), std::str::from_utf8(&data).ok());
         }
         for i in 0..data.len() {
@@ -231,7 +266,7 @@ mod tests {
             data[i] = b'a';
         }
         data[..8].copy_from_slice(b"@media  ");
-        assert_eq!(ascii_css(&data).is_some(), crate::pixels::supported());
+        assert_eq!(ascii_css(&data).is_some(), crate::pixels::available());
         data[..8].copy_from_slice(b"@ChArSeT");
         assert_eq!(ascii_css(&data), None);
         data[..8].copy_from_slice(b"@charset");

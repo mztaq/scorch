@@ -44,44 +44,61 @@ fn call<T>(f: impl FnOnce() -> T) -> T {
 // borrows for a synchronous call. Exports keep no references. Output slices
 // are exclusively borrowed, separate from both read-only inputs.
 pub(crate) fn find(data: &[u8], needle: u8) -> Option<usize> {
-    let i = call(|| unsafe { ignite_find(data.as_ptr(), data.len(), needle) }) as usize;
+    let i = ignite_find(data, needle) as usize;
     (i < data.len()).then_some(i)
 }
 
 pub(crate) fn html_end(data: &[u8]) -> Option<usize> {
-    let i = call(|| unsafe { ignite_html_end(data.as_ptr(), data.len()) }) as usize;
+    let i = ignite_html_end(data) as usize;
     (i < data.len()).then_some(i)
 }
 
 pub(crate) fn css_candidate(data: &[u8]) -> bool {
-    call(|| unsafe { ignite_css_candidate(data.as_ptr(), data.len()) }) != 0
+    ignite_css_candidate(data) != 0
+}
+
+pub(crate) fn ascii_css(data: &[u8]) -> Option<&str> {
+    // SAFETY: ignite_css_ascii checks every byte for the high bit.
+    ignite_css_ascii(data).then(|| unsafe { std::str::from_utf8_unchecked(data) })
+}
+
+pub(crate) fn glyphs(
+    words: &[u32],
+    slots: &mut [std::mem::MaybeUninit<[u32; 3]>],
+    x: i32,
+    y: f32,
+) -> Option<(i32, i32)> {
+    let dst = slots.get_mut(..words.len())?;
+    dst.fill(std::mem::MaybeUninit::new([0; 3]));
+    // SAFETY: every element is initialized above and [u32; 3] is contiguous.
+    let output =
+        unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u32>(), dst.len() * 3) };
+    let run = ignite_glyphs(words, output, x, y.to_bits());
+    (run != u64::MAX).then_some((run as i32, (run >> 32) as i32))
 }
 
 pub(crate) fn utf16(text: &str) -> usize {
-    call(|| unsafe { ignite_utf16(text.as_ptr(), text.len()) }) as usize
+    ignite_utf16(text.as_bytes()) as usize
 }
 
 pub(crate) fn prefix(a: &[u8], b: &[u8]) -> usize {
-    call(|| unsafe { ignite_prefix(a.as_ptr(), a.len(), b.as_ptr(), b.len()) }) as usize
+    ignite_prefix(a, b) as usize
 }
 
 pub(crate) fn count(data: &[u8], needle: u8) -> usize {
-    call(|| unsafe { ignite_count(data.as_ptr(), data.len(), needle) }) as usize
+    ignite_count(data, needle) as usize
 }
 
 #[cfg(not(any(ignite_native_x86, ignite_native_neon)))]
 pub(crate) fn histogram(data: &[u8]) -> [usize; 256] {
-    let mut bins = [0usize; 256];
-    // usize and u64 have identical size and alignment on this target.
-    call(|| unsafe {
-        ignite_histogram(
-            data.as_ptr(),
-            data.len(),
-            bins.as_mut_ptr().cast(),
-            bins.len(),
-        )
-    });
-    bins
+    let mut bins = [0u64; 256];
+    ignite_histogram(data, &mut bins);
+    bins.map(|n| n as usize)
+}
+
+pub(crate) fn rgba_bounds(old: &[u8], new: &[u8], stride: usize) -> Option<[usize; 4]> {
+    let mut rect = [0; 4];
+    ignite_damage(old, new, stride, &mut rect).then(|| rect.map(|v| v as usize))
 }
 
 pub(crate) fn edges(a: &[u8], b: &[u8], stride: usize) -> Option<(usize, usize)> {
@@ -89,37 +106,18 @@ pub(crate) fn edges(a: &[u8], b: &[u8], stride: usize) -> Option<(usize, usize)>
         return None;
     }
     let mut left = 0;
-    let right = call(|| unsafe {
-        ignite_edges(
-            a.as_ptr(),
-            a.len(),
-            b.as_ptr(),
-            b.len(),
-            stride as u64,
-            &mut left,
-        )
-    }) as usize;
+    let right = ignite_edges(a, b, stride, &mut left) as usize;
     (right != 0).then_some((left as usize, right))
 }
 
 pub fn render_workers(limit: usize, cpus: usize) -> usize {
-    call(|| unsafe { ignite_workers(limit as u64, cpus as u64) }) as usize
+    ignite_workers(limit, cpus) as usize
 }
 
 pub fn frame_delay(phase: u64, period: u64) -> u64 {
-    call(|| unsafe { ignite_delay(phase, period) })
+    ignite_delay(phase, period)
 }
 
 pub fn prepare_palette(rgb: &[u8], alpha: &[u8], palette: &mut [u32]) -> bool {
-    // This target is little endian. Blood writes one RGBA quartet per u32.
-    call(|| unsafe {
-        ignite_palette(
-            rgb.as_ptr(),
-            rgb.len(),
-            alpha.as_ptr(),
-            alpha.len(),
-            palette.as_mut_ptr().cast(),
-            std::mem::size_of_val(palette),
-        )
-    }) != 0
+    ignite_palette(rgb, alpha, palette) != 0
 }

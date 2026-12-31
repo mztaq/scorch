@@ -9,8 +9,11 @@ policy flags once. Use a disposable profile when comparing experimental modes.
 The HTML encoding prescan searches for tag delimiters in short blocks, then
 skips 128 bytes at a time with AVX2 or Apple Silicon NEON. Servo handles comments, attributes and encoding
 selection. Unlabelled ASCII stylesheets of at least 128 bytes go directly to
-Stylo's string parser after a high-bit check. A leading @, a non-ASCII byte
-or a charset label keeps the original decoder. Unsupported CPUs use Rust.
+Stylo's string parser after a high-bit check. A leading `@charset` in
+any ASCII case, a non-ASCII byte or a transport charset label keeps the
+original decoder. When assembly is unavailable, Blood builds check CSS
+bytes and scan HTML delimiters in portable vector blocks. Other builds
+retain the original decoder.
 
 The speculative HTML scanner defers lazy images, empty sources and images
 with a nonempty srcset to normal image selection. CSS and image length hints
@@ -136,8 +139,9 @@ raster on supported CPUs. Other frames use the original two steps.
   `SCORCH_EXPERIMENTAL_DAMAGE=0` to disable it. AVX2 or NEON finds the first and last
   changed bytes across the frame. Only rows between those bounds need
   inspection. The horizontal scan skips the interior of the rectangle
-  already covered by earlier rows. Rust handles short rows and fallback
-  targets. The renderer compares successive offsets in an immutable
+  already covered by earlier rows. Blood handles short rows when enabled.
+  Without AVX2 or NEON, a Blood build computes the whole pixel rectangle
+  in one call. Builds without either backend use Rust. The renderer compares successive offsets in an immutable
   animated RGBA8/BGRA8 allocation. WebRender keeps the existing texture. It
   receives a bounding rectangle for partial changes and no upload for
   identical frames. Empty image transactions are omitted unless canvas work

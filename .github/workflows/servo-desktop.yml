@@ -138,6 +138,7 @@ jobs:
           cargo +stable test --release "${args[@]}"
           cargo +stable test --release --no-default-features "${args[@]}"
           cargo +stable test --release --locked --manifest-path benchmarks/native/Cargo.toml --test guard_pages
+          cargo +stable test --release --locked --manifest-path benchmarks/native/Cargo.toml --no-default-features --test guard_pages
       - name: Test the desktop UI and select a full native build for UI changes
         if: runner.os == 'Linux'
         run: |
