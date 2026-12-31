@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.window
+
+// One private state buffer per window. Zero always denotes the shell.
+// No pointer, URL or reference to a WebView is retained by the runtime.
+priv const FOCUS: u64 = 0
+priv const POINTER: u64 = 1
+priv const ACTIVE: u64 = 2
+priv const CAPTURE: u64 = 3
+priv const VISIBLE: u64 = 4
+priv const ROW: u64 = 8
+priv const PANE: u64 = 5
+
+priv const KEEP: u8 = 1
+pub const VISIBLE_TAB: u8 = 2
+pub const TOGGLE: u8 = 4
+pub const RELOAD: u8 = 8
+
+pub const SHELL: u8 = 0
+pub const ACTIVATE: u8 = 1
+pub const BLUR: u8 = 2
+pub const PRESS: u8 = 3
+pub const RELEASE: u8 = 4
+
+priv fn number(bits: u64) -> f32 { std.f32.from_bits(bits.to_u32()) }
+
+// A layout row contains the validated tab ID, requested revision, previous
+// revision, old surface state (absent, hidden, visible), and four f32 words.
+// Match the embedder's logical coordinates, including the protected toolbar.
+priv fn pane(row: [u64], mut dst: [u64]) -> bool {
+    let x = number(row[4])
+    let y = number(row[5])
+    let w = number(row[6])
+    let h = number(row[7])
+    if !(y >= 86.0f32 && w > 1.0f32 && h > 1.0f32) { return false }
+    if !std.f32.is_finite(x) || !std.f32.is_finite(x + w) || !std.f32.is_finite(y + h) {
+        return false
+    }
+    dst[0] = row[0]
+    dst[1] = row[4]
+    dst[2] = row[5]
+    dst[3] = (x + w).to_bits().to_u64()
+    dst[4] = (y + h).to_bits().to_u64()
+    true
+}
+
+// Reconcile all pages in one crossing. Convert the old ID list into a
+// removal list in place. Only the compact visible prefix is hit-tested.
+@export("ignite_window_layout")
+pub fn layout(mut state: [u64], rows: [u64], mut actions: [u8],
+              mut panes: [u64], mut old: [u64]) -> bool {
+    if state.len() != 5 || rows.len() % ROW != 0 || actions.len() != rows.len() / ROW ||
+       panes.len() / PANE < actions.len() { return false }
+    let retained = Set.new<u64>()
+    let count = 0u64
+    let focused = false
+    let hovered = false
+    for i in 0..actions.len() {
+        actions[i] = 0
+        let row = rows[i * ROW..i * ROW + ROW]
+        let id = row[0]
+        if id == 0 || retained.contains(id) { continue }
+        let showing = pane(row, mut panes[count * PANE..count * PANE + PANE])
+        if !showing && row[3] == 0 { continue }
+        retained.insert(id)
+        let action = KEEP
+        if showing {
+            count += 1
+            focused = focused || state[FOCUS] == id
+            hovered = hovered || state[POINTER] == id
+            action = action | VISIBLE_TAB
+        }
+        if showing != (row[3] == 2) { action = action | TOGGLE }
+        if row[3] != 0 && row[1] != row[2] { action = action | RELOAD }
+        actions[i] = action
+    }
+    for i in 0..old.len() {
+        if retained.contains(old[i]) { old[i] = 0 }
+    }
+    state[VISIBLE] = count
+    if !focused { state[FOCUS] = 0 }
+    if !hovered && state[POINTER] != 0 {
+        state[POINTER] = 0
+        state[CAPTURE] = 0
+    }
+    true
+}
+
+// Pointer capture survives leaving a pane, but not blur, window dragging
+// or hiding the captured tab. Keyboard shortcuts return focus to the shell.
+@export("ignite_window_event")
+pub fn event(mut state: [u64], kind: u8) -> bool {
+    if state.len() != 5 { return false }
+    match kind {
+        SHELL => { state[FOCUS] = 0 }
+        ACTIVATE => { state[ACTIVE] = 1 }
+        BLUR => { state[ACTIVE] = 0; state[CAPTURE] = 0 }
+        PRESS => { state[CAPTURE] = 1; state[FOCUS] = state[POINTER] }
+        RELEASE => { state[CAPTURE] = 0 }
+        _ => return false
+    }
+    true
+}
+
+// Use logical f32 positions for egui hit tests and physical f64 coordinates
+// for the event handed back to Servo. No heap allocation on pointer moves.
+@export("ignite_window_move")
+pub fn motion(mut state: [u64], panes: [u64], mut point: [u64]) -> bool {
+    if state.len() != 5 || point.len() != 3 || state[VISIBLE] > panes.len() / PANE { return false }
+    let scale = std.f64.from_bits(point[2])
+    if !std.f64.is_finite(scale) || scale <= 0.0 { return false }
+    let x = std.f64.from_bits(point[0])
+    let y = std.f64.from_bits(point[1])
+    let px = (x / scale).to_f32()
+    let py = (y / scale).to_f32()
+    let locked = state[CAPTURE] != 0
+    for i in 0..state[VISIBLE] {
+        let off = i * PANE
+        let id = panes[off]
+        let left = number(panes[off + 1])
+        let top = number(panes[off + 2])
+        if locked {
+            if id != state[POINTER] { continue }
+        } else if !(px >= left && py >= top && px <= number(panes[off + 3]) &&
+                    py <= number(panes[off + 4])) { continue }
+        state[POINTER] = id
+        point[0] = (x - left.to_f64() * scale).to_bits()
+        point[1] = (y - top.to_f64() * scale).to_bits()
+        return true
+    }
+    state[POINTER] = 0
+    true
+}

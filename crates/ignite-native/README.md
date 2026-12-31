@@ -33,9 +33,13 @@ The experimental Servo desktop workflow runs a quick Linux integration check on 
 Desktop package builds set `SCORCH_BLOOD=1` at build time. This compiles
 [Ignite](blood) into a static library on Linux and Apple Silicon. Windows x64
 and Intel macOS load a shared library built from the same Blood package. Existing CPU dispatch still chooses handwritten assembly first.
-Servo, its bindings, the UI host and the explicit Rust reference paths remain
-in Rust. The assembly download helper is independent.
+Rust connects Servo's WebViews to the generated bindings. The desktop
+requires either the SDK or a [tested bundle](../../docs/desktop.md#building-without-the-blood-sdk). The assembly download helper is independent.
 
+- [Window state](blood/window.blood) reconciles tabs in a single call and
+  keeps a compact list of visible panes. Pointer moves borrow that list,
+  apply the current display scale and return coordinates local to the target.
+  Blood generates the Rust event tags and visibility flags from the same definitions.
 - [Desktop filtering](blood/desktop.blood) checks ad and tracker host
   boundaries and data saver media extensions for eligible requests. The
   host skips disabled filters and clones the request URL only on a block.
@@ -92,7 +96,7 @@ cargo test --release --no-default-features -p ignite-native -p ignite-core -p ig
 ```
 
 The second command exercises the Blood implementations without assembly.
-Set `SCORCH_BLOOD=0` or unset it for the original build. An explicit request
+Set `SCORCH_BLOOD=0` for standalone reference tests. An explicit request
 with the wrong SDK or an unsupported target fails at build time. The desktop workflow stages the SDK notices under resources/blood.
 
 
@@ -116,9 +120,11 @@ The build checks the target triple and rejects incomplete bundles.
   set `SCORCH_BLOOD_BUNDLE` to the absolute output path and add it to
   `LD_LIBRARY_PATH`.
 
-Set `SCORCH_BLOOD=1` for the subsequent Cargo build. Each bundle includes
-the matching bindings and prepacked desktop shell. Unset
-`SCORCH_BLOOD_BUNDLE` to return to the native static build.
+A bundle path alone selects Blood for the subsequent Cargo build. Use
+`bash scripts/blood_shared.sh x86_64-unknown-linux-gnu out/static static`
+for a Linux x64 archive. The two ARM64 targets use static archives by default.
+Each bundle includes matching bindings and the prepacked desktop shell.
+Unset `SCORCH_BLOOD_BUNDLE` and set `SCORCH_BLOOD=1` to compile from source.
 
 ### Request policies
 

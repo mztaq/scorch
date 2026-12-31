@@ -8,7 +8,7 @@ use std::sync::Arc;
 use dpi::PhysicalSize;
 use egui::{PaintCallback, Rect};
 use egui_glow::CallbackFn;
-use scorch_ui::{Filter, matches_domain};
+use scorch_ui::{Filter, Window, WindowEvent, matches_domain};
 use serde_json::{Value, json};
 use servo::{LoadStatus, NavigationRequest, OffscreenRenderingContext, RenderingContext,
             WebView, WebViewBuilder, WebViewDelegate};
@@ -227,10 +227,7 @@ pub(crate) struct Desktop {
     surface: Surface,
     inbox: Rc<Inbox>,
     pages: RefCell<HashMap<u64, Page>>,
-    focus: Cell<u64>,
-    has_focus: Cell<bool>,
-    pointer: Cell<u64>,
-    capture: Cell<bool>,
+    input: Window,
     scale: Cell<f32>,
 }
 
@@ -251,12 +248,13 @@ impl Desktop {
         chrome.show();
         let focused = head.has_platform_focus();
         chrome.set_focused(focused);
+        let input = Window::default();
+        if focused { input.event(WindowEvent::Activate); }
         head.winit_window().set_min_inner_size(Some(dpi::LogicalSize::new(360, 320)));
         let _ = head.scorch.set(Self {
             private, launcher: RefCell::new(launch::Launcher::new(private)),
             chrome, surface, inbox, pages: RefCell::default(),
-            focus: Cell::new(0), pointer: Cell::new(0), capture: Cell::new(false),
-            has_focus: Cell::new(focused),
+            input,
             scale: Cell::new(head.hidpi_scale_factor().get()),
         });
         window.set_needs_repaint();
@@ -291,7 +289,7 @@ impl Desktop {
                         "min" => win.set_minimized(true),
                         "full" => win.set_maximized(!win.is_maximized()),
                         "drag" => {
-                            self.capture.set(false);
+                            self.input.event(WindowEvent::Release);
                             let _ = win.drag_window();
                         }
                         "resize" if !win.is_maximized() => {
@@ -306,7 +304,7 @@ impl Desktop {
                                 Some("sw") => ResizeDirection::SouthWest,
                                 _ => continue,
                             };
-                            self.capture.set(false);
+                            self.input.event(WindowEvent::Release);
                             let _ = win.drag_resize_window(direction);
                         }
                         "incognito" => {
@@ -368,7 +366,7 @@ impl Desktop {
             head.winit_window().request_redraw();
         }
         if let Some(url) = self.inbox.download_link.take() {
-            self.focus(0);
+            self.route(WindowEvent::Shell);
             self.emit(json!({"downloadLink":url.as_str()}));
         }
         for (id, page) in self.pages.borrow().iter() {
@@ -389,16 +387,40 @@ impl Desktop {
 
     fn sync(&self, head: &HeadedWindow, state: &RunningAppState, layout: &[Value]) {
         let mut pages = self.pages.borrow_mut();
-        pages.retain(|id, _| layout.iter().any(|v| v["id"].as_u64() == Some(*id)));
+        // Servo validates URLs and owns the surfaces. Blood reconciles the
+        // entire layout once and returns action bits plus the IDs to remove.
+        let mut retired: Vec<_> = pages.keys().copied().collect();
+        let mut rows = Vec::with_capacity(layout.len());
+        let mut inputs = Vec::with_capacity(layout.len());
         for item in layout {
             let Some(id) = item["id"].as_u64().filter(|id| *id > 0) else { continue };
             let Some(url) = item["url"].as_str().and_then(external) else { continue };
             let rev = item["rev"].as_u64().unwrap_or_default();
-            let r = &item["box"];
-            let num = |i: usize| r[i].as_f64().unwrap_or(0.) as f32;
-            let rect = (num(1) >= 86. && num(2) > 1. && num(3) > 1.).then(||
-                Rect::from_min_size(egui::pos2(num(0), num(1)), egui::vec2(num(2), num(3))));
-            if rect.is_none() && !pages.contains_key(&id) { continue; }
+            let num = |i: usize| item["box"][i].as_f64().unwrap_or_default() as f32;
+            let bounds = [num(0), num(1), num(2), num(3)];
+            let [x,y,w,h] = bounds.map(|n| u64::from(n.to_bits()));
+            let (previous, surface) = pages.get(&id).map_or((0, 0), |page|
+                (page.revision, 1 + u64::from(page.rect.is_some())));
+            rows.push([id, rev, previous, surface, x, y, w, h]);
+            inputs.push((item, id, rev, url, bounds));
+        }
+        let focus = self.input.focus();
+        let pointer = self.input.pointer();
+        let mut actions = vec![0; rows.len()];
+        self.input.layout(&rows, &mut actions, &mut retired);
+        if focus != self.input.focus() {
+            if let Some(page) = pages.get(&focus) { page.view.set_focused(false); }
+            self.chrome.set_focused(self.input.active());
+        }
+        if pointer != self.input.pointer() {
+            self.inbox.hovered.set(None);
+            head.set_cursor(servo::Cursor::Default);
+        }
+        for id in retired { if id != 0 { pages.remove(&id); } }
+        for ((item, id, rev, url, [x,y,w,h]), action) in inputs.into_iter().zip(actions) {
+            if action == 0 { continue; }
+            let rect = (action & scorch_ui::VISIBLE_TAB != 0).then(||
+                Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)));
             let page = pages.entry(id).or_insert_with(|| {
                 trace_startup("creating visible site view");
                 let surface = head.scorch_surface(PhysicalSize::new(1, 1));
@@ -412,11 +434,11 @@ impl Desktop {
                 view.set_focused(false);
                 Page { view, surface, events, rect: None, revision: rev, policy: Value::Null }
             });
-            if page.revision != rev {
+            if action & scorch_ui::RELOAD != 0 {
                 page.view.load(url);
                 page.revision = rev;
             }
-            if page.rect.is_some() != rect.is_some() {
+            if action & scorch_ui::TOGGLE != 0 {
                 if rect.is_some() { page.view.show(); } else { page.view.hide(); }
             }
             page.rect = rect;
@@ -430,20 +452,6 @@ impl Desktop {
                 page.events.loaded.set(true);
             }
         }
-        let hidden = |id| id != 0 && pages.get(&id).is_none_or(|p| p.rect.is_none());
-        if hidden(self.focus.get()) {
-            if let Some(page) = pages.get(&self.focus.get()) {
-                page.view.set_focused(false);
-            }
-            self.focus.set(0);
-            self.chrome.set_focused(self.has_focus.get());
-        }
-        if hidden(self.pointer.get()) {
-            self.capture.set(false);
-            self.pointer.set(0);
-            self.inbox.hovered.set(None);
-            head.set_cursor(servo::Cursor::Default);
-        }
     }
 
     fn view(&self, id: u64) -> WebView {
@@ -451,58 +459,50 @@ impl Desktop {
             .unwrap_or_else(|| self.chrome.clone())
     }
 
-    fn focus(&self, id: u64) {
-        let old = self.focus.replace(id);
+    fn route(&self, event: WindowEvent) {
+        let old = self.input.focus();
+        self.input.event(event);
+        let id = self.input.focus();
         if old != id {
             self.view(old).set_focused(false);
-            self.view(id).set_focused(self.has_focus.get());
+            self.view(id).set_focused(self.input.active());
             if id != 0 { self.emit(json!({"focus":id})); }
         }
     }
 
-    pub(crate) fn keyboard_target(&self) -> WebView { self.view(self.focus.get()) }
+    pub(crate) fn keyboard_target(&self) -> WebView { self.view(self.input.focus()) }
 
     pub(crate) fn focused(&self, focused: bool) {
-        self.has_focus.set(focused);
-        if !focused { self.capture.set(false); }
+        self.input.event(if focused { WindowEvent::Activate } else { WindowEvent::Blur });
         self.keyboard_target().set_focused(focused);
         self.chrome.evaluate_javascript(format!("window.scorchFocused={focused}"), |_| {});
     }
 
     pub(crate) fn shortcut(&self, code: &str) {
-        self.focus(0);
+        self.route(WindowEvent::Shell);
         self.emit(json!({"shortcut":code}));
     }
 
     pub(crate) fn pointer_target(&self, press: Option<bool>) -> WebView {
-        let id = self.pointer.get();
         if let Some(down) = press {
-            self.capture.set(down);
-            if down { self.focus(id); }
+            self.route(if down { WindowEvent::Press } else { WindowEvent::Release });
         }
-        self.view(id)
+        self.view(self.input.pointer())
     }
 
     pub(crate) fn pointer_move(&self, x: f64, y: f64) -> (WebView, f64, f64) {
-        let scale = f64::from(self.scale.get());
-        let point = egui::pos2((x / scale) as f32, (y / scale) as f32);
-        let mut id = self.pointer.get();
-        if !self.capture.get() {
-            id = self.pages.borrow().iter().find_map(|(id,p)|
-                p.rect.filter(|r| r.contains(point)).map(|_| *id)).unwrap_or(0);
-        }
-        let old = self.pointer.replace(id);
+        let old = self.input.pointer();
+        let (local_x, local_y) = self.input.motion(x, y, self.scale.get());
+        let id = self.input.pointer();
         if old != id {
             self.view(old).notify_input_event(servo::InputEvent::MouseLeftViewport(
                 servo::MouseLeftViewportEvent::default()));
         }
-        let origin = self.pages.borrow().get(&id).and_then(|p| p.rect)
-            .map_or(egui::Pos2::ZERO, |r| r.min);
         let view = self.view(id);
         if self.inbox.hovered.replace(Some(view.id())) != Some(view.id()) {
             self.inbox.cursor(&view, view.cursor());
         }
-        (view, x - f64::from(origin.x) * scale, y - f64::from(origin.y) * scale)
+        (view, local_x, local_y)
     }
 
     pub(crate) fn paint(&self, head: &HeadedWindow, painter: egui::Painter, bounds: Rect) {

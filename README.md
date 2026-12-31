@@ -21,7 +21,7 @@ Scorch builds an experimental Servo desktop prototype. Ignite Render batches fra
 
 ## Development
 
-Desktop packages select the [Blood backend](crates/ignite-native/README.md#blood-backend) for Ignite. Linux and Apple Silicon use static libraries. Windows x64 and Intel macOS use experimental shared libraries. Assembly still handles supported kernels. Servo and the native desktop host still use Rust.
+Desktop packages select the [Blood backend](crates/ignite-native/README.md#blood-backend) for Ignite. Linux and Apple Silicon use static libraries. Windows x64 and Intel macOS use experimental shared libraries. Assembly still handles supported kernels. Blood manages tab visibility, focus and pointer routing. Rust connects these decisions to Servo. [Build without the Blood SDK](docs/desktop.md#building-without-the-blood-sdk) using the tested platform artifacts.
 
 With `SCORCH_BLOOD=1`, Servo's fetch adapter uses [Blood request policies](docs/ignite-flow.md#host-integration)
 for admission, resource priority, loading hints, domain matching and cache

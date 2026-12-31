@@ -1,11 +1,13 @@
 # Scorch desktop
 
 Apply the overlay to a clean checkout at the revision in `engine/servo-revision.txt`.
-Build the desktop executable in that checkout. On Linux, after installing Servo's
-build prerequisites, run from the Scorch root:
+The desktop requires Blood. Use a [precompiled bundle](#building-without-the-blood-sdk)
+or install [Blood 0.0.28](../crates/ignite-native/README.md#blood-backend)
+and set `SCORCH_BLOOD=1` on a supported native compiler host.
+After installing Servo's Linux prerequisites, run from the Scorch root.
 
 ```sh
-cargo run --locked -p scorch-overlay -- upstream-servo
+cargo run -p scorch-overlay -- upstream-servo
 (cd upstream-servo && ./mach build --locked --profile production)
 (cd upstream-servo && target/production/servoshell)
 ```
@@ -15,7 +17,56 @@ the upstream debugging shell. Explicit URLs, headless and WebDriver sessions
 retain the original path. Existing browser benchmarks therefore do not
 measure this desktop's overhead.
 
+## Building without the Blood SDK
+
+Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
+for your checkout. The bundle contains executable code, generated Rust bindings
+and the packed UI. Compare `revision.txt` with the workflow checkout and select
+the architecture in `target.txt`. A pull request run builds its merge revision.
+Rebuild the bundle after editing Blood sources, the generator or packed UI assets.
+
+| Target | Workflow | Library |
+| --- | --- | --- |
+| Linux x64 | Rust CI | Static |
+| Windows x64 | Rust CI | DLL |
+| Linux ARM64 and Apple Silicon | Manual Rust CI | Static |
+| Intel macOS | Experimental Servo desktop with Intel enabled | Dylib |
+
+Extract the entire artifact. For a static build from the Scorch root, run
+the following before the desktop build above.
+
+```sh
+unset SCORCH_BLOOD
+export SCORCH_BLOOD_BUNDLE="$HOME/scorch-blood"
+cargo test --release --workspace --features scorch-ui/servo-host
+```
+
+For Windows PowerShell, set the absolute bundle directory and include its DLL
+in the search path for development. Ship the DLL beside the executable.
+
+```powershell
+$env:SCORCH_BLOOD_BUNDLE = (Resolve-Path "$HOME/scorch-blood").Path
+$env:PATH = "$env:SCORCH_BLOOD_BUNDLE;$env:PATH"
+```
+
+For Intel macOS, update the install name to the extracted location and sign
+the local copy before linking. The desktop packager relocates it inside the app.
+
+```sh
+lib="$SCORCH_BLOOD_BUNDLE/libignite_blood.dylib"
+install_name_tool -id "$lib" "$lib"
+codesign --force --sign - "$lib"
+```
+
+Setting `SCORCH_BLOOD=0` selects the standalone reference tests. A Servo
+desktop build rejects this setting. Servo still requires its Rust toolchain.
+
 ## UI and isolation
+
+[Blood](../crates/ignite-native/blood/window.blood) decides which tabs to show,
+hide, reload or retire. Each window has independent focus and pointer capture.
+Only visible panes participate in hit tests, in layout order. Servo owns the
+WebViews, URL validation, native events and graphics surfaces.
 
 The pinned shell loads `crates/scorch-ui/desktop.rs` directly. It embeds the
 approved layout, Manrope fonts, icons, Ember Lake artwork and Scorch Rush.

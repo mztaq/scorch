@@ -40,9 +40,10 @@ work at 70 ms. These are fixed inputs and model results, not website timings.
 
 ### Host integration
 
-Set `SCORCH_BLOOD=1` at build time on a supported host to route Flow, Graph,
-Recall, Guard, Cache and Memory through the Blood library. Linux and Apple
-Silicon desktop CI select it. Other builds default to the Rust implementations.
+Desktop builds route Flow, Graph, Recall, Guard, Cache and Memory through
+Blood. Set `SCORCH_BLOOD=1` with the pinned SDK or point
+`SCORCH_BLOOD_BUNDLE` at a [matching artifact](desktop.md#building-without-the-blood-sdk).
+Standalone reference tests still support `SCORCH_BLOOD=0`.
 The [runtime switches](ignite-runtime.md) are independent of the build setting.
 Servo still owns HTTP, security checks, partition identities, asynchronous
 waiters, cancellation acknowledgements and the request payloads. Assembly

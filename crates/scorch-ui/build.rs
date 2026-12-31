@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
+#[path = "../ignite-native/backend.rs"]
+mod backend;
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(ignite_blood)");
-    println!("cargo:rerun-if-env-changed=SCORCH_BLOOD");
-    if env::var("SCORCH_BLOOD").as_deref() != Ok("1") {
+    println!("cargo:rerun-if-changed=../ignite-native/backend.rs");
+    if !backend::enabled() {
+        assert!(env::var_os("CARGO_FEATURE_SERVO_HOST").is_none(),
+            "Scorch desktop needs SCORCH_BLOOD_BUNDLE pointing to a matching build artifact or SCORCH_BLOOD=1 with the pinned SDK");
         return;
     }
     for path in ["desktop", "assets", "../workspace.blood"] {
         println!("cargo:rerun-if-changed={path}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    println!("cargo:rerun-if-env-changed=SCORCH_BLOOD_BUNDLE");
     if let Some(dir) = env::var_os("SCORCH_BLOOD_BUNDLE") {
         let dir = PathBuf::from(dir);
         for file in ["before.txt", "after.txt"] {

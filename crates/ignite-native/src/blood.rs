@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Boundary to the static library built from blood/. The generated ABI is
+//! Boundary to the native library built from blood/. The generated ABI is
 //! in OUT_DIR/ignite.h. All enabled targets are 64-bit little-endian.
 #![allow(unsafe_code)]
 
@@ -8,6 +8,11 @@ pub(crate) mod pixels;
 pub use pixels::{decode_indexed, rgb_capacity};
 #[path = "policies.rs"]
 pub mod policies;
+
+#[path = "window.rs"]
+mod window;
+pub use ffi::{WindowEvent, RELOAD, TOGGLE, VISIBLE_TAB};
+pub use window::Window;
 
 mod ffi {
     include!(concat!(env!("OUT_DIR"), "/ignite.rs"));
@@ -183,4 +188,8 @@ impl FrameTrack {
 
 pub fn desktop_block(top: &str, host: &str, path: &str, flags: u8) -> bool {
     ignite_desktop_block(top.as_bytes(), host.as_bytes(), path.as_bytes(), flags)
+}
+
+pub fn matches_domain(host: &str, rule: &str) -> bool {
+    ignite_desktop_domain(host.as_bytes(), rule.as_bytes())
 }

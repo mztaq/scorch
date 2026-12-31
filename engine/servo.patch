@@ -3158,7 +3158,7 @@ diff --git a/ports/servoshell/Cargo.toml b/ports/servoshell/Cargo.toml
  headers = { workspace = true }
  itertools = { workspace = true }
  rfd = { workspace = true }
-+scorch-ui = { path = "../../@SCORCH_CRATES@/scorch-ui" }
++scorch-ui = { path = "../../@SCORCH_CRATES@/scorch-ui", features = ["servo-host"] }
 +tempfile = { workspace = true }
  serde_json = { workspace = true }
  # For optional feature servo-allocator/use-jemalloc and servo-allocator/allocation-tracking

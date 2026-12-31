@@ -10,6 +10,7 @@ on:
       - 'crates/ignite-native/blood/**'
       - 'crates/ignite-native/bindings/**'
       - 'crates/ignite-native/src/**'
+      - 'crates/ignite-native/backend.rs'
       - 'crates/ignite-native/build.rs'
       - 'benchmarks/fixture/**'
       - 'benchmarks/fixtures/**'

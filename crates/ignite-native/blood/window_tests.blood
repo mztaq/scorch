@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.window
+
+priv fn word(n: f32) -> u64 { n.to_bits().to_u64() }
+
+test "layout keeps hidden views, skips unopened tabs, reloads a changed revision and retires removed IDs" {
+    let state = [7u64, 7, 1, 1, 0]
+    let old = [7u64, 2, 8]
+    let rows = [
+        7u64, 3, 2, 2, 0, 0, 0, 0,
+        2, 1, 1, 1, 0, word(86.0f32), word(320.0f32), word(160.0f32),
+        3, 0, 0, 0, 0, word(85.0f32), word(120.0f32), word(160.0f32),
+        4, 1, 0, 0, 0, 0, 0, 0,
+        2, 3, 0, 0, 0, word(86.0f32), word(100.0f32), word(120.0f32)
+    ]
+    let panes = Vec.filled<u64>(25, 0)
+    let actions = [99u8, 99, 99, 99, 99]
+    assert layout(mut state, rows, mut actions, mut panes.view_of_mut(), mut old)
+    assert actions[0] == (KEEP | TOGGLE | RELOAD)
+    assert actions[1] == (KEEP | VISIBLE_TAB | TOGGLE)
+    assert actions[2] == 0 && actions[3] == 0 && actions[4] == 0
+    assert old[0] == 0 && old[1] == 0 && old[2] == 8
+    assert state[FOCUS] == 0 && state[POINTER] == 0 && state[CAPTURE] == 0
+    assert state[ACTIVE] == 1 && state[VISIBLE] == 1
+}
+
+test "scaled split panes capture drags, release on blur and preserve keyboard focus" {
+    let state = [0u64, 0, 0, 0, 0]
+    let rows = [
+        1u64, 0, 0, 0, 0, word(90.0f32), word(300.0f32), word(300.0f32),
+        2, 1, 1, 2, word(300.0f32), word(90.0f32), word(300.0f32), word(300.0f32)
+    ]
+    let panes = [0u64, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let old = [2u64]
+    let actions = [0u8, 0]
+    assert layout(mut state, rows, mut actions, mut panes, mut old)
+    assert actions[0] == 7 && actions[1] == 3
+    assert event(mut state, 1)
+    let point = [480.0f64.to_bits(), 150.0f64.to_bits(), 1.5f64.to_bits()]
+    assert motion(mut state, panes, mut point)
+    assert state[POINTER] == 2 && point[0] == 30.0f64.to_bits() && point[1] == 15.0f64.to_bits()
+    assert event(mut state, 3) && state[FOCUS] == 2
+    point = [40.0f64.to_bits(), 100.0f64.to_bits(), 1.0f64.to_bits()]
+    assert motion(mut state, panes, mut point)
+    assert state[POINTER] == 2 && point[0] == (-260.0f64).to_bits()
+    assert event(mut state, 2) && state[CAPTURE] == 0 && state[ACTIVE] == 0
+    point = [40.0f64.to_bits(), 100.0f64.to_bits(), 1.0f64.to_bits()]
+    assert motion(mut state, panes, mut point)
+    assert state[POINTER] == 1 && state[FOCUS] == 2
+    assert event(mut state, 0) && state[FOCUS] == 0
+    assert event(mut state, 3) && event(mut state, 4) && state[CAPTURE] == 0
+    point = [40.0f64.to_bits(), 75.0f64.to_bits(), 1.0f64.to_bits()]
+    assert motion(mut state, panes, mut point) && state[POINTER] == 0
+}
+
+test "bad window inputs leave focus and caller buffers alone" {
+    let state = [9u64, 9, 1, 0, 1]
+    let old = [9u64]
+    let actions = [99u8]
+    let panes = [0u64]
+    let point = [0u64, 0, 0]
+    assert !layout(mut state, [1u64], mut actions, mut panes, mut old)
+    assert !layout(mut state, [1u64, 0, 0, 0, 0, 0, 0, 0], mut actions, mut panes, mut old)
+    assert !event(mut state, 255)
+    assert !motion(mut state, panes, mut point)
+    assert state[FOCUS] == 9 && state[POINTER] == 9 && old[0] == 9 && actions[0] == 99
+}

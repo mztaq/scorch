@@ -11,12 +11,9 @@ impl Filter {
         self.0 != 0
     }
     pub fn blocks(self, top: &str, host: &str, path: &str) -> bool {
-        #[cfg(ignite_blood)]
-        return ignite_native::portable::desktop_block(top, host, path, self.0);
-        #[cfg(not(ignite_blood))]
-        self.original(top, host, path)
+        ignite_native::portable::desktop_block(top, host, path, self.0)
     }
-    #[cfg(any(not(ignite_blood), test))]
+    #[cfg(test)]
     pub(crate) fn original(self, top: &str, host: &str, path: &str) -> bool {
         let host = host.trim_end_matches('.');
         let third_party = |domains: &[&str]| {
@@ -39,7 +36,8 @@ impl Filter {
     }
 }
 
-pub fn matches_domain(host: &str, rule: &str) -> bool {
+#[cfg(test)]
+fn matches_domain(host: &str, rule: &str) -> bool {
     host == rule
         || host
             .strip_suffix(rule)

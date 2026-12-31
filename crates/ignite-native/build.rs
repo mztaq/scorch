@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 
+mod backend;
 use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -132,17 +133,13 @@ fn main() {
 }
 
 fn build_blood(target: &str, host: &str) {
-    println!("cargo:rustc-check-cfg=cfg(ignite_blood)");
-    println!("cargo:rerun-if-env-changed=SCORCH_BLOOD");
+    println!("cargo:rerun-if-changed=backend.rs");
     println!("cargo:rerun-if-changed=blood");
     println!("cargo:rerun-if-changed=bindings");
     println!("cargo:rerun-if-changed=../workspace.blood");
-    match env::var("SCORCH_BLOOD").as_deref() {
-        Err(env::VarError::NotPresent) | Ok("0") => return,
-        Ok("1") => {}
-        _ => panic!("SCORCH_BLOOD must be 0 or 1"),
+    if !backend::enabled() {
+        return;
     }
-    println!("cargo:rerun-if-env-changed=SCORCH_BLOOD_BUNDLE");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     if let Some(dir) = env::var_os("SCORCH_BLOOD_BUNDLE") {
         let dir = PathBuf::from(dir);
@@ -150,17 +147,29 @@ fn build_blood(target: &str, host: &str) {
         let lib = match target {
             "x86_64-pc-windows-msvc" => "ignite_blood.dll",
             "x86_64-apple-darwin" => "libignite_blood.dylib",
-            "x86_64-unknown-linux-gnu" => "libignite_blood.so",
-            _ => panic!("unsupported shared Blood target {target}"),
+            "x86_64-unknown-linux-gnu" if dir.join("libignite_blood.so").exists() => {
+                "libignite_blood.so"
+            }
+            "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" | "aarch64-apple-darwin" => {
+                "libignite_blood.a"
+            }
+            _ => panic!("unsupported Blood bundle target {target}"),
         };
         println!("cargo:rerun-if-changed={}", dir.display());
         let built = std::fs::read_to_string(dir.join("target.txt")).expect("read Blood target");
         assert_eq!(built.trim(), target, "wrong Blood bundle");
         assert!(dir.join(lib).is_file(), "missing {lib}");
+        let abi = std::fs::read_to_string(dir.join("abi.txt")).expect("rebuild the Blood bundle");
+        assert_eq!(abi.trim(), "ignite-window-v1", "incompatible Blood bundle");
         std::fs::copy(dir.join("ignite.rs"), out.join("ignite.rs")).expect("read Blood bindings");
         if !target.ends_with("windows-msvc") {
             println!("cargo:rustc-link-search=native={}", dir.display());
-            println!("cargo:rustc-link-lib=dylib=ignite_blood");
+            let kind = if lib.ends_with(".a") {
+                "static"
+            } else {
+                "dylib"
+            };
+            println!("cargo:rustc-link-lib={kind}=ignite_blood");
         }
         println!("cargo:rustc-cfg=ignite_blood");
         return;

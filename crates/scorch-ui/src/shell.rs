@@ -3,7 +3,6 @@
 //! same URL byte encoder as Servo. Only window-local data changes at runtime.
 const PREFIX: &str = "data:text/html;charset=utf-8,";
 
-#[cfg(ignite_blood)]
 pub fn shell_url(data: &str, encode: impl FnOnce(&str) -> String) -> String {
     const BEFORE: &str = include_str!(concat!(env!("OUT_DIR"), "/before.txt"));
     const AFTER: &str = include_str!(concat!(env!("OUT_DIR"), "/after.txt"));
@@ -11,10 +10,7 @@ pub fn shell_url(data: &str, encode: impl FnOnce(&str) -> String) -> String {
     format!("{PREFIX}{BEFORE}{settings}{AFTER}")
 }
 
-#[cfg(not(ignite_blood))]
-pub use original as shell_url;
-
-#[cfg(any(not(ignite_blood), test))]
+#[cfg(test)]
 pub fn original(data: &str, encode: impl FnOnce(&str) -> String) -> String {
     let css = include_str!("../desktop/style.css")
         .replace(

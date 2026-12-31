@@ -162,6 +162,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             write_policy_tables(mut output)?
         } else {
             output.push_str(generate(std.sys.Fs.read_text(args[0])?)?)
+            write_window_abi(mut output)
         }
         std.sys.Fs.write(args[1], output.into_vec())?
     }

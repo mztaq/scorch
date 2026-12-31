@@ -5,14 +5,20 @@ namespace ignite.desktop
 // fragment. Match complete labels only. Preserve the top-site exemption
 // for every rule independently, including siblings on the same domain.
 @inline(always)
-priv fn matches(host: [u8], domain: str) -> bool {
+priv fn matches(host: [u8], domain: [u8]) -> bool {
     if host.len() < domain.len() { return false }
     let start = host.len() - domain.len()
-    (start == 0 || host[start - 1] == 46) && std.bytes.ends_with(host, std.bytes.of_str(domain))
+    (start == 0 || host[start - 1] == 46) && std.bytes.ends_with(host, domain)
+}
+
+@export("ignite_desktop_domain")
+pub fn domain_match(host: [u8], rule: [u8]) -> bool {
+    rule.len() > 0 && matches(host, rule)
 }
 
 priv fn third_party(top: [u8], host: [u8], domain: str) -> bool {
-    matches(host, domain) && !matches(top, domain)
+    let rule = std.bytes.of_str(domain)
+    matches(host, rule) && !matches(top, rule)
 }
 
 // Inspect at most five bytes. No lowercased path or extension allocation.
@@ -67,4 +73,12 @@ test "data saver accepts only exact final media extensions" {
     for path in ["", ".", "m4v", "mp4", "webm", "/v.mp4/", "/v.mov.png", "/v%2emp4"] {
         assert !block([], [], std.bytes.of_str(path), 7)
     }
+}
+
+test "clearing a committed site uses label boundaries and rejects empty rules" {
+    let h = std.bytes.of_str("a.example.org")
+    assert domain_match(h, h)
+    assert domain_match(h, std.bytes.of_str("example.org"))
+    assert !domain_match(h, std.bytes.of_str("ample.org"))
+    assert !domain_match(h, [])
 }

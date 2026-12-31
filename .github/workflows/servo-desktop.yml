@@ -29,6 +29,7 @@ on:
       - 'crates/ignite-network/**'
       - 'crates/scorch-overlay/**'
       - 'crates/ignite-native/Cargo.toml'
+      - 'crates/ignite-native/backend.rs'
       - 'crates/ignite-native/build.rs'
       - 'crates/ignite-native/policy-build.rs'
       - 'crates/ignite-native/blood/**'
@@ -68,6 +69,7 @@ on:
       - 'crates/ignite-network/**'
       - 'crates/scorch-overlay/**'
       - 'crates/ignite-native/Cargo.toml'
+      - 'crates/ignite-native/backend.rs'
       - 'crates/ignite-native/build.rs'
       - 'crates/ignite-native/policy-build.rs'
       - 'crates/ignite-native/blood/**'
@@ -164,8 +166,17 @@ jobs:
       - name: Test the Intel Blood library with and without assembly
         if: runner.os == 'macOS' && runner.arch == 'X64'
         run: |
-          cargo +stable test --workspace --release
-          cargo +stable test --workspace --release --no-default-features
+          unset SCORCH_BLOOD
+          cargo +stable test --workspace --release --features scorch-ui/servo-host
+          cargo +stable test --workspace --release --features scorch-ui/servo-host --no-default-features
+          git rev-parse HEAD > "$SCORCH_BLOOD_BUNDLE/revision.txt"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        with:
+          name: scorch-blood-macOS-X64
+          path: ${{ runner.temp }}/ignite-blood/
+          if-no-files-found: error
+          retention-days: 14
       - name: Build the Blood runtime and test both dispatch modes
         if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
         shell: bash

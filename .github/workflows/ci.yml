@@ -15,7 +15,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
+        os: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' &&
+            '["ubuntu-latest","windows-latest","macos-15-intel","ubuntu-24.04-arm","macos-15"]' ||
+            '["ubuntu-latest","windows-latest","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -43,13 +46,34 @@ jobs:
       - name: Compare single and multi-painter frame batching
         if: runner.os == 'Linux'
         run: cargo +stable run --release -p ignite-render --example frame_batch
-      - name: Set up native Windows Blood
-        if: runner.os == 'Windows'
+      - name: Set up Blood for the developer bundle
+        if: matrix.os != 'macos-15-intel'
         uses: ./.github/actions/setup-blood
-      - name: Test Windows Blood with and without assembly
-        if: runner.os == 'Windows'
+      - name: Prepare the native static bundle
+        if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
         shell: bash
         run: |
           set -eo pipefail
-          cargo +stable test --workspace --release
-          cargo +stable test --workspace --release --no-default-features
+          host=$(rustc +stable -vV | awk '/^host: / {print $2}')
+          bash scripts/blood_shared.sh "$host" "$RUNNER_TEMP/ignite-shared" static
+          echo "SCORCH_BLOOD_BUNDLE=$RUNNER_TEMP/ignite-shared" >> "$GITHUB_ENV"
+      - name: Test the precompiled runtime with and without assembly
+        if: matrix.os != 'macos-15-intel'
+        shell: bash
+        run: |
+          set -eo pipefail
+          unset SCORCH_BLOOD
+          test -n "$SCORCH_BLOOD_BUNDLE"
+          temp="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then temp=$(cygpath -u "$temp"); fi
+          cp "$temp/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$temp/ignite-shared/"
+          git rev-parse HEAD > "$temp/ignite-shared/revision.txt"
+          cargo +stable test --workspace --release --features scorch-ui/servo-host
+          cargo +stable test --workspace --release --features scorch-ui/servo-host --no-default-features
+      - uses: actions/upload-artifact@v4
+        if: matrix.os != 'macos-15-intel'
+        with:
+          name: scorch-blood-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/ignite-shared/
+          if-no-files-found: error
+          retention-days: 14
