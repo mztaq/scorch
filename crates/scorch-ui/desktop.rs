@@ -8,7 +8,7 @@ use std::sync::Arc;
 use dpi::PhysicalSize;
 use egui::{PaintCallback, Rect};
 use egui_glow::CallbackFn;
-use scorch_ui::{Filter, Window, WindowEvent, matches_domain};
+use scorch_ui::{DesktopAction as Action, Filter, SETTINGS_LIMIT, Window, WindowEvent, matches_domain};
 use serde_json::{Value, json};
 use servo::{LoadStatus, NavigationRequest, OffscreenRenderingContext, RenderingContext,
             WebView, WebViewBuilder, WebViewDelegate};
@@ -22,7 +22,6 @@ use crate::window::{PlatformWindow, ServoShellWindow};
 #[path = "desktop/launch.rs"]
 mod launch;
 
-const LIMIT: usize = 512 * 1024;
 type Surface = Rc<OffscreenRenderingContext>;
 
 fn trace_startup(stage: &str) {
@@ -31,45 +30,19 @@ fn trace_startup(stage: &str) {
     }
 }
 
-fn settings_path() -> Option<std::path::PathBuf> {
-    Some(dirs::config_dir()?.join("scorch").join("desktop-v1.json"))
+fn settings_dir() -> String {
+    dirs::config_dir().and_then(|p| p.join("scorch").into_os_string().into_string().ok())
+        .unwrap_or_default()
 }
 
-fn save(value: &Value) -> Option<()> {
-    let path = settings_path()?;
-    let bytes = serde_json::to_vec(value).ok()?;
-    if !value.is_object() || bytes.len() > LIMIT { return None; }
-    std::fs::create_dir_all(path.parent()?).ok()?;
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    use std::io::Write;
-    let mut file = options.open(&tmp).ok()?;
-    file.write_all(&bytes).ok()?;
-    file.sync_data().ok()?;
-    drop(file);
-    std::fs::rename(tmp, path).ok()
+fn save(value: &Value, private: bool) -> Option<()> {
+    Window::save_settings(&settings_dir(), private, &serde_json::to_vec(value).ok()?).then_some(())
 }
 
 fn shell_url(private: bool) -> Option<Url> {
-    let mut saved = if private {
-        json!({"asked":true})
-    } else {
-        settings_path()
-            .and_then(|p| std::fs::read(p).ok())
-            .filter(|b| b.len() <= LIMIT)
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}))
-    };
-    saved["privateWindow"] = json!(private);
-    // Parse a JSON string, never interpolate stored text as markup or JS expressions.
-    let data = serde_json::to_string(&saved.to_string()).ok()?.replace('<', "\\u003c");
+    let saved = Window::load_settings(&settings_dir(), private);
+    // Preserve the script-safe JSON string boundary, including literal </script> in settings.
+    let data = serde_json::to_string(if saved.is_empty() { "{}" } else { &saved }).ok()?.replace('<', "\\u003c");
     let document = scorch_ui::shell_url(&data, |text| {
         let encoded: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
         encoded.replace('+', "%20")
@@ -78,10 +51,10 @@ fn shell_url(private: bool) -> Option<Url> {
 }
 
 fn external(s: &str) -> Option<Url> {
-    if s.len() > 8192 { return None; }
+    if s.len() > scorch_ui::MAX_URL { return None; }
     let url = Url::parse(s).ok()?;
-    (matches!(url.scheme(), "https" | "http") && url.has_host() &&
-        url.username().is_empty() && url.password().is_none()).then_some(url)
+    Window::external(url.scheme(), url.host_str(),
+        !url.username().is_empty() || url.password().is_some()).then_some(url)
 }
 
 struct Inbox {
@@ -130,7 +103,7 @@ impl WebViewDelegate for ShellDelegate {
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
         let Some(title) = title else { return };
         let Some(body) = title.strip_prefix("Scorch/") else { return };
-        if body.len() > LIMIT * 3 { return; }
+        if body.len() > SETTINGS_LIMIT * 3 { return; }
         if let Ok(message) = serde_json::from_str::<Value>(body) {
             self.0.messages.borrow_mut().push(message);
             self.0.redraw();
@@ -267,7 +240,7 @@ impl Desktop {
     pub(crate) fn pump(&self, head: &HeadedWindow, state: &RunningAppState) {
         let messages = std::mem::take(&mut *self.inbox.messages.borrow_mut());
         for msg in messages {
-            if !self.private && let Some(config) = msg.get("settings") && save(config).is_none() {
+            if !self.private && let Some(config) = msg.get("settings") && save(config, self.private).is_none() {
                 self.emit(json!({"storageError":true}));
             }
             if let Some(layout) = msg["layout"].as_array() {
@@ -285,14 +258,18 @@ impl Desktop {
             if let Some(commands) = msg["commands"].as_array() {
                 for cmd in commands {
                     let win = head.winit_window();
-                    match cmd[0].as_str().unwrap_or_default() {
-                        "min" => win.set_minimized(true),
-                        "full" => win.set_maximized(!win.is_maximized()),
-                        "drag" => {
+                    let id = cmd[1].as_u64();
+                    let action = Action::parse(cmd[0].as_str().unwrap_or_default(), id.is_some());
+                    match action {
+                        Action::Ignore => continue,
+                        Action::Minimize => win.set_minimized(true),
+                        Action::Maximize => win.set_maximized(!win.is_maximized()),
+                        Action::Drag => {
                             self.input.event(WindowEvent::Release);
                             let _ = win.drag_window();
                         }
-                        "resize" if !win.is_maximized() => {
+                        Action::Resize => {
+                            if win.is_maximized() { continue; }
                             let direction = match cmd[1].as_str() {
                                 Some("n") => ResizeDirection::North,
                                 Some("s") => ResizeDirection::South,
@@ -307,40 +284,40 @@ impl Desktop {
                             self.input.event(WindowEvent::Release);
                             let _ = win.drag_resize_window(direction);
                         }
-                        "incognito" => {
+                        Action::Incognito => {
                             if launch::incognito().is_err() {
                                 self.emit(json!({"notice":"Could not open an Incognito window"}));
                             }
                         }
-                        op @ ("download" | "resumeDownload" | "pauseDownload" | "continueDownload" |
-                              "cancelDownload" | "openFolder" | "downloadStatus") => {
+                        Action::Download | Action::Resume | Action::Pause | Action::Continue |
+                        Action::Cancel | Action::Folder | Action::Status => {
                             let mut launcher = self.launcher.borrow_mut();
-                            let result = match op {
-                                "download" => cmd[1].as_str().and_then(external)
+                            let result = match action {
+                                Action::Download => cmd[1].as_str().and_then(external)
                                     .ok_or("Enter an HTTP or HTTPS link")
                                     .and_then(|url| launcher.launch(Some(url))),
-                                "resumeDownload" => launcher.launch(None),
-                                "downloadStatus" => Ok(()),
-                                _ => launcher.control(op, cmd[1].as_u64()),
+                                Action::Resume => launcher.launch(None),
+                                Action::Status => Ok(()),
+                                _ => launcher.control(action, id),
                             };
                             if let Err(message) = result {
                                 self.emit(json!({"notice":message}));
                             }
                             self.emit(json!({"transfers":launcher.snapshot()}));
                         }
-                        "end" => {
+                        Action::Close => {
                             if let Some(window) = self.inbox.window.upgrade() { window.schedule_close(); }
                         }
-                        verb => {
+                        Action::Back | Action::Forward | Action::Reload | Action::Print | Action::ClearSite => {
                             let pages = self.pages.borrow();
-                            let Some(page) = pages.get(&cmd[1].as_u64().unwrap_or(0)) else { continue };
-                            match verb {
-                                "back" => { page.view.go_back(1); }
-                                "next" => { page.view.go_forward(1); }
-                                "reload" => page.view.reload(),
-                                "print" => page.view.evaluate_javascript(
+                            let Some(page) = pages.get(&id.unwrap_or(0)) else { continue };
+                            match action {
+                                Action::Back => { page.view.go_back(1); }
+                                Action::Forward => { page.view.go_forward(1); }
+                                Action::Reload => page.view.reload(),
+                                Action::Print => page.view.evaluate_javascript(
                                     "if (typeof window.print === 'function') window.print()", |_| {}),
-                                "clearSite" => {
+                                Action::ClearSite => {
                                     // Resolve against the actual committed page, never a web-supplied list.
                                     if let Some(url) = page.view.url() && let Some(host) = url.host_str() &&
                                         Some(host) == cmd[2].as_str()
@@ -509,12 +486,12 @@ impl Desktop {
         let scale = head.hidpi_scale_factor();
         self.scale.set(scale.get());
         let layer = |view: &WebView, surface: &Surface, rect: Rect| {
-            let rect = rect.intersect(bounds);
-            if rect.width() <= 0. || rect.height() <= 0. { return; }
+            let edges = |r: Rect| [r.min.x, r.min.y, r.max.x, r.max.y];
+            let Some(([x, y, right, bottom], w, h)) =
+                Window::layer(edges(rect), edges(bounds), scale.get()) else { return };
+            let rect = Rect::from_min_max(egui::pos2(x, y), egui::pos2(right, bottom));
             // A hidden tab may have missed the last monitor change.
             view.set_hidpi_scale_factor(scale);
-            let w = (rect.width() * scale.get()).round().max(1.) as u32;
-            let h = (rect.height() * scale.get()).round().max(1.) as u32;
             let size = view.size();
             if size.width as u32 != w || size.height as u32 != h {
                 view.resize(PhysicalSize::new(w, h));

@@ -10,7 +10,8 @@ mod shell;
 pub use filter::Filter;
 #[cfg(ignite_blood)]
 pub use ignite_native::portable::{
-    matches_domain, Window, WindowEvent, RELOAD, TOGGLE, VISIBLE_TAB,
+    matches_domain, DesktopAction, Transfer, TransferEvent, Window, WindowEvent, MAX_ACTIVE,
+    MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 #[cfg(ignite_blood)]
 pub use shell::shell_url;
@@ -141,5 +142,93 @@ mod desktop {
         assert_eq!(main.motion(44., 186., 2.), (44., 186.));
         assert!(matches_domain("a.example.org", "example.org"));
         assert!(!matches_domain("notexample.org", "example.org"));
+    }
+}
+
+#[cfg(all(test, ignite_blood))]
+mod desktop_bridge {
+    use super::*;
+
+    #[test]
+    fn settings_and_ticket_reads_are_bounded_and_private_settings_skip_disk() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("scorch-settings-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let dir = root.join("scorch");
+        let path = dir.join("desktop-v1.json");
+        let name = dir.to_str().unwrap();
+        assert!(!Window::save_settings(name, true, b"{}"));
+        assert_eq!(
+            Window::load_settings(name, true),
+            r#"{"asked":true,"privateWindow":true}"#
+        );
+        assert!(!dir.exists());
+        assert!(!Window::save_settings(name, false, b"[]"));
+        assert!(!Window::save_settings(name, false, b"{"));
+        assert!(Window::save_settings(name, false, b"{}"));
+        let input = r#"{"private\u0057indow":true,"name":"বাংলা","nested":[1,{"x":true}]}"#;
+        assert!(Window::save_settings(name, false, input.as_bytes()));
+        assert_eq!(
+            Window::load_settings(name, false),
+            r#"{"privateWindow":false,"name":"বাংলা","nested":[1,{"x":true}]}"#
+        );
+        assert!(!Window::save_settings(name, true, b"{}"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), input);
+        assert_eq!(
+            Window::load_settings(name, true),
+            r#"{"asked":true,"privateWindow":true}"#
+        );
+        let oversized = format!("{{\"x\":\"{}\"}}", "a".repeat(SETTINGS_LIMIT));
+        assert!(!Window::save_settings(name, false, oversized.as_bytes()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+            let moved = root.join("outside");
+            fs::rename(&path, &moved).unwrap();
+            symlink(&moved, &path).unwrap();
+            assert!(Window::load_settings(name, false).is_empty());
+            fs::remove_file(&path).unwrap();
+        }
+        fs::write(&path, oversized).unwrap();
+        assert!(Window::load_settings(name, false).is_empty());
+        let ticket = dir.join("paused");
+        let mut bytes = [0u8; 12320];
+        bytes[..6].copy_from_slice(b"sample");
+        fs::write(&ticket, &bytes[..4096]).unwrap();
+        assert!(Window::destination(&ticket).is_none());
+        fs::write(&ticket, bytes).unwrap();
+        assert_eq!(Window::destination(&ticket), Some("sample".into()));
+        #[cfg(unix)]
+        {
+            let link = dir.join("running");
+            std::os::unix::fs::symlink(&ticket, &link).unwrap();
+            assert!(Window::destination(&link).is_none());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn transfer_events_cross_the_generated_abi() {
+        assert!(DesktopAction::parse("continueDownload", true) == DesktopAction::Continue);
+        assert!(DesktopAction::parse("continueDownload", false) == DesktopAction::Ignore);
+        assert!(DesktopAction::parse("clearSite", true) == DesktopAction::ClearSite);
+        assert!(!Window::external("https", Some("example.org"), true));
+        let mut job = Transfer::default();
+        assert!(Window::transfer(&mut job, TransferEvent::Connecting, b""));
+        assert!(Window::transfer(
+            &mut job,
+            TransferEvent::Line,
+            b"START 8 0"
+        ));
+        let mut buf = [0; 256];
+        let json = std::str::from_utf8(Window::snapshot(&job, &mut buf)).unwrap();
+        assert!(json.contains(r#""lanes":"8""#) && json.contains(r#""resumable":false"#));
+        assert!(Window::transfer(&mut job, TransferEvent::Stopped, b""));
+        assert!(!Window::transfer(&mut job, TransferEvent::Line, b"RETRY"));
+        assert_eq!(
+            Window::layer([-5., 1., 2., 10.], [0., 0., 10., 5.], 1.25),
+            Some(([0., 1., 2., 5.], 3, 5))
+        );
     }
 }

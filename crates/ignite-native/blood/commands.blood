@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.commands
+
+// Commands are accepted only from the shell delegate. A tag is the position
+// in this table. Bindings use the same ordering and ignore unknown tags.
+pub struct Action {
+    pub name: str
+    verb: str
+    needs_id: bool
+}
+pub const ACTIONS: [Action; 19] = [
+    Action { name: "Ignore", verb: "", needs_id: false },
+    Action { name: "Minimize", verb: "min", needs_id: false },
+    Action { name: "Maximize", verb: "full", needs_id: false },
+    Action { name: "Drag", verb: "drag", needs_id: false },
+    Action { name: "Resize", verb: "resize", needs_id: false },
+    Action { name: "Incognito", verb: "incognito", needs_id: false },
+    Action { name: "Close", verb: "end", needs_id: false },
+    Action { name: "Download", verb: "download", needs_id: false },
+    Action { name: "Resume", verb: "resumeDownload", needs_id: false },
+    Action { name: "Pause", verb: "pauseDownload", needs_id: true },
+    Action { name: "Continue", verb: "continueDownload", needs_id: true },
+    Action { name: "Cancel", verb: "cancelDownload", needs_id: true },
+    Action { name: "Folder", verb: "openFolder", needs_id: true },
+    Action { name: "Status", verb: "downloadStatus", needs_id: false },
+    Action { name: "Back", verb: "back", needs_id: true },
+    Action { name: "Forward", verb: "next", needs_id: true },
+    Action { name: "Reload", verb: "reload", needs_id: true },
+    Action { name: "Print", verb: "print", needs_id: true },
+    Action { name: "ClearSite", verb: "clearSite", needs_id: true },
+]
+
+@export("ignite_desktop_command")
+pub fn command(verb: [u8], has_id: bool) -> u8 {
+    if verb.len == 0 || verb.len > 16 { return 0 }
+    for i in 1..ACTIONS.len() {
+        if std.bytes.eq(verb, ACTIONS[i].verb) {
+            if ACTIONS[i].needs_id && !has_id { return 0 }
+            return i.to_u8()
+        }
+    }
+    0
+}
+
+pub const MAX_URL: u64 = 8192
+
+// Servo's URL parser supplies the canonical scheme and authority fields.
+@export("ignite_desktop_external")
+pub fn external(scheme: [u8], host: [u8], credentials: bool) -> bool {
+    host.len > 0 && !credentials && (std.bytes.eq(scheme, "https") || std.bytes.eq(scheme, "http"))
+}
+
+test "only known shell commands target the host and existing items require an ID" {
+    assert command("drag", false) == 3
+    assert command("download", false) == 7
+    assert command("continueDownload", true) == 10
+    assert command("continueDownload", false) == 0
+    assert command("downloadStatus", false) == 13
+    assert command("clearSite", false) == 0
+    assert command("clearSite", true) == 18
+    assert command("clearSite!", true) == 0
+    assert command("unknown", true) == 0
+}
+
+test "navigation and link offers exclude other protocols and embedded credentials" {
+    assert external("https", "example.org", false)
+    assert external("http", "example.org", false)
+    assert !external("http", "example.org", true)
+    assert !external("https", "", false)
+    assert !external("file", "example.org", false)
+    assert !external("javascript", "example.org", false)
+}

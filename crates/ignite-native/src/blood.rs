@@ -11,7 +11,10 @@ pub mod policies;
 
 #[path = "window.rs"]
 mod window;
-pub use ffi::{WindowEvent, RELOAD, TOGGLE, VISIBLE_TAB};
+pub use ffi::{
+    DesktopAction, Transfer, TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD,
+    SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+};
 pub use window::Window;
 
 mod ffi {

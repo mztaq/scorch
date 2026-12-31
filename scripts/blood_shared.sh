@@ -37,5 +37,5 @@ BLOOD_CPU="$cpu" blood build ignite --offline --release --opt 3 --target "$targe
 blood run --offline bindings.main -- "$out/ignite.h" "$out/ignite.rs"
 blood run --offline --release shell_assets.main -- "$PWD/scorch-ui/desktop" "$out/before.txt" "$out/after.txt"
 for f in "$lib" ignite.rs before.txt after.txt; do test -s "$out/$f"; done
-echo ignite-window-v1 > "$out/abi.txt"
+echo ignite-desktop-v2 > "$out/abi.txt"
 printf '%s\n' "$target" > "$out/target.txt"

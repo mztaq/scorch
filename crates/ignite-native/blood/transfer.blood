@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.transfer
+
+// UI status only. The assembly helper owns connections, counters and recovery.
+pub const MAX_ACTIVE: u64 = 4
+pub const MAX_RESTORED: u64 = 64
+priv const TICKET_SIZE: u64 = 12320
+pub const DEST_SIZE: u64 = 4096
+pub const WORDS: u64 = 7
+pub const PAUSED: u8 = 0
+pub const CONNECTING: u8 = 1
+pub const SAVED: u8 = 2
+pub const STOPPED: u8 = 3
+pub const CANCELLED: u8 = 4
+pub const LINE: u8 = 5
+priv const DOWNLOADING: u64 = 6
+priv const RETRYING: u64 = 7
+
+priv const STATE: u64 = 0
+priv const LANES: u64 = 1
+priv const DONE: u64 = 2
+priv const TOTAL: u64 = 3
+priv const RATE: u64 = 4
+priv const ETA: u64 = 5
+priv const RESUME: u64 = 6
+priv const UNKNOWN: u64 = 18446744073709551615
+
+priv fn destination(header: [u8]) -> u64 {
+    if header.len != DEST_SIZE { return 0 }
+    let n = std.bytes.find_byte(header, 0, header.len, 0)
+    if n == header.len || !std.bytes.is_valid_utf8(header[0..n]) { return 0 }
+    n
+}
+
+// Read only the destination, never the checkpoint URL or identity fields.
+// Check the handle we actually opened so a replaced ticket cannot redirect a read.
+@export("ignite_ticket_path")
+pub fn ticket(path: [u8], mut out: [u8]) -> u64 {
+    let file = std.path.OsPath.from_bytes(path)
+    if !file.is_absolute() || std.bytes.find_byte(path, 0, path.len, 0) < path.len { return 0 }
+    provide { std.sys.SystemFs } {
+        let fd = std.sys.Fs.open_os(file, .ReadNonBlockNoFollow) ?? { return 0 }
+        defer { let _ = try std.sys.Fs.close(move fd) }
+        let info = std.sys.Fs.stat_fd(fd) ?? { return 0 }
+        if !(info.kind is .File) || info.len != TICKET_SIZE { return 0 }
+        let header = std.sys.Fs.read_exact_at(fd, 0, DEST_SIZE) ?? { return 0 }
+        let n = destination(header.view_of())
+        if n == 0 || n > out.len { return 0 }
+        return std.slice.copy_bytes(mut out[0..n], header.view_of()[0..n])
+    }
+}
+
+priv fn active(code: u64) -> bool {
+    code == CONNECTING.to_u64() || code == DOWNLOADING || code == RETRYING
+}
+
+@export("ignite_transfer_event")
+pub fn event(mut job: [u64], action: u8, line: [u8]) -> bool {
+    if job.len != WORDS || action > LINE { return false }
+    if action != LINE {
+        if action == CONNECTING {
+            for i in 0..WORDS { job[i] = 0 }
+        }
+        job[STATE] = action.to_u64()
+        job[RATE] = 0
+        job[ETA] = UNKNOWN
+        return true
+    }
+    if !active(job[STATE]) || line.len > 128 { return false }
+    if std.bytes.eq(line, "RETRY") {
+        job[STATE] = RETRYING
+        job[RATE] = 0
+        job[ETA] = UNKNOWN
+        return true
+    }
+    // Parse all fields before mutating the display. Reject truncated lines,
+    // overflow and trailing junk without losing the previous good counters.
+    let start = std.bytes.starts_with(line, "START ")
+    let limit = std.bytes.starts_with(line, "LIMIT ")
+    if !start && !limit && !std.bytes.starts_with(line, "STATS ") { return false }
+    let count = if start { 2u64 } else if limit { 1u64 } else { 4u64 }
+    let values = [0u64, 0, 0, 0]
+    let at = 6u64
+    for i in 0..count {
+        if i > 0 {
+            if at >= line.len || line[at] != 32 { return false }
+            at += 1
+        }
+        if i == 3 && std.bytes.eq(line[at..line.len], "-1") {
+            values[i] = UNKNOWN
+            at = line.len
+        } else {
+            if at >= line.len || line[at] < 48 || line[at] > 57 { return false }
+            values[i] = std.bytes.parse_u64(line, 10, mut at) ?? { return false }
+            if i == 3 && values[i] > 9223372036854775807u64 { return false }
+        }
+    }
+    if at != line.len { return false }
+    if start || limit {
+        if values[0] == 0 || values[0] > 4294967295u64 { return false }
+        job[LANES] = values[0]
+        if limit { return true }
+        job[RESUME] = if values[1] > 0 { 1 } else { 2 }
+    } else {
+        job[DONE] = values[0]
+        job[RATE] = values[2]
+        job[ETA] = values[3]
+    }
+    job[TOTAL] = values[1]
+    job[STATE] = DOWNLOADING
+    true
+}
+
+@export("ignite_transfer_snapshot")
+pub fn snapshot(job: [u64], mut out: [u8]) -> u64 {
+    if job.len != WORDS { return 0 }
+    let name = match job[STATE] {
+        0 => "Paused"
+        1 => "Connecting"
+        2 => "Saved"
+        3 => "Stopped"
+        4 => "Cancelled"
+        6 => "Downloading"
+        7 => "Reconnecting"
+        _ => { return 0 }
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("state", name)
+    w.field_bool("active", active(job[STATE]))
+    w.field_u64("done", job[DONE])
+    w.field_u64("total", job[TOTAL])
+    w.field_u64("rate", job[RATE])
+    if job[ETA] == UNKNOWN || !active(job[STATE]) { w.field_i64("eta", -1) }
+    else { w.field_u64("eta", job[ETA]) }
+    if job[LANES] > 0 { w.field_str("lanes", "${job[LANES]}") }
+    if job[RESUME] != 0 { w.field_bool("resumable", job[RESUME] == 1) }
+    w.end_object()
+    let data = w.finish_bytes()
+    if data.len() > out.len { return 0 }
+    std.slice.copy_bytes(mut out[0..data.len()], data.view_of())
+}

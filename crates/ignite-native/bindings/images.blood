@@ -29,8 +29,10 @@ priv fn scalar_output(name: str, field: str) -> bool {
 
 priv fn slice_export(name: str) -> bool {
     match name {
+        "ignite_window_layer" | "ignite_settings_save" | "ignite_settings_load" |
+        "ignite_transfer_event" | "ignite_transfer_snapshot" | "ignite_ticket_path" |
         "ignite_window_layout" | "ignite_window_event" | "ignite_window_move" |
-        "ignite_desktop_block" | "ignite_desktop_domain" |
+        "ignite_desktop_command" | "ignite_desktop_external" | "ignite_desktop_block" | "ignite_desktop_domain" |
         "ignite_find" | "ignite_html_end" | "ignite_css_candidate" | "ignite_css_ascii" |
         "ignite_count" | "ignite_prefix" | "ignite_utf16" | "ignite_glyphs" |
         "ignite_memory_victim" | "ignite_damage" | "ignite_edges" | "ignite_histogram" |
@@ -123,6 +125,24 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
 // Keep the host's event discriminants and action bits in lockstep with
 // the Blood state machine. No hand-maintained second set of numeric tags.
 priv fn write_window_abi(mut out: std.bytes.Bytes) {
+    out.push_str("pub const MAX_URL: usize = ${ignite.commands.MAX_URL};\n")
+    out.push_str("#[derive(Clone, Copy, PartialEq, Eq)]\npub enum DesktopAction {\n")
+    for action in ignite.commands.ACTIONS { out.push_str("${action.name},\n") }
+    out.push_str("}\nimpl DesktopAction {\npub fn parse(verb: &str, has_id: bool) -> Self {\n")
+    out.push_str("match ignite_desktop_command(verb.as_bytes(), has_id) {\n")
+    for i in 1..ignite.commands.ACTIONS.len() {
+        out.push_str("$i => Self::${ignite.commands.ACTIONS[i].name},\n")
+    }
+    out.push_str("_ => Self::Ignore,\n}\n}\n}\n")
+    out.push_str("pub const SETTINGS_LIMIT: usize = ${ignite.settings.LIMIT};\n")
+    out.push_str("pub const MAX_ACTIVE: usize = ${ignite.transfer.MAX_ACTIVE};\n")
+    out.push_str("pub const MAX_RESTORED: usize = ${ignite.transfer.MAX_RESTORED};\n")
+    out.push_str("pub const DEST_SIZE: usize = ${ignite.transfer.DEST_SIZE};\n")
+    out.push_str("pub type Transfer = [u64; ${ignite.transfer.WORDS}];\n")
+    out.push_str("#[repr(u8)]\npub enum TransferEvent {\n")
+    out.push_str("Paused = ${ignite.transfer.PAUSED}, Connecting = ${ignite.transfer.CONNECTING},\n")
+    out.push_str("Saved = ${ignite.transfer.SAVED}, Stopped = ${ignite.transfer.STOPPED},\n")
+    out.push_str("Cancelled = ${ignite.transfer.CANCELLED}, Line = ${ignite.transfer.LINE},\n}\n")
     out.push_str("#[repr(u8)]\npub enum WindowEvent {\n")
     out.push_str("Shell = ${ignite.window.SHELL}, Activate = ${ignite.window.ACTIVATE},\n")
     out.push_str("Blur = ${ignite.window.BLUR}, Press = ${ignite.window.PRESS}, Release = ${ignite.window.RELEASE},\n}\n")

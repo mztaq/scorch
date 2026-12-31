@@ -39,7 +39,17 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
 - [Window state](blood/window.blood) reconciles tabs in a single call and
   keeps a compact list of visible panes. Pointer moves borrow that list,
   apply the current display scale and return coordinates local to the target.
-  Blood generates the Rust event tags and visibility flags from the same definitions.
+  Blood also clips layers to the viewport and calculates physical dimensions.
+- [Shell commands](blood/commands.blood) define actions, required IDs and link
+  eligibility. Blood generates Rust action variants and event tags alongside the
+  slice bindings.
+- [Settings](blood/settings.blood) handles bounded reads and atomic saves.
+  Private windows bypass both operations. The Ignite package declares the
+  filesystem capability for settings and download ticket reads.
+- [Transfer status](blood/transfer.blood) reads the destination from the open
+  ticket, checks its type and length, and turns helper output into UI snapshots.
+  The host owns native dialogs, process handles and pipes. The assembly helper
+  validates the checkpoint and manages all network and file transfers.
 - [Desktop filtering](blood/desktop.blood) checks ad and tracker host
   boundaries and data saver media extensions for eligible requests. The
   host skips disabled filters and clones the request URL only on a block.

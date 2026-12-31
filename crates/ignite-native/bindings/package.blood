@@ -3,5 +3,5 @@ Package {
     src: "."
     entry: "bindings.main"
     caps: [.Env, .Fs]
-    deps: [Dep { name: "ignite", allow_ffi: true }]
+    deps: [Dep { name: "ignite", caps: [.Fs], allow_ffi: true }]
 }

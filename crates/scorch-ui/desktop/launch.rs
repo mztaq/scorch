@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use scorch_ui::{DesktopAction as Action, MAX_ACTIVE, MAX_RESTORED, Transfer, TransferEvent, Window};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -25,7 +26,6 @@ pub(super) fn incognito() -> io::Result<()> {
 // Only trusted shell actions select paths or run a process. The helper owns
 // the transfer, ticket validation, checkpoints, byte counters and ETA.
 type ResultMsg<T> = Result<T, &'static str>;
-const MAX_ACTIVE: usize = 4;
 
 fn helper() -> ResultMsg<Command> {
     let exe = std::env::current_exe().map_err(|_| "Browser path unavailable")?;
@@ -38,12 +38,14 @@ fn helper() -> ResultMsg<Command> {
     };
     let path = [resources.join("scorch-get").join(name), home.join(name)]
         .into_iter().find(|p| p.is_file()).ok_or("This build lacks the Scorch download helper")?;
-    let mut cmd = Command::new(path);
+    let cmd = Command::new(path);
     #[cfg(windows)]
-    {
+    let cmd = {
         use std::os::windows::process::CommandExt;
+        let mut cmd = cmd;
         cmd.creation_flags(0x08000000);
-    }
+        cmd
+    };
     Ok(cmd)
 }
 
@@ -51,22 +53,17 @@ struct Job {
     output: PathBuf,
     folder: PathBuf,
     child: Option<Child>,
-    display: Arc<Mutex<Value>>,
+    display: Arc<Mutex<Transfer>>,
 }
 
 impl Job {
     fn new(output: PathBuf, folder: PathBuf) -> Self {
-        let display = json!({"name":output.file_name().unwrap_or_default().to_string_lossy(),
-            "active":false, "state":"Paused", "total":0, "done":0});
-        Self { output, folder, child:None, display:Arc::new(Mutex::new(display)) }
+        Self { output, folder, child: None, display: Arc::default() }
     }
 
-    fn update(&self, state: &str, active: bool) {
-        if let Ok(mut data) = self.display.lock() {
-            data["active"] = json!(active);
-            data["state"] = json!(state);
-            data["rate"] = json!(0);
-            data["eta"] = json!(-1);
+    fn update(&self, event: TransferEvent) {
+        if let Ok(mut job) = self.display.lock() {
+            Window::transfer(&mut job, event, &[]);
         }
     }
 
@@ -74,10 +71,10 @@ impl Job {
         if let Some(child) = &mut self.child && let Ok(Some(status)) = child.try_wait() {
             self.child = None;
             if status.success() {
-                self.update("Saved", false);
+                self.update(TransferEvent::Saved);
                 let _ = std::fs::remove_dir(&self.folder);
             } else {
-                self.update("Stopped", false);
+                self.update(TransferEvent::Stopped);
             }
         }
     }
@@ -86,10 +83,10 @@ impl Job {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             if child.wait().is_ok_and(|s| s.success()) {
-                self.update("Saved", false);
+                self.update(TransferEvent::Saved);
                 let _ = std::fs::remove_dir(&self.folder);
             } else {
-                self.update("Paused", false);
+                self.update(TransferEvent::Paused);
             }
         }
     }
@@ -117,34 +114,21 @@ impl Job {
             return Err("Could not send the link");
         }
         // A late stdout line from the old process must never change a new job.
-        self.display = Arc::new(Mutex::new(json!({
-            "name":self.output.file_name().unwrap_or_default().to_string_lossy(),
-            "active":true,"state":"Connecting","total":0,"done":0
-        })));
+        self.display = Arc::default();
+        self.update(TransferEvent::Connecting);
         let display = self.display.clone();
         if let Some(pipe) = child.stdout.take() {
             std::thread::spawn(move || {
-                for line in io::BufReader::new(pipe).lines().map_while(Result::ok) {
-                    let Ok(mut data) = display.lock() else { break };
-                    if data["active"] != true { break; }
-                    let fields: Vec<_> = line.split_ascii_whitespace().collect();
-                    match fields.as_slice() {
-                        ["START", lanes, total] => {
-                            data["total"] = json!(total.parse::<u64>().unwrap_or(0));
-                            data["lanes"] = json!(lanes);
-                            data["resumable"] = json!(*total != "0");
-                            data["state"] = json!("Downloading");
+                let mut reader = io::BufReader::new(pipe);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let Ok(mut job) = display.lock() else { break };
+                            Window::transfer(&mut job, TransferEvent::Line, line.trim_end().as_bytes());
                         }
-                        ["LIMIT", lanes] => data["lanes"] = json!(lanes),
-                        ["STATS", done, total, speed, eta] => {
-                            data["done"] = json!(done.parse::<u64>().unwrap_or(0));
-                            data["total"] = json!(total.parse::<u64>().unwrap_or(0));
-                            data["rate"] = json!(speed.parse::<u64>().unwrap_or(0));
-                            data["eta"] = json!(eta.parse::<i64>().unwrap_or(-1));
-                            data["state"] = json!("Downloading");
-                        }
-                        ["RETRY"] => data["state"] = json!("Reconnecting"),
-                        _ => {}
                     }
                 }
             });
@@ -153,29 +137,29 @@ impl Job {
         Ok(())
     }
 
-    fn control(&mut self, op: &str) -> ResultMsg<()> {
+    fn control(&mut self, op: Action) -> ResultMsg<()> {
         let running = self.folder.join("running");
         let paused = self.folder.join("paused");
         match op {
-            "openFolder" => {
+            Action::Folder => {
                 let dir = self.output.parent().ok_or("No containing folder")?;
                 let program = if cfg!(windows) { "explorer.exe" }
                     else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
                 let mut child = Command::new(program).arg(dir).spawn().map_err(|_| "Folder unavailable")?;
                 std::thread::spawn(move || { let _ = child.wait(); });
             }
-            "continueDownload" => self.start("--recover", None)?,
-            "pauseDownload" | "cancelDownload" => {
+            Action::Continue => self.start("--recover", None)?,
+            Action::Pause | Action::Cancel => {
                 if !paused.is_file() && !running.is_file() { return Err("No saved checkpoint yet"); }
                 self.stop();
                 if running.is_file() {
                     std::fs::rename(&running, &paused).map_err(|_| "Could not save pause state")?;
                 }
-                if op == "cancelDownload" && paused.is_file() {
+                if op == Action::Cancel && paused.is_file() {
                     let status = helper()?.arg("--cancel").arg(&self.output).env("SCORCH_JOB", paused)
                         .stdout(Stdio::null()).status().map_err(|_| "Could not cancel")?;
                     if !status.success() { return Err("Could not verify the partial files. Kept them."); }
-                    self.update("Cancelled", false);
+                    self.update(TransferEvent::Cancelled);
                     let _ = std::fs::remove_dir(&self.folder);
                 }
             }
@@ -211,24 +195,18 @@ impl Launcher {
     fn restore(&mut self) {
         let Some(entries) = self.root.as_ref().and_then(|p| std::fs::read_dir(p).ok()) else { return };
         for dir in entries.flatten() {
-            if self.jobs.len() >= 64 { break; }
+            if self.jobs.len() >= MAX_RESTORED { break; }
             if !dir.file_type().is_ok_and(|t| t.is_dir()) ||
                 !dir.file_name().to_string_lossy().starts_with("job-") { continue; }
             let folder = dir.path();
             let running = folder.join("running");
             let paused = folder.join("paused");
             let ticket = if paused.is_file() { &paused } else { &running };
-            if !ticket.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 12320) { continue; }
-            let mut path = [0u8;4096];
-            use std::io::Read;
-            if std::fs::File::open(ticket).and_then(|mut f| f.read_exact(&mut path)).is_err() { continue; }
-            let Some(n) = path.iter().position(|&b| b == 0) else { continue };
-            let Ok(name) = std::str::from_utf8(&path[..n]) else { continue };
-            let path = PathBuf::from(name);
+            let Some(path) = Window::destination(ticket) else { continue };
             if !path.is_absolute() || path.exists() { continue; }
             let mut job = Job::new(path, folder);
             if ticket == &running && (!self.available() || job.start("--recover", None).is_err()) {
-                job.update("Stopped", false);
+                job.update(TransferEvent::Stopped);
             }
             self.jobs.push(job);
         }
@@ -242,8 +220,11 @@ impl Launcher {
         let mut items = Vec::new();
         for (id, job) in self.jobs.iter_mut().enumerate() {
             job.reap();
-            if let Ok(data) = job.display.lock() {
-                let mut item = data.clone();
+            if let Ok(data) = job.display.lock().map(|status| *status) {
+                let mut buffer = [0; 256];
+                let Ok(mut item) = serde_json::from_slice::<Value>(Window::snapshot(&data, &mut buffer))
+                    else { continue };
+                item["name"] = json!(job.output.file_name().unwrap_or_default().to_string_lossy());
                 item["id"] = json!(id);
                 item["registered"] = json!(job.folder.join("running").is_file() || job.folder.join("paused").is_file());
                 items.push(item);
@@ -252,9 +233,9 @@ impl Launcher {
         Value::Array(items)
     }
 
-    pub(super) fn control(&mut self, op: &str, id: Option<u64>) -> ResultMsg<()> {
+    pub(super) fn control(&mut self, op: Action, id: Option<u64>) -> ResultMsg<()> {
         for job in &mut self.jobs { job.reap(); }
-        if op == "continueDownload" && !self.available() { return Err("Four transfers already running"); }
+        if op == Action::Continue && !self.available() { return Err("Four transfers already running"); }
         let job = id.and_then(|i| self.jobs.get_mut(i as usize)).ok_or("Unknown download")?;
         job.control(op)
     }

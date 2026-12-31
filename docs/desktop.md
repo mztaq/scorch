@@ -23,7 +23,8 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-Rebuild the bundle after editing Blood sources, the generator or packed UI assets.
+This checkout requires the `ignite-desktop-v2` ABI. Rebuild older bundles and
+regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |
 | --- | --- | --- |
@@ -65,8 +66,11 @@ desktop build rejects this setting. Servo still requires its Rust toolchain.
 
 [Blood](../crates/ignite-native/blood/window.blood) decides which tabs to show,
 hide, reload or retire. Each window has independent focus and pointer capture.
-Only visible panes participate in hit tests, in layout order. Servo owns the
-WebViews, URL validation, native events and graphics surfaces.
+Only visible panes participate in hit tests, in layout order. Blood clips each
+visible layer and computes physical pixels at the current monitor scale.
+[Shell commands](../crates/ignite-native/blood/commands.blood) map to typed
+host actions. Blood checks required IDs and applies the HTTP(S) link policy to
+URLs parsed by Servo. Servo owns WebViews, native events and graphics surfaces.
 
 The pinned shell loads `crates/scorch-ui/desktop.rs` directly. It embeds the
 approved layout, Manrope fonts, icons, Ember Lake artwork and Scorch Rush.
@@ -83,8 +87,10 @@ Split view opens Notes or another tab alongside the current page. Drag the
 divider to resize. The sidebar opens independent web views. The command
 bar defaults to Ctrl+K. Theme, shortcuts, pinned tabs, optional screen time,
 session URLs and bookmarks are saved locally under the OS configuration
-directory in `scorch/desktop-v1.json`. Saved URLs may contain sensitive query
-strings. Notes are temporary. Disable session restore to retain only pinned
+directory in `scorch/desktop-v1.json`. [Blood settings](../crates/ignite-native/blood/settings.blood)
+accept JSON objects up to 512 KiB, reject symlinked files on read and replace
+the file atomically. The window mode always comes from the host. Saved URLs
+may contain sensitive query strings. Notes are temporary. Disable session restore to retain only pinned
 tabs. The three profiles separate UI settings and tabs but **share Servo site
 data**. Clearing a site affects its cookies, local and session storage across
 regular profiles. Autofill and password storage remain unavailable.

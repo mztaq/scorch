@@ -65,3 +65,14 @@ test "bad window inputs leave focus and caller buffers alone" {
     assert !motion(mut state, panes, mut point)
     assert state[FOCUS] == 9 && state[POINTER] == 9 && old[0] == 9 && actions[0] == 99
 }
+
+test "layers clip to the viewport before rounding at fractional monitor scale" {
+    let rect = [(-2.0f32).to_bits(), 0u32, (2.0f32).to_bits(), (0.125f32).to_bits(),
+                0u32, 0u32, (8.0f32).to_bits(), (8.0f32).to_bits(), (1.25f32).to_bits()]
+    assert layer(mut rect)
+    assert rect[0] == 0 && rect[4] == 3 && rect[5] == 1
+    rect[4] = (4.0f32).to_bits()
+    assert !layer(mut rect)
+    rect[8] = 0x7fc00000u32
+    assert !layer(mut rect)
+}

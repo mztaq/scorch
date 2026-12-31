@@ -1,6 +1,6 @@
 Package {
     name: "ignite"
     src: "."
-    caps: []
+    caps: [.Fs]
     ffi: Ffi { symbols: ["ignite_*"] }
 }
