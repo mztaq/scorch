@@ -23,12 +23,12 @@ pub fn profile(legacy: bool) -> Limits {
 @derive(Eq, Hash)
 pub struct Scope { partition: str, origin: str }
 
-@derive(Copy)
 priv struct Window {
     limit: u64
     queued: u64 = 0
     active: u64 = 0
     successes: u64 = 0
+    lanes: [Lane; 4] = [Lane {}, Lane {}, Lane {}, Lane {}]
 }
 
 pub struct Request { id: u64, scope: Scope, priority: u64, since: u64 }
@@ -41,7 +41,7 @@ pub struct Scheduler {
     priv limits: Limits
     priv next_id: u64 = 0
     priv windows: Map<Scope, Window>
-    priv waiting: Vec<Request>
+    priv waiting: Queue
     priv running: Map<u64, Scope>
 }
 
@@ -49,120 +49,114 @@ pub fn Scheduler.new(limits: Limits) -> Option<Scheduler> {
     if limits.minimum == 0 || limits.minimum > limits.initial ||
         limits.initial > limits.maximum || limits.maximum > limits.active ||
         limits.queued == 0 || limits.aging_ms == 0 { return .None }
-    .Some(Scheduler { limits, windows: Map.new(), waiting: [], running: Map.new() })
+    .Some(Scheduler { limits, windows: Map.new(), waiting: Queue {}, running: Map.new() })
 }
 
-pub fn Scheduler.queued(s: Scheduler) -> u64 { s.waiting.len() }
+pub fn Scheduler.queued(s: Scheduler) -> u64 { s.waiting.count }
 pub fn Scheduler.active(s: Scheduler) -> u64 { s.running.len() }
 pub fn Scheduler.limit(s: Scheduler, scope: Scope) -> Option<u64> {
-    let .Some(window) = s.windows.lookup(scope) else { return .None }
+    let .Some(window) = s.windows.get_view(scope) else { return .None }
     .Some(window.limit)
 }
 
-priv fn Scheduler.window(s: Scheduler, scope: Scope) -> Window {
-    s.windows.lookup(scope) ?? Window { limit: s.limits.initial }
-}
-
-priv fn Scheduler.update(mut s: Scheduler, move scope: Scope, window: Window) {
-    if window.queued == 0 && window.active == 0 {
-        let _ = s.windows.remove(scope)
-    } else {
-        s.windows.insert(move scope, window)
-    }
+// Map indices are valid until the next structural edit. Never store them
+// in a request: removing an idle window may move another window.
+priv fn Scheduler.ensure(mut s: Scheduler, move scope: Scope) -> u64 {
+    s.windows.ensure(move scope, Window { limit: s.limits.initial })
 }
 
 // Fast admission must never jump ahead of an existing queue.
 pub fn Scheduler.admit(mut s: Scheduler, move scope: Scope) -> Admission {
     if s.queued() != 0 || s.active() >= s.limits.active { return .Full }
     if s.next_id == std.u64.MAX { return .Exhausted }
-    let window = s.window(scope)
-    if window.active >= window.limit { return .Full }
+    let index = s.ensure(scope.clone())
+    let windows = s.windows.values_view_mut()
+    if windows[index].active >= windows[index].limit { return .Full }
+    windows[index].active += 1
     let id = s.next_id
     s.next_id += 1
-    window.active += 1
-    s.windows.insert(scope.clone(), window)
     s.running.insert(id, move scope)
     .Granted(id)
 }
 
-// Priorities from 0 (critical) through 3 (background).
 pub fn Scheduler.enqueue(mut s: Scheduler, move scope: Scope, priority: u64, now: u64) -> Admission {
     assert priority <= 3
     if s.queued() >= s.limits.queued { return .Full }
     if s.next_id == std.u64.MAX { return .Exhausted }
     let id = s.next_id
     s.next_id += 1
-    let window = s.window(scope)
-    window.queued += 1
-    s.windows.insert(scope.clone(), window)
-    s.waiting.push(Request { id, scope: move scope, priority, since: now })
+    let index = s.ensure(move scope)
+    let windows = s.windows.values_view_mut()
+    push_pending(mut s.waiting, mut windows[index].lanes[priority], id, now)
+    windows[index].queued += 1
     .Granted(id)
 }
 
-priv fn Scheduler.choose(s: Scheduler, now: u64) -> Option<u64> {
-    if s.active() >= s.limits.active { return .None }
-    let best = Option<u64>.None
-    let best_rank = 4u64
-    let oldest = std.u64.MAX
-    for i in 0..s.waiting.len() {
-        let item = s.waiting[i]
-        let window = s.window(item.scope)
-        if window.active >= window.limit { continue }
-        let age = if now > item.since { (now - item.since) / s.limits.aging_ms } else { 0u64 }
-        let rank = if age >= item.priority { 0u64 } else { item.priority - age }
-        if rank < best_rank || (rank == best_rank && item.id < oldest) {
-            best = .Some(i)
-            best_rank = rank
-            oldest = item.id
-        }
-    }
-    best
+priv fn Scheduler.take(mut s: Scheduler, pos: Position) -> Pending {
+    let windows = s.windows.values_view_mut()
+    windows[pos.window].queued -= 1
+    take_pending(mut s.waiting, mut windows[pos.window].lanes[pos.priority], pos)
 }
 
 pub fn Scheduler.dispatch(mut s: Scheduler, now: u64) -> Option<Request> {
-    let .Some(i) = s.choose(now) else { return .None }
-    let item = s.waiting.swap_remove(i) ?? { return .None }
-    let window = s.window(item.scope)
-    window.queued -= 1
-    window.active += 1
-    s.windows.insert(item.scope.clone(), window)
-    s.running.insert(item.id, item.scope.clone())
-    .Some(move item)
+    if s.queued() == 0 || s.active() >= s.limits.active { return .None }
+    let .Some(pos) = choose_pending(s.waiting, s.windows.values_view(), now, s.limits.aging_ms) else {
+        return .None
+    }
+    let item = s.take(pos)
+    let scope = s.windows.keys_view()[pos.window].clone()
+    let windows = s.windows.values_view_mut()
+    windows[pos.window].active += 1
+    s.running.insert(item.id, scope.clone())
+    .Some(Request { id: item.id, scope: move scope, priority: pos.priority, since: item.since })
 }
 
 pub fn Scheduler.cancel(mut s: Scheduler, id: u64) -> bool {
-    for i in 0..s.waiting.len() {
-        if s.waiting[i].id != id { continue }
-        let item = s.waiting.swap_remove(i) ?? { return false }
-        let window = s.window(item.scope)
-        window.queued -= 1
-        s.update(move item.scope, window)
-        return true
+    if s.queued() == 0 { return false }
+    let .Some(pos) = find_pending(s.waiting, s.windows.values_view(), id) else { return false }
+    let _ = s.take(pos)
+    let window = s.windows.values_view()[pos.window]
+    if window.queued == 0 && window.active == 0 {
+        let scope = s.windows.keys_view()[pos.window].clone()
+        let _ = s.windows.remove(scope)
     }
-    false
+    true
+}
+
+priv fn acknowledge(mut window: Window, outcome: Outcome, limits: Limits) {
+    window.active -= 1
+    match outcome {
+        .Success => {
+            window.successes += 1
+            if window.successes >= window.limit {
+                if window.limit < limits.maximum { window.limit += 1 }
+                window.successes = 0
+            }
+        }
+        .Congested => {
+            window.limit = std.num.max(window.limit / 2, limits.minimum)
+            window.successes = 0
+        }
+        .Failed => { window.successes = 0 }
+        .Cancelled => {}
+    }
 }
 
 // Only transport acknowledgement releases a running permit. A limit cut
 // affects future admissions and never cancels existing transfers.
 pub fn Scheduler.complete(mut s: Scheduler, id: u64, outcome: Outcome) -> bool {
     let .Some(scope) = s.running.remove(id) else { return false }
-    let window = s.window(scope)
-    window.active -= 1
-    match outcome {
-        .Success => {
-            window.successes += 1
-            if window.successes >= window.limit {
-                if window.limit < s.limits.maximum { window.limit += 1 }
-                window.successes = 0
-            }
-        }
-        .Congested => {
-            window.limit = std.num.max(window.limit / 2, s.limits.minimum)
-            window.successes = 0
-        }
-        .Failed => { window.successes = 0 }
-        .Cancelled => {}
+    // With no requests left the window will be discarded regardless of
+    // outcome. Avoid a second scope lookup and a dead window update.
+    if s.active() == 0 && s.queued() == 0 {
+        let _ = s.windows.remove(scope)
+        return true
     }
-    s.update(move scope, window)
+    let .Some(index) = s.windows.index_of_opt(scope) else { return false }
+    let windows = s.windows.values_view_mut()
+    acknowledge(mut windows[index], outcome, s.limits)
+    if windows[index].queued == 0 && windows[index].active == 0 {
+        let _ = s.windows.remove(scope)
+    }
     true
 }
