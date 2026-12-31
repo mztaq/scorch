@@ -3,7 +3,31 @@ description: Verify the pinned SDK and select Blood for subsequent Cargo builds.
 runs:
   using: composite
   steps:
+    - name: Install Blood 0.0.28 for Windows x64
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $sdk = Join-Path $env:RUNNER_TEMP ignite-blood
+        $zip = "$sdk.zip"
+        curl.exe -fsSL --retry 3 -o $zip https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b") {
+          throw "Blood SDK checksum mismatch"
+        }
+        Expand-Archive -LiteralPath $zip -DestinationPath $sdk
+        "$sdk/bin" >> $env:GITHUB_PATH
+    - name: Build Windows Blood library and host bindings
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        set -eo pipefail
+        dir=$(cygpath -u "$RUNNER_TEMP")/ignite-shared
+        bash scripts/blood_shared.sh x86_64-pc-windows-msvc "$dir"
+        cygpath -w "$dir" >> "$GITHUB_PATH"
+        echo "SCORCH_BLOOD_BUNDLE=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
+        echo "SCORCH_BLOOD=1" >> "$GITHUB_ENV"
     - name: Install Blood 0.0.28
+      if: runner.os != 'Windows'
       shell: bash
       run: |
         set -eo pipefail

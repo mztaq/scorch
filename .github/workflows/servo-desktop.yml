@@ -19,6 +19,7 @@ on:
       - 'crates/scorch-shields/**'
       - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
+      - 'scripts/blood_shared.sh'
       - 'scripts/bootstrap_macos.sh'
       - 'scripts/package_and_test.sh'
       - 'benchmarks/Cargo.toml'
@@ -57,6 +58,7 @@ on:
       - 'crates/scorch-shields/**'
       - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
+      - 'scripts/blood_shared.sh'
       - 'scripts/bootstrap_macos.sh'
       - 'scripts/package_and_test.sh'
       - 'benchmarks/Cargo.toml'
@@ -89,7 +91,34 @@ concurrency:
   group: servo-desktop-v2-${{ github.event_name }}-${{ github.ref }}-${{ inputs.platform || 'auto' }}
   cancel-in-progress: true
 jobs:
+  # The SDK runs on Apple Silicon and emits the x64 library. The Intel
+  # runner tests and packages it without installing the ARM compiler.
+  intel-blood:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-browser-ci')) ||
+      contains(fromJSON('["standard","intel-mac","all"]'), inputs.platform)
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Cross-compile Blood for Intel macOS
+        run: |
+          bash scripts/blood_shared.sh x86_64-apple-darwin "$RUNNER_TEMP/intel"
+          lipo "$RUNNER_TEMP/intel/libignite_blood.dylib" -verify_arch x86_64
+          cp "$RUNNER_TEMP/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$RUNNER_TEMP/intel/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intel-blood
+          path: ${{ runner.temp }}/intel/
+          if-no-files-found: error
+          retention-days: 2
   desktop:
+    needs: intel-blood
+    if: ${{ !cancelled() }}
     name: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-browser-ci') && 'Servo integration' || 'Servo desktop' }} (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -117,6 +146,26 @@ jobs:
       - name: Set up Blood
         if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
         uses: ./.github/actions/setup-blood
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        with:
+          name: intel-blood
+          path: ${{ runner.temp }}/ignite-blood
+      - name: Link the Intel Blood library for native tests and packaging
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: |
+          dir="$RUNNER_TEMP/ignite-blood"
+          lib="$dir/libignite_blood.dylib"
+          lipo "$lib" -verify_arch x86_64
+          install_name_tool -id "$lib" "$lib"
+          codesign --force --sign - "$lib"
+          echo "SCORCH_BLOOD_BUNDLE=$dir" >> "$GITHUB_ENV"
+          echo "SCORCH_BLOOD=1" >> "$GITHUB_ENV"
+      - name: Test the Intel Blood library with and without assembly
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        run: |
+          cargo +stable test --workspace --release
+          cargo +stable test --workspace --release --no-default-features
       - name: Build the Blood runtime and test both dispatch modes
         if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
         shell: bash
@@ -126,6 +175,8 @@ jobs:
             cd crates
             blood check --offline
             blood lint
+            blood run --offline bindings.main -- --tables "$RUNNER_TEMP/decisions.in"
+            cmp "$RUNNER_TEMP/decisions.in" ignite-native/src/decisions.in
             blood test --offline --release
             blood test --offline --release --seeds 64
             blood run --offline --release flow_model.main
@@ -263,6 +314,8 @@ jobs:
         run: |
           $llvmBin = Join-Path $env:LLVM_PATH "bin"
           "LIBCLANG_PATH=$llvmBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: ./.github/actions/setup-blood
+        if: runner.os == 'Windows'
       - name: Bootstrap (Windows)
         if: runner.os == 'Windows'
         working-directory: upstream-servo
@@ -346,7 +399,17 @@ jobs:
         run: |
           .\mach build --locked --profile production
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:SCORCH_BLOOD_BUNDLE/ignite_blood.dll" target/production/
+          $notices = New-Item -ItemType Directory -Force resources/blood
+          foreach ($file in 'LICENSE','THIRD-PARTY-NOTICES.md','UNICODE-LICENSE.txt') {
+            Copy-Item "$env:RUNNER_TEMP/ignite-blood/$file" $notices.FullName
+          }
           .\mach package --profile production
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path target/production/msi/ServoShell.zip).Path)
+          try {
+            if ($archive.Entries.Name -notcontains "ignite_blood.dll") { throw "Missing Blood DLL" }
+          } finally { $archive.Dispose() }
       - name: Verify integrated Unicode text path (Windows production)
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Windows'
         working-directory: upstream-servo

@@ -63,14 +63,15 @@ pub struct Config {
 #[cfg(not(ignite_blood))]
 impl Config {
     pub fn profile(legacy: bool) -> Self {
-        if legacy {
-            Config::default()
-        } else {
-            Config {
-                initial_per_scope: 16,
-                max_per_scope: 24,
-                ..Config::default()
-            }
+        let (max_in_flight, max_queued, min_per_scope, initial_per_scope, max_per_scope, aging_ms) =
+            ignite_native::decisions::profile(legacy);
+        Self {
+            max_in_flight,
+            max_queued,
+            min_per_scope,
+            initial_per_scope,
+            max_per_scope,
+            aging_ms,
         }
     }
 }
@@ -78,14 +79,7 @@ impl Config {
 #[cfg(not(ignite_blood))]
 impl Default for Config {
     fn default() -> Self {
-        Self {
-            max_in_flight: 32,
-            max_queued: 1024,
-            min_per_scope: 1,
-            initial_per_scope: 4,
-            max_per_scope: 6,
-            aging_ms: 500,
-        }
+        Self::profile(true)
     }
 }
 

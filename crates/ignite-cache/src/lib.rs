@@ -35,25 +35,11 @@ impl Mode {
     }
 
     pub fn allow_store(self, has_site: bool) -> bool {
-        #[cfg(ignite_blood)]
-        {
-            ignite_native::portable::policies::allow_store(self == Self::Partitioned, has_site)
-        }
-        #[cfg(not(ignite_blood))]
-        {
-            self == Self::Servo || has_site
-        }
+        ignite_native::decisions::allow_store(self == Self::Partitioned, has_site)
     }
 
     pub fn use_url_only_disk(self) -> bool {
-        #[cfg(ignite_blood)]
-        {
-            ignite_native::portable::policies::url_disk(self == Self::Partitioned)
-        }
-        #[cfg(not(ignite_blood))]
-        {
-            self == Self::Servo
-        }
+        ignite_native::decisions::url_disk(self == Self::Partitioned)
     }
 }
 

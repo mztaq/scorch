@@ -142,6 +142,29 @@ fn build_blood(target: &str, host: &str) {
         Ok("1") => {}
         _ => panic!("SCORCH_BLOOD must be 0 or 1"),
     }
+    println!("cargo:rerun-if-env-changed=SCORCH_BLOOD_BUNDLE");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    if let Some(dir) = env::var_os("SCORCH_BLOOD_BUNDLE") {
+        let dir = PathBuf::from(dir);
+        assert!(dir.is_absolute(), "expected an absolute Blood bundle path");
+        let lib = match target {
+            "x86_64-pc-windows-msvc" => "ignite_blood.dll",
+            "x86_64-apple-darwin" => "libignite_blood.dylib",
+            "x86_64-unknown-linux-gnu" => "libignite_blood.so",
+            _ => panic!("unsupported shared Blood target {target}"),
+        };
+        println!("cargo:rerun-if-changed={}", dir.display());
+        let built = std::fs::read_to_string(dir.join("target.txt")).expect("read Blood target");
+        assert_eq!(built.trim(), target, "wrong Blood bundle");
+        assert!(dir.join(lib).is_file(), "missing {lib}");
+        std::fs::copy(dir.join("ignite.rs"), out.join("ignite.rs")).expect("read Blood bindings");
+        if !target.ends_with("windows-msvc") {
+            println!("cargo:rustc-link-search=native={}", dir.display());
+            println!("cargo:rustc-link-lib=dylib=ignite_blood");
+        }
+        println!("cargo:rustc-cfg=ignite_blood");
+        return;
+    }
     assert!(
         target == host
             && matches!(
@@ -158,7 +181,6 @@ fn build_blood(target: &str, host: &str) {
         version.status.success() && version.stdout.starts_with(b"blood 0.0.28 "),
         "expected Blood 0.0.28"
     );
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // Use baseline code generation. Only the assembly dispatcher selects AVX2.
     run(Command::new("blood")
         .current_dir("blood")

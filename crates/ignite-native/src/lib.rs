@@ -6,6 +6,7 @@
 #[cfg_attr(ignite_blood, path = "blood.rs")]
 pub mod portable;
 
+pub mod decisions;
 pub mod pixels;
 pub mod scan;
 

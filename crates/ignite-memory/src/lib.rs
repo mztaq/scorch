@@ -10,20 +10,11 @@ pub struct Budget {
 
 impl Budget {
     pub fn for_cache(private: bool) -> Self {
-        #[cfg(ignite_blood)]
-        {
-            let (entries, variants, max_body) = ignite_native::portable::policies::budget(private);
-            Self {
-                entries,
-                variants,
-                max_body,
-            }
-        }
-        #[cfg(not(ignite_blood))]
+        let (entries, variants, max_body) = ignite_native::decisions::budget(private);
         Self {
-            entries: if private { 256 } else { 1024 },
-            variants: 8,
-            max_body: if private { 2 << 20 } else { 8 << 20 },
+            entries,
+            variants,
+            max_body,
         }
     }
 

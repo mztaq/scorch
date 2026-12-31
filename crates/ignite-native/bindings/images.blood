@@ -116,5 +116,5 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
         "#[cfg(not(any(ignite_native_x86, ignite_native_neon)))]\n"
     } else { "" }
     let suffix = if result == "()" { "" } else { " -> $result" }
-    "${guard}pub(super) fn ${name}($formal)${suffix} {\nunsafe extern \"C\" { $raw }\nsuper::call(|| unsafe { ${name}($actual) })\n}\n"
+    "${guard}pub(super) fn ${name}($formal)${suffix} {\n${IMPORT}unsafe extern \"C\" { $raw }\nsuper::call(|| unsafe { ${name}($actual) })\n}\n"
 }

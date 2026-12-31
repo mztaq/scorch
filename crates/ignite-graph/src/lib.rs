@@ -67,7 +67,7 @@ impl Graph {
         self.ranks[node as usize]
     }
 
-    #[cfg(any(not(ignite_blood), test))]
+    #[cfg(test)]
     const fn page(parser_script: bool) -> Self {
         use Node::*;
         let mut graph = Self::empty();
@@ -85,10 +85,8 @@ impl Graph {
     }
 }
 
-#[cfg(ignite_blood)]
 pub fn priority(node: Node, parser_script: bool, preload: bool, prefetch: bool) -> Rank {
-    match ignite_native::portable::policies::priority(node as u64, parser_script, preload, prefetch)
-    {
+    match ignite_native::decisions::priority(node as u64, parser_script, preload, prefetch) {
         0 => Rank::Critical,
         1 => Rank::High,
         2 => Rank::Normal,
@@ -97,7 +95,7 @@ pub fn priority(node: Node, parser_script: bool, preload: bool, prefetch: bool) 
     }
 }
 
-#[cfg(any(not(ignite_blood), test))]
+#[cfg(test)]
 /// Servo currently supplies parser metadata, preload IDs and initiators,
 /// not a per-element dependency tree. Keep the two templates read-only.
 pub fn template_priority(node: Node, parser_script: bool, preload: bool, prefetch: bool) -> Rank {
@@ -116,14 +114,13 @@ pub fn template_priority(node: Node, parser_script: bool, preload: bool, prefetc
     }
 }
 
-#[cfg(not(ignite_blood))]
-pub use template_priority as priority;
+#[cfg(not(test))]
+pub use priority as template_priority;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(ignite_blood)]
     #[test]
     fn blood_matches_every_page_template() {
         use Node::*;

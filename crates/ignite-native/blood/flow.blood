@@ -17,6 +17,10 @@ pub struct Limits {
 // deterministic comparison runs and the generic scheduler constructor.
 @export("ignite_flow_profile")
 pub fn profile(legacy: bool) -> Limits {
+    limits_for(legacy)
+}
+
+pub fn limits_for(legacy: bool) -> Limits {
     if legacy { Limits {} } else { Limits { initial: 16, maximum: 24 } }
 }
 

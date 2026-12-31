@@ -105,6 +105,10 @@ priv fn selected(line: str) -> bool {
     std.text.contains(line, " blood_last_trap_code(")
 }
 
+// MSVC imports the named DLL directly. Blood's staged import-library
+// filename is toolchain-dependent. Keep every declaration on the same DLL.
+priv const IMPORT: str = "#[cfg_attr(windows, link(name = \"ignite_blood\", kind = \"raw-dylib\"))]\n"
+
 priv fn generate(header: str) -> str fails { std.Malformed } {
     let definitions = std.bytes.Bytes.new()
     let functions = std.bytes.Bytes.new()
@@ -142,6 +146,7 @@ priv fn generate(header: str) -> str fails { std.Malformed } {
         }
     }
     if record != "" || !has_exports { fail std.Malformed { at: header.len() } }
+    definitions.push_str(IMPORT)
     definitions.push_str("unsafe extern \"C\" {\n")
     definitions.push_bytes(functions.view_of())
     definitions.push_str("}\n")
@@ -152,10 +157,12 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() != 2 { fail std.Malformed { at: 0 } }
-        let code = generate(std.sys.Fs.read_text(args[0])?)?
         let output = std.bytes.Bytes.new()
-        output.push_str(code)
-        write_policy_tables(mut output)?
+        if args[0] == "--tables" {
+            write_policy_tables(mut output)?
+        } else {
+            output.push_str(generate(std.sys.Fs.read_text(args[0])?)?)
+        }
         std.sys.Fs.write(args[1], output.into_vec())?
     }
 }

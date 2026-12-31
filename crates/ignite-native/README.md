@@ -30,9 +30,9 @@ The experimental Servo desktop workflow runs a quick Linux integration check on 
 
 ## Blood backend
 
-Linux and Apple Silicon desktop CI set `SCORCH_BLOOD=1` at build time. This compiles
-[Ignite](blood) into a static library and selects it in place of the portable
-Rust module. Existing CPU dispatch still chooses handwritten assembly first.
+Desktop package builds set `SCORCH_BLOOD=1` at build time. This compiles
+[Ignite](blood) into a static library on Linux and Apple Silicon. Windows x64
+and Intel macOS load a shared library built from the same Blood package. Existing CPU dispatch still chooses handwritten assembly first.
 Servo, its bindings, the UI host and the explicit Rust reference paths remain
 in Rust. The assembly download helper is independent.
 
@@ -96,6 +96,30 @@ Set `SCORCH_BLOOD=0` or unset it for the original build. An explicit request
 with the wrong SDK or an unsupported target fails at build time. The desktop workflow stages the SDK notices under resources/blood.
 
 
+### Shared libraries on x64
+
+Blood 0.0.28 supports shared libraries on Windows x64 and Intel macOS.
+Run the commands below from the repository root with the pinned SDK.
+Rebuild the bundle after changing Blood sources, bindings or UI assets.
+The build checks the target triple and rejects incomplete bundles.
+
+- On Windows, run `bash scripts/blood_shared.sh x86_64-pc-windows-msvc out/blood`
+  in Git Bash with the native Windows SDK, Clang and the MSVC build tools.
+  Set `SCORCH_BLOOD_BUNDLE` to the absolute Windows path to `out/blood`,
+  add it to PATH for tests and copy `ignite_blood.dll` beside the packaged executable.
+- For Intel macOS, run `bash scripts/blood_shared.sh x86_64-apple-darwin out/blood`
+  on Apple Silicon. Transfer that directory to the Intel host. Set
+  `SCORCH_BLOOD_BUNDLE` to its absolute path. The desktop workflow sets the
+  install name before linking and verifies the packaged app loads its own copy.
+- For a local check on Linux x64, run
+  `bash scripts/blood_shared.sh x86_64-unknown-linux-gnu out/blood`,
+  set `SCORCH_BLOOD_BUNDLE` to the absolute output path and add it to
+  `LD_LIBRARY_PATH`.
+
+Set `SCORCH_BLOOD=1` for the subsequent Cargo build. Each bundle includes
+the matching bindings and prepacked desktop shell. Unset
+`SCORCH_BLOOD_BUNDLE` to return to the native static build.
+
 ### Request policies
 
 With `SCORCH_BLOOD=1`, the [Servo adapter](../../docs/ignite-flow.md#host-integration)
@@ -105,7 +129,11 @@ domain matching, cache eligibility and memory retention decisions through
 implementations in all six crates. Existing assembly paths are unchanged.
 
 The binding generator evaluates the Blood rules for 64 priority combinations,
-four cache eligibility cases, URL-only disk access and two retention budgets.
+four cache eligibility cases, URL-only disk access, two retention budgets
+and the two Flow profiles. All builds use these decisions, including
+hosts without an SDK. Regenerate the snapshot from the repository root with
+`(cd crates && blood run --offline bindings.main -- --tables ignite-native/src/decisions.in)`.
+Desktop CI compares the snapshot against fresh Blood output.
 These constant tables avoid a runtime crossing on each lookup. They contain
 no request data. Guard indexes accepted domain lengths in four words per
 list and probes only whole-label suffixes. Recall scans for query and

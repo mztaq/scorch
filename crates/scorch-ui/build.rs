@@ -11,6 +11,17 @@ fn main() {
         println!("cargo:rerun-if-changed={path}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    println!("cargo:rerun-if-env-changed=SCORCH_BLOOD_BUNDLE");
+    if let Some(dir) = env::var_os("SCORCH_BLOOD_BUNDLE") {
+        let dir = PathBuf::from(dir);
+        for file in ["before.txt", "after.txt"] {
+            let source = dir.join(file);
+            println!("cargo:rerun-if-changed={}", source.display());
+            std::fs::copy(source, out.join(file)).expect("read packed Blood shell");
+        }
+        println!("cargo:rustc-cfg=ignite_blood");
+        return;
+    }
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let status = Command::new("blood")
         .current_dir(root.join("assets"))

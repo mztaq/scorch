@@ -97,6 +97,8 @@ test "fixed tables preserve partition isolation and private cache limits" {
     assert std.text.contains(output, "const URL_DISK: [bool; 2] = [true, false];")
     assert std.text.contains(output, "(1024, 8, 8388608)")
     assert std.text.contains(output, "(256, 8, 2097152)")
+    assert std.text.contains(output, "(32, 1024, 1, 16, 24, 500)")
+    assert std.text.contains(output, "(32, 1024, 1, 4, 6, 500)")
 }
 
 test "scalar edge output is distinct from size-paired slices" {
@@ -123,4 +125,11 @@ test "policy bridge keeps IDs and clocks wide and pairs borrowed names" {
     ] {
         assert (generate(bad) ?? "") == ""
     }
+}
+
+test "Windows DLL imports cover scalar hooks and slice wrappers" {
+    let header = "extern int32_t blood_thread_enter(void);\nextern uint64_t ignite_utf16(const uint8_t *s_ptr, size_t s_len);"
+    let output = generate(header)?
+    let attr = "#[cfg_attr(windows, link(name = \"ignite_blood\", kind = \"raw-dylib\"))]\nunsafe extern"
+    assert std.text.split(output, attr).len() == 3
 }
