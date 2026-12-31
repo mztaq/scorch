@@ -734,3 +734,32 @@ fn portable_text_and_frame_tails() {
         |_| {},
     );
 }
+
+#[test]
+fn frame_copy_and_opacity_stop_at_page_edges() {
+    if !native::pixels::available() {
+        return;
+    }
+    guarded(
+        |page| {
+            for n in (128..=512).step_by(4) {
+                for start in [0, page.len() - n] {
+                    let src = &mut page[start..start + n];
+                    src.fill(255);
+                    assert!(native::pixels::svg_opaque(src));
+                    for a in [0, 127, 255] {
+                        src[n - 1] = a;
+                        let mut dst = vec![31; 3];
+                        assert_eq!(native::pixels::append_rgba8(src, &mut dst), Some(a == 255));
+                        assert_eq!(native::pixels::svg_opaque(src), a == 255);
+                        assert_eq!(dst.len(), n + 3);
+                        assert_eq!(&dst[..3], &[31; 3]);
+                        assert!(dst[3..n - 1].iter().all(|&v| v == 255));
+                        assert_eq!(&dst[n - 1..], &[a; 4]);
+                    }
+                }
+            }
+        },
+        |_| {},
+    );
+}

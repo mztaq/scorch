@@ -49,6 +49,7 @@ priv fn emit(mut dst: [u8], at: u64, r: u8, g: u8, b: u8, a: u8, multiply: bool)
 @export("ignite_expand8")
 pub fn expand8(src: [u8], channels: u64, multiply: bool, mut dst: [u8]) -> u64 {
     if !shape(src.len(), channels, dst.len()) { return INVALID }
+    if channels == 4 && multiply { return copy_associated(src, mut dst) }
     let result = OPAQUE
     for i in 0..(src.len() / channels) {
         let start = i * channels
@@ -107,8 +108,9 @@ pub fn transform(mut pixels: [u8], mode: u8, flags: u8) -> u64 {
     if mode == 1 && flags == 0 && pixels.len() % 32 == 0 { return associate_blocks(mut pixels) }
     let swap = (flags & 1) != 0
     let solid = (flags & 2) != 0
-    let result = OPAQUE
-    for i in 0..(pixels.len() / 4) {
+    let blocks = if mode != 2 { pixels.len() / 16 } else { 0u64 }
+    let result = convert_blocks(mut pixels[0..blocks * 16], mode == 1, swap, solid)
+    for i in (blocks * 4)..(pixels.len() / 4) {
         let base = i * 4
         let alpha = pixels[base + 3]
         if alpha != 255 {
@@ -132,7 +134,14 @@ pub fn transform(mut pixels: [u8], mode: u8, flags: u8) -> u64 {
 @export("ignite_opaque")
 pub fn opaque(pixels: [u8]) -> bool {
     if pixels.len() == 0 || pixels.len() % 4 != 0 { return false }
-    for i in 0..(pixels.len() / 4) {
+    let mask = std.simd.u32x4.splat(0xff000000)
+    let blocks = pixels.len() / 32
+    for i in 0..blocks {
+        let a = std.simd.u32x4.load(pixels, i * 32)
+        let b = std.simd.u32x4.load(pixels, i * 32 + 16)
+        if !std.simd.boolx4.all(((a & b) & mask) == mask) { return false }
+    }
+    for i in (blocks * 8)..(pixels.len() / 4) {
         if pixels[i * 4 + 3] != 255 { return false }
     }
     true
@@ -141,7 +150,10 @@ pub fn opaque(pixels: [u8]) -> bool {
 @export("ignite_fill")
 pub fn fill(mut pixels: [u8], color: u32) -> bool {
     if pixels.len() == 0 || pixels.len() % 4 != 0 { return false }
-    for i in 0..(pixels.len() / 4) {
+    let batch = std.simd.u32x4.splat(color)
+    let blocks = pixels.len() / 16
+    for i in 0..blocks { std.simd.u32x4.store(batch, mut pixels, i * 16) }
+    for i in (blocks * 4)..(pixels.len() / 4) {
         std.bytes.store_u32_le_slice(mut pixels, i * 4, color)
     }
     true
@@ -162,4 +174,13 @@ pub fn svg_size(width: u32, height: u32, alpha: u8) -> u64 {
     if alpha != 255 || width > 5000 || height > 5000 { return 0 }
     let bytes = width.to_u64() * height.to_u64() * 4
     if bytes >= 32 { bytes } else { 0 }
+}
+
+// The decoder writes a packed RGB prefix into the allocation for RGBA.
+// Check the pixel count before scaling it to bytes, even at u32::MAX.
+@export("ignite_rgb_buffer")
+pub fn rgb_buffer(width: u32, height: u32) -> u64 {
+    let n = width.to_u64() * height.to_u64()
+    if n < 64 || n > 16777216 { return 0 }
+    n * 4
 }

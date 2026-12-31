@@ -70,6 +70,10 @@ priv fn valid_depth(depth: u64) -> bool {
 // Limit indexed output to the same 32 MiB as the x86 implementation.
 @export("ignite_png_size")
 pub fn size(input_len: u64, width: u64, depth: u64, colors: u64) -> u64 {
+    output_size(input_len, width, depth, colors)
+}
+
+priv fn output_size(input_len: u64, width: u64, depth: u64, colors: u64) -> u64 {
     let max_pixels = 8388608u64
     if !valid_depth(depth) || colors == 0 || colors > (1u64 << depth) { return 0 }
     if width < 8 || width > max_pixels || input_len == 0 { return 0 }
@@ -82,22 +86,60 @@ pub fn size(input_len: u64, width: u64, depth: u64, colors: u64) -> u64 {
 
 // The destination is a new scratch surface. Discard it on a bad palette
 // index. Padding bits at the end of each row never reference a color.
-@export("ignite_png_indexed")
-pub fn indexed(src: [u8], width: u64, depth: u64, colors: [u32], mut dst: [u8]) -> bool {
-    let bytes = size(src.len(), width, depth, colors.len())
-    if bytes == 0 || bytes != dst.len() { return false }
-    let stride = (width * depth + 7) / 8
-    let mask = (1u64 << depth) - 1
-    for y in 0..(src.len() / stride) {
-        let row = y * stride
-        let base = y * width
-        for x in 0..width {
-            let bit = x * depth
-            let shift = 8 - depth - (bit % 8)
-            let index = (src[row + bit / 8].to_u64() >> shift) & mask
-            if index >= colors.len() { return false }
-            std.bytes.store_u32_le_slice(mut dst, (base + x) * 4, colors[index])
+// Accumulate alpha bits from referenced colors only. An unused transparent
+// entry must not force blending or a second pass over the output.
+priv fn expand(src: [u8], width: u64, depth: u64, colors: [u32], mut dst: [u8]) -> u64 {
+    let bytes = output_size(src.len(), width, depth, colors.len())
+    if bytes == 0 || bytes != dst.len() { return 0 }
+    let coverage = 0xff000000u32
+    if depth == 8 {
+        // One byte per pixel, no row padding or shift calculations.
+        for i in 0..src.len() {
+            let index = src[i].to_u64()
+            if index >= colors.len() { return 0 }
+            let color = colors[index]
+            coverage = coverage & color
+            std.bytes.store_u32_le_slice(mut dst, i * 4, color)
+        }
+    } else {
+        let stride = (width * depth + 7) / 8
+        let mask = (1u64 << depth) - 1
+        for y in 0..(src.len() / stride) {
+            let row = y * stride
+            let base = y * width
+            for x in 0..width {
+                let bit = x * depth
+                let shift = 8 - depth - (bit % 8)
+                let index = (src[row + bit / 8].to_u64() >> shift) & mask
+                if index >= colors.len() { return 0 }
+                let color = colors[index]
+                coverage = coverage & color
+                std.bytes.store_u32_le_slice(mut dst, (base + x) * 4, color)
+            }
         }
     }
-    true
+    if coverage == 0xff000000 { 2 } else { 1 }
+}
+
+@export("ignite_png_indexed")
+pub fn indexed(src: [u8], width: u64, depth: u64, colors: [u32], mut dst: [u8]) -> bool {
+    expand(src, width, depth, colors, mut dst) != 0
+}
+
+// Build a bounded local palette and decode the actual image in one call.
+// The host still owns the inflater, input metadata and output allocation.
+@export("ignite_png_decode")
+pub fn decode(src: [u8], width: u64, depth: u64, rgb: [u8], alpha: [u8], mut dst: [u8]) -> u64 {
+    let n = rgb.len() / 3
+    if rgb.len() % 3 != 0 || n == 0 || n > 256 || alpha.len() > n { return 0 }
+    let table = [0u32; 256]
+    let _ = ignite.palette(rgb, alpha, mut table[0..n])
+    expand(src, width, depth, table[0..n], mut dst)
+}
+
+// Validate raw palette metadata before the host reserves the output.
+@export("ignite_png_plan")
+pub fn plan(bytes: u64, width: u64, depth: u64, rgb: u64, alpha: u64) -> u64 {
+    if rgb % 3 != 0 || alpha > rgb / 3 { return 0 }
+    output_size(bytes, width, depth, rgb / 3)
 }

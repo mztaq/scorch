@@ -1,4 +1,5 @@
 [package]
+build = "../ignite-native/policy-build.rs"
 name = "ignite-render"
 version.workspace = true
 edition.workspace = true

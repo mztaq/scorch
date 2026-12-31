@@ -142,3 +142,21 @@ test "unused padding never reads a nonexistent color" {
     input[3] = 255
     assert !indexed(input, 9, 1, palette, mut out)
 }
+
+test "fused palette decode uses only visible alpha and rejects incomplete metadata" {
+    let rgb = [255u8, 255, 255, 50, 100, 150]
+    let out = Vec.filled<u8>(36, 0u8)
+    assert plan(2, 9, 1, 6, 1) == 36
+    assert plan(2, 9, 1, 5, 1) == 0
+    assert plan(2, 9, 1, 6, 3) == 0
+    assert plan(2, 9, 1, std.u64.MAX, 0) == 0
+    assert decode([255u8, 128], 9, 1, rgb, [0u8], mut out) == 2
+    for i in 0..9 { assert std.bytes.load_u32_le(out, i * 4) == 0xff966432 }
+    assert decode([255u8, 0], 9, 1, rgb, [128u8], mut out) == 1
+    assert std.bytes.load_u32_le(out, 32) == 0x80808080
+    assert decode([255u8, 0], 9, 1, rgb, [], mut out) == 2
+    assert decode([255u8, 0], 9, 1, rgb[0..3], [], mut out) == 0
+    assert decode([255u8, 0], 9, 1, rgb[0..5], [], mut out) == 0
+    assert decode([255u8, 0], 9, 1, rgb, [1u8, 2, 3], mut out) == 0
+    assert decode([255u8, 0], 9, 1, rgb, [], mut out[0..35]) == 0
+}

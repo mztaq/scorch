@@ -5,6 +5,7 @@
 
 #[path = "blood_pixels.rs"]
 pub(crate) mod pixels;
+pub use pixels::{decode_indexed, rgb_capacity};
 #[path = "policies.rs"]
 pub mod policies;
 
@@ -120,4 +121,62 @@ pub fn frame_delay(phase: u64, period: u64) -> u64 {
 
 pub fn prepare_palette(rgb: &[u8], alpha: &[u8], palette: &mut [u32]) -> bool {
     ignite_palette(rgb, alpha, palette) != 0
+}
+
+/// Per-texture storage. Blood owns lookup, validation, eviction and updates.
+/// The renderer resets this on layout changes or backing allocation replacement.
+#[derive(Default)]
+pub struct FrameTrack {
+    state: [u32; 8],
+    history: Vec<[u32; 6]>,
+}
+
+impl FrameTrack {
+    /// Number of additional cached transitions beyond the inline pair.
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// None requests a full upload. An empty rectangle means nothing changed.
+    pub fn advance(
+        &mut self,
+        bytes: &[u8],
+        width: i32,
+        height: i32,
+        offset: i32,
+    ) -> Option<[u32; 4]> {
+        let mut out = [0; 4];
+        let action = ignite_frame_probe(
+            &mut self.state,
+            self.history.as_flattened(),
+            bytes.len(),
+            width,
+            height,
+            offset,
+            &mut out,
+        );
+        match action {
+            0 => {
+                *self = Self::default();
+                return None;
+            }
+            1 => return None,
+            2 => return Some(out),
+            3 => {}
+            4 => self.history.push([0; 6]),
+            _ => unreachable!("unknown frame action"),
+        }
+        let [prev, next, len, stride] = out.map(|v| v as usize);
+        let rect =
+            crate::scan::rgba_bounds(&bytes[prev..prev + len], &bytes[next..next + len], stride)
+                .unwrap_or_default()
+                .map(|v| v as u32);
+        ignite_frame_record(
+            &mut self.state,
+            self.history.as_flattened_mut(),
+            next as u32,
+            &rect,
+        );
+        Some(rect)
+    }
 }

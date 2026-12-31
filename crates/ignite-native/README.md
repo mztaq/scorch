@@ -44,7 +44,11 @@ in Rust. The assembly download helper is independent.
   per block. Both kernels finish partial blocks without reading padding.
 - With no supported assembly implementation, Blood positions simple glyphs
   and calculates animated frame bounds in one call per comparison. Complex
-  runs still fall back to Servo. The host owns the frame history.
+  runs still fall back to Servo.
+- Blood tracks up to eight transitions per animated texture. It checks
+  frame ranges and reuses rectangles for forward or reverse transitions.
+  The host owns the storage and dispatches a comparison on a miss. The
+  newest transition lives inline. Longer loops use a seven-entry ring.
 - It handles HTML byte and token searches, changed row bounds, common prefixes,
   byte counts, histograms and UTF-16 lengths when the associated assembly
   routine is unavailable or the input is below its dispatch threshold.
@@ -52,11 +56,16 @@ in Rust. The assembly download helper is independent.
   palette indices, tagged RGBA8 PNG scanlines, SVG fills, strided copies,
   vertical flips and exact 2× resampling. These operations prefer the
   existing assembly path where one is available. The PNG kernels have
-  AVX2 and Blood implementations.
+  AVX2 and Blood implementations. The Blood indexed decoder combines
+  palette preparation, index expansion and opacity detection. Unused
+  transparent entries do not trigger blending. Blood checks RGB output
+  capacity before the host reserves space.
 - Without a matching assembly kernel, Blood premultiplies eight RGBA8
   pixels per block with two 128-bit vectors. Opaque blocks skip the store.
-  Fully transparent blocks skip the color conversion. The scalar path
-  handles other transform modes and partial blocks.
+  Fully transparent blocks skip the color conversion. Frame append,
+  channel swaps, opaque output and solid fills use four-pixel vectors.
+  Opacity scans compare eight pixels per block. Unassociation and partial
+  groups retain scalar rounding.
 - The adapter borrows Rust slices synchronously. Each thread registers once
   with Blood, checks the trap status after each export and unregisters at exit.
   The SDK writes `ignite.h` in Cargo's output directory. The [Blood

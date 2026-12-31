@@ -8,12 +8,13 @@ priv fn slice_export(name: str) -> bool {
         "ignite_find" | "ignite_html_end" | "ignite_css_candidate" | "ignite_css_ascii" |
         "ignite_count" | "ignite_prefix" | "ignite_utf16" | "ignite_glyphs" |
         "ignite_memory_victim" | "ignite_damage" | "ignite_edges" | "ignite_histogram" |
+        "ignite_frame_probe" | "ignite_frame_record" |
         "ignite_palette" | "ignite_workers" | "ignite_delay" |
         "ignite_copy_rect" | "ignite_double" | "ignite_duplicate" |
         "ignite_expand16" | "ignite_expand8" | "ignite_expand_size" |
         "ignite_fill" | "ignite_flip_rows" | "ignite_half" | "ignite_opaque" |
-        "ignite_pack_size" | "ignite_png_indexed" | "ignite_png_restore" |
-        "ignite_png_size" | "ignite_rgb_in_place" | "ignite_scale_size" |
+        "ignite_pack_size" | "ignite_png_decode" | "ignite_png_indexed" | "ignite_png_restore" |
+        "ignite_png_plan" | "ignite_rgb_buffer" | "ignite_png_size" | "ignite_rgb_in_place" | "ignite_scale_size" |
         "ignite_svg_size" | "ignite_transform" => true
         _ => false
     }

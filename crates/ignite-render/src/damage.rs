@@ -15,14 +15,20 @@ pub enum Damage {
     },
 }
 
+#[cfg(not(ignite_blood))]
 type Transition = (usize, usize, Damage);
 
 #[derive(Default)]
 pub struct Animation {
+    #[cfg(ignite_blood)]
+    track: ignite_native::portable::FrameTrack,
+    #[cfg(not(ignite_blood))]
     previous: Option<usize>,
     // Two-frame loops switch direction on every update. Damage is symmetric.
+    #[cfg(not(ignite_blood))]
     pair: Option<Transition>,
     // Only allocate for longer loops. Store rectangles, never pixel buffers.
+    #[cfg(not(ignite_blood))]
     history: Vec<Transition>,
 }
 
@@ -31,6 +37,31 @@ impl Animation {
         *self = Self::default();
     }
 
+    #[cfg(test)]
+    fn history_len(&self) -> usize {
+        #[cfg(ignite_blood)]
+        return self.track.history_len();
+        #[cfg(not(ignite_blood))]
+        self.history.len()
+    }
+
+    /// Reset on descriptor changes or replacement of the backing image.
+    #[cfg(ignite_blood)]
+    pub fn advance(&mut self, bytes: &[u8], width: i32, height: i32, offset: i32) -> Damage {
+        match self.track.advance(bytes, width, height, offset) {
+            None => Damage::Full,
+            Some([0, 0, 0, 0]) => Damage::Unchanged,
+            Some([0, 0, w, h]) if w == width as u32 && h == height as u32 => Damage::Full,
+            Some([left, top, right, bottom]) => Damage::Rect {
+                left: left as i32,
+                top: top as i32,
+                right: right as i32,
+                bottom: bottom as i32,
+            },
+        }
+    }
+
+    #[cfg(not(ignite_blood))]
     /// Reset on descriptor changes or replacement of the backing image.
     pub fn advance(&mut self, bytes: &[u8], width: i32, height: i32, offset: i32) -> Damage {
         // Bound CPU work on the paint thread. Large or malformed inputs stay
@@ -78,6 +109,7 @@ impl Animation {
     }
 }
 
+#[cfg(any(test, not(ignite_blood)))]
 fn difference(old: &[u8], new: &[u8], stride: usize) -> Damage {
     let Some([left, top, right, bottom]) = ignite_native::scan::rgba_bounds(old, new, stride)
     else {
@@ -192,7 +224,7 @@ mod tests {
         assert_eq!(track.advance(&bytes, 4, 4, 0), Damage::Full);
         for i in [1, 0, 1] {
             track.advance(&bytes, 4, 4, i * 64);
-            assert_eq!(track.history.capacity(), 0);
+            assert_eq!(track.history_len(), 0);
             prev = i as usize;
         }
         for next in (0..4).cycle().take(20).chain(0..12) {
@@ -200,12 +232,12 @@ mod tests {
             let new = &bytes[next * 64..][..64];
             let damage = track.advance(&bytes, 4, 4, (next * 64) as i32);
             assert_eq!(damage, difference(old, new, 16));
-            assert!(track.history.len() <= 7);
+            assert!(track.history_len() <= 7);
             prev = next;
         }
-        assert_eq!(track.history.len(), 7);
+        assert_eq!(track.history_len(), 7);
         track.reset();
-        assert_eq!(track.history.capacity(), 0);
+        assert_eq!(track.history_len(), 0);
     }
 
     #[test]

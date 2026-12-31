@@ -33,8 +33,15 @@ pub fn indexed_png(
     rgb: &[u8],
     alpha: &[u8],
 ) -> Option<(Vec<u8>, bool)> {
+    if !native_png_rows() {
+        return None;
+    }
+    #[cfg(ignite_blood)]
+    if !ignite_native::avx2_available() {
+        return ignite_native::portable::decode_indexed(input, width, depth, rgb, alpha);
+    }
     let (colors, rest) = rgb.as_chunks::<3>();
-    if !native_png_rows() || !rest.is_empty() || colors.len() > 256 {
+    if !rest.is_empty() || colors.len() > 256 {
         return None;
     }
     if alpha.len() > colors.len() {
@@ -51,13 +58,22 @@ pub fn indexed_png(
 /// Decode into the RGB prefix of the final surface. The decoder expects
 /// initialized bytes, but the last quarter needs no initial clear.
 pub fn rgb_buffer(width: u32, height: u32) -> Option<Vec<u8>> {
-    let count = (width as usize).checked_mul(height as usize)?;
-    if !(64..=4096 * 4096).contains(&count) || crate::reference() || !pixels::available() {
+    if crate::reference() || !pixels::available() {
         return None;
     }
+    #[cfg(ignite_blood)]
+    let capacity = ignite_native::portable::rgb_capacity(width, height)?;
+    #[cfg(not(ignite_blood))]
+    let capacity = {
+        let count = (width as usize).checked_mul(height as usize)?;
+        if !(64..=4096 * 4096).contains(&count) {
+            return None;
+        }
+        count * 4
+    };
     let mut data = Vec::new();
-    data.try_reserve_exact(count * 4).ok()?;
-    data.resize(count * 3, 0);
+    data.try_reserve_exact(capacity).ok()?;
+    data.resize(capacity / 4 * 3, 0);
     Some(data)
 }
 

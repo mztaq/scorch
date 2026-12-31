@@ -110,10 +110,12 @@ RGBA16 uses eight-pixel blocks for images of at least 32 pixels.
 A partial tail reuses the final block and overwrites only identical output. The 16-bit paths round each channel
 with the equivalent of `(x + 128) / 257`. LA8, LA16 and RGBA16 combine conversion,
 premultiplication and opacity detection in one pass. RGBA8 retains the original buffer.
-Blood builds also support these layouts without SIMD. For PNG data,
+Blood builds also support these layouts without native assembly. For PNG data,
 Blood reconstructs tagged RGBA8 rows and expands packed 1-, 2-, 4- and
-8-bit indices when AVX2 is unavailable. The decoder still owns container
-validation and decompression. Invalid filter tags leave all rows untouched.
+8-bit indices when AVX2 is unavailable. The portable decoder checks
+opacity while expanding visible indices, excluding row padding and
+unused palette entries. Servo still owns container validation and
+decompression. Invalid filter tags leave all rows untouched.
 Small images, other formats, unsupported builds and reference mode keep
 Servo's conversion. The Linux test compares eight PNG layouts against the
 original conversion and checks native RGB8, LA8, LA16, RGBA16
@@ -146,6 +148,9 @@ raster on supported CPUs. Other frames use the original two steps.
   receives a bounding rectangle for partial changes and no upload for
   identical frames. Empty image transactions are omitted unless canvas work
   is pending. A single cached transition supports two-frame loops.
+  Blood builds keep up to seven older transitions in a ring per texture.
+  Reverse playback reuses the same rectangle. Replacing the backing
+  allocation or changing its layout invalidates the whole history.
   Changes in layout, unsupported strides, large frames (over 1,048,576 pixels)
   and external updates retain full uploads. The framebuffer is still cleared
   in full because Servo passes a buffer age of zero.

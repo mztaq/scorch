@@ -139,3 +139,26 @@ pub(crate) fn indexed(src: &[u8], width: usize, depth: usize, palette: &[u32]) -
     let mut out = buffer(ignite_png_size(src.len(), width, depth, palette.len()))?;
     ignite_png_indexed(src, width, depth, palette, &mut out).then_some(out)
 }
+
+pub fn decode_indexed(
+    input: &[u8],
+    width: usize,
+    depth: usize,
+    rgb: &[u8],
+    alpha: &[u8],
+) -> Option<(Vec<u8>, bool)> {
+    let mut out = buffer(ignite_png_plan(
+        input.len(),
+        width,
+        depth,
+        rgb.len(),
+        alpha.len(),
+    ))?;
+    let opaque = opacity(ignite_png_decode(input, width, depth, rgb, alpha, &mut out))?;
+    Some((out, opaque))
+}
+
+pub fn rgb_capacity(width: u32, height: u32) -> Option<usize> {
+    let n = ignite_rgb_buffer(width, height) as usize;
+    (n != 0).then_some(n)
+}
