@@ -9,7 +9,12 @@ use std::collections::HashMap;
 #[cfg(ignite_blood)]
 mod blood;
 #[cfg(ignite_blood)]
-pub use blood::Scheduler;
+pub use blood::{Gate, Scheduler};
+
+#[cfg(not(ignite_blood))]
+mod gate;
+#[cfg(not(ignite_blood))]
+pub use gate::Gate;
 
 pub const USES_BLOOD: bool = cfg!(ignite_blood);
 

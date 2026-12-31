@@ -29,10 +29,19 @@ priv fn key(partition: [u8], origin: [u8]) -> Option<Scope> {
 pub fn submit(handle: u64, partition: [u8], origin: [u8], priority: u64, now: u64,
               direct: u64, mut id: u64) -> u64 {
     if priority > 3 || direct > 1 { return 0 }
-    let .Some(scope) = key(partition, origin) else { return 0 }
-    let status = std.hot.try_with_box_mut<Scheduler, Admission>(handle, { mut s =>
-        if direct == 1 { s.admit(scope.clone()) } else { s.enqueue(scope.clone(), priority, now) }
-    })
+    let status = std.hot.try_with_box_mut<Scheduler, Option<Admission>>(handle, { mut s =>
+        // Avoid materializing two strings for a retry against a full queue.
+        // Keep invalid UTF-8 distinguishable from ordinary backpressure.
+        let full = if direct == 1 { s.queued() != 0 || s.active() >= s.limits.active }
+                   else { s.queued() >= s.limits.queued }
+        if full {
+            if !std.bytes.is_valid_utf8(partition) || !std.bytes.is_valid_utf8(origin) { return .None }
+            return .Some(.Full)
+        }
+        let .Some(scope) = key(partition, origin) else { return .None }
+        if direct == 1 { .Some(s.admit(move scope)) }
+        else { .Some(s.enqueue(move scope, priority, now)) }
+    }) ?? .None
     match status {
         .Some(.Granted(value)) => {
             id = value

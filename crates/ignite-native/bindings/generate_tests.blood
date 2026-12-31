@@ -106,3 +106,21 @@ test "scalar edge output is distinct from size-paired slices" {
     let bad = generate("extern uint64_t ignite_edges(uint64_t *other);") ?? ""
     assert bad == ""
 }
+
+test "policy bridge keeps IDs and clocks wide and pairs borrowed names" {
+    let raw = "extern uint64_t ignite_flow_limit(uint64_t handle, const uint8_t *origin_ptr, size_t origin_len, uint64_t *limit);"
+    let code = generate(raw)?
+    assert std.text.contains(code, "fn ignite_flow_limit(p0: u64, p1: &[u8], p3: &mut u64) -> u64")
+    let gate = generate("extern uint64_t ignite_gate_poll(uint64_t handle, uint64_t now, uint64_t id);")?
+    assert std.text.contains(gate, "fn ignite_gate_poll(p0: u64, p1: u64, p2: u64)")
+    let body = generate("extern bool ignite_memory_admits(uint64_t max_body, const ignite_retention_Body *body);")?
+    assert std.text.contains(body, "fn ignite_memory_admits(p0: u64, p1: &Body) -> bool")
+    for bad in [
+        "extern uint64_t ignite_flow_submit(uint64_t *active);",
+        "extern uint64_t ignite_flow_limit(const uint64_t *limit);",
+        "extern bool ignite_memory_admits(ignite_retention_Body *body);",
+        "extern bool ignite_guard_blocks(const uint8_t *site_ptr, size_t target_len);"
+    ] {
+        assert (generate(bad) ?? "") == ""
+    }
+}

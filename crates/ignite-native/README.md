@@ -106,8 +106,12 @@ list and probes only whole-label suffixes. Recall scans for query and
 fragment delimiters together.
 
 The Blood scheduler assigns IDs, enforces limits, ages requests and handles
-completion and cancellation. The host keeps the original dispatch payloads
-until dispatch or cancellation. A shared rule set serializes access to its
+completion and cancellation. The browser uses a Blood reservation flag
+per active request. Each wake reserves a batch and claims at most one grant
+for its caller. The standalone scheduler retains payloads to return a full
+dispatch. Generated policy wrappers pair names with slice lengths, preserve
+64-bit handles and clocks, and check scalar output types. The host owns
+the locks and handle lifetimes. A shared rule set serializes access to its
 Blood handle. Recall and Flow state belong to the corresponding HTTP context.
 
 The caller supplies canonical keys and domain names, handles redirects and

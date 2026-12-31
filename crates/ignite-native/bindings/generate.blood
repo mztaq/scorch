@@ -134,7 +134,7 @@ priv fn generate(header: str) -> str fails { std.Malformed } {
             let declaration = signature(line)?
             has_exports = true
             let name = std.text.split_whitespace(std.text.split(line, "(")[0])[2].clone()
-            if slice_export(name) {
+            if slice_export(name) || policy_export(name) {
                 definitions.push_str(slice_wrapper(line, declaration)?)
             } else {
                 functions.push_str(declaration)

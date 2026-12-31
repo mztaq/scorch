@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.flow
+
+// The browser already owns each fetch future. Reserve an entire batch
+// without creating Dispatch payloads or sending scopes back to the host.
+priv fn Scheduler.reserve(mut s: Scheduler, now: u64) -> bool {
+    let changed = false
+    loop {
+        let .Some((item, pos)) = start_next(mut s, now) else { break }
+        let scope = s.windows.keys_view()[pos.window].clone()
+        s.running.insert(item.id, Running { scope: move scope, reserved: true })
+        changed = true
+    }
+    changed
+}
+
+priv fn Scheduler.claim(mut s: Scheduler, id: u64) -> bool {
+    let .Some(index) = s.running.index_of_opt(id) else { return false }
+    let slots = s.running.values_view_mut()
+    if !slots[index].reserved { return false }
+    slots[index].reserved = false
+    true
+}
+
+// Zero indicates an invalid handle. Bits 1 and 2 report new reservations
+// and whether the caller claimed one. MAX is never issued as a request ID.
+@export("ignite_gate_poll")
+pub fn poll_gate(handle: u64, now: u64, id: u64) -> u64 {
+    std.hot.try_with_box_mut<Scheduler, u64>(handle, { mut s =>
+        let status = if s.reserve(now) { 3u64 } else { 1u64 }
+        if id != std.u64.MAX && s.claim(id) { status | 4 } else { status }
+    }) ?? 0
+}
+
+// Event 4 withdraws only a pending waiter or its unclaimed grant.
+// An ordinary completion must own the slot. A stale or duplicate event
+// cannot release another transport or update the congestion window.
+priv fn Scheduler.release_slot(mut s: Scheduler, id: u64, event: u64) -> bool {
+    // A normal completion needs only one map probe. Restore the slot
+    // on an ownership mismatch before returning to the caller.
+    let .Some(slot) = s.running.remove(id) else {
+        return event == 4 && s.cancel(id)
+    }
+    if slot.reserved != (event == 4) {
+        s.running.insert(id, move slot)
+        return false
+    }
+    let result = match event {
+        0 => Outcome.Success
+        1 => Outcome.Congested
+        2 => Outcome.Failed
+        _ => Outcome.Cancelled
+    }
+    finish_running(mut s, slot.scope, result)
+}
+
+// Release and refill in one critical section. The host wakes waiters for
+// both a new reservation and newly available space in the pending queue.
+@export("ignite_gate_release")
+pub fn release_gate(handle: u64, id: u64, event: u64, now: u64) -> u64 {
+    if event > 4 { return 0 }
+    std.hot.try_with_box_mut<Scheduler, u64>(handle, { mut s =>
+        if !s.release_slot(id, event) { return 2 }
+        if s.queued() > 0 { let _ = s.reserve(now) }
+        1
+    }) ?? 0
+}

@@ -48,6 +48,14 @@ Servo still owns HTTP, security checks, partition identities, asynchronous
 waiters, cancellation acknowledgements and the request payloads. Assembly
 downloads run separately.
 
+The async gate in Blood reserves all eligible requests in one call. Each
+running entry records whether its waiter has claimed the slot. The browser
+does not need a second Rust map of dispatch payloads or a set of ready IDs.
+An accepted release immediately reserves available capacity for waiting
+requests. Tokio handles notification and each future still owns its permit.
+The standalone scheduler API retains the original dispatch payloads for
+callers that need the full scope and priority.
+
 Run both adapters against the same tests from the repository root with the
 [SDK installed](../crates/ignite-native/README.md#blood-backend).
 
@@ -72,7 +80,16 @@ Register each calling thread with `blood_thread_enter`, check
 - `ignite_flow_dispatch` returns the next eligible ID. A queued cancellation
   uses `ignite_flow_finish` event 4. For active requests use events 0 through
   3 for success, congestion, other failure and confirmed cancellation.
-- Operations return 1 on success, 2 for unavailable capacity or no match,
+- For the async browser gate, use `ignite_gate_poll` and `ignite_gate_release`
+  instead of dispatch and finish. Keep these two interfaces on separate
+  scheduler handles. Pass a monotonic time in milliseconds for each call.
+  Poll accepts a waiting ID or `u64::MAX` for no claimant. Zero is an error.
+  The result has bit 0 set on success, bit 1 when other waiters should wake
+  and bit 2 when the calling waiter owns the grant. Claim only once.
+- Gate release accepts events 0 through 3 for claimed permits. Event 4
+  withdraws a pending or reserved waiter and leaves claimed permits alone.
+  Wake waiters on a successful release, including a queued withdrawal.
+- Except for the poll bit flags, operations return 1 on success, 2 for unavailable capacity or no match,
   3 for exhausted IDs and 0 for invalid input or an unavailable handle.
   Only read output parameters on success. ID zero is valid.
 

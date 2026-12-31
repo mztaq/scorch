@@ -37,12 +37,16 @@ pub enum Outcome { Success, Congested, Failed, Cancelled }
 @derive(Copy, Eq)
 pub enum Admission { Granted(u64), Full, Exhausted }
 
+// An async waiter can disappear after a slot is reserved but before
+// it wakes up. Only an unclaimed reservation belongs to that waiter.
+priv struct Running { scope: Scope, reserved: bool }
+
 pub struct Scheduler {
     priv limits: Limits
     priv next_id: u64 = 0
     priv windows: Map<Scope, Window>
     priv waiting: Queue
-    priv running: Map<u64, Scope>
+    priv running: Map<u64, Running>
 }
 
 pub fn Scheduler.new(limits: Limits) -> Option<Scheduler> {
@@ -75,7 +79,7 @@ pub fn Scheduler.admit(mut s: Scheduler, move scope: Scope) -> Admission {
     windows[index].active += 1
     let id = s.next_id
     s.next_id += 1
-    s.running.insert(id, move scope)
+    s.running.insert(id, Running { scope: move scope, reserved: false })
     .Granted(id)
 }
 
@@ -98,16 +102,21 @@ priv fn Scheduler.take(mut s: Scheduler, pos: Position) -> Pending {
     take_pending(mut s.waiting, mut windows[pos.window].lanes[pos.priority], pos)
 }
 
-pub fn Scheduler.dispatch(mut s: Scheduler, now: u64) -> Option<Request> {
+priv fn start_next(mut s: Scheduler, now: u64) -> Option<(Pending, Position)> {
     if s.queued() == 0 || s.active() >= s.limits.active { return .None }
     let .Some(pos) = choose_pending(s.waiting, s.windows.values_view(), now, s.limits.aging_ms) else {
         return .None
     }
     let item = s.take(pos)
-    let scope = s.windows.keys_view()[pos.window].clone()
     let windows = s.windows.values_view_mut()
     windows[pos.window].active += 1
-    s.running.insert(item.id, scope.clone())
+    .Some((item, pos))
+}
+
+pub fn Scheduler.dispatch(mut s: Scheduler, now: u64) -> Option<Request> {
+    let .Some((item, pos)) = start_next(mut s, now) else { return .None }
+    let scope = s.windows.keys_view()[pos.window].clone()
+    s.running.insert(item.id, Running { scope: scope.clone(), reserved: false })
     .Some(Request { id: item.id, scope: move scope, priority: pos.priority, since: item.since })
 }
 
@@ -145,7 +154,11 @@ priv fn acknowledge(mut window: Window, outcome: Outcome, limits: Limits) {
 // Only transport acknowledgement releases a running permit. A limit cut
 // affects future admissions and never cancels existing transfers.
 pub fn Scheduler.complete(mut s: Scheduler, id: u64, outcome: Outcome) -> bool {
-    let .Some(scope) = s.running.remove(id) else { return false }
+    let .Some(entry) = s.running.remove(id) else { return false }
+    finish_running(mut s, entry.scope, outcome)
+}
+
+priv fn finish_running(mut s: Scheduler, scope: Scope, outcome: Outcome) -> bool {
     // With no requests left the window will be discarded regardless of
     // outcome. Avoid a second scope lookup and a dead window update.
     if s.active() == 0 && s.queued() == 0 {

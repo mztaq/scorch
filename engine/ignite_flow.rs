@@ -2,12 +2,11 @@
 //! Experimental Servo HTTP request-admission adapter.
 //! The transport, fetch security checks and cache remain entirely owned by Servo.
 
-use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use http::Method;
-use ignite_network::{Config, EnqueueError, Outcome, Priority, RequestId, Scheduler, Scope};
+use ignite_network::{Config, EnqueueError, Gate, Outcome, Priority, RequestId, Scope};
 use net_traits::pub_domains::Site;
 use net_traits::request::{Destination, Request, RequestMode};
 use parking_lot::Mutex;
@@ -53,14 +52,9 @@ pub fn classify(request: &Request) -> Option<(Scope, Priority)> {
     ))
 }
 
-struct State {
-    scheduler: Scheduler,
-    ready: HashSet<RequestId>,
-}
-
 /// One gate per HttpState, keeping normal and private browsing separate.
 pub struct FlowGate {
-    state: Mutex<State>,
+    state: Mutex<Gate>,
     changed: Notify,
     epoch: Instant,
     recall: Option<Box<Mutex<ignite_predict::Recall>>>,
@@ -132,10 +126,7 @@ impl FlowGate {
 
     pub fn with_config(config: Config) -> Self {
         Self {
-            state: Mutex::new(State {
-                scheduler: Scheduler::new(config).expect("valid Flow configuration"),
-                ready: HashSet::new(),
-            }),
+            state: Mutex::new(Gate::new(config).expect("valid Flow configuration")),
             changed: Notify::new(),
             epoch: Instant::now(),
             recall: None,
@@ -146,16 +137,6 @@ impl FlowGate {
         self.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
     }
 
-    fn pump(&self, state: &mut State) -> bool {
-        let mut changed = false;
-        while state.scheduler.queued() != 0 {
-            let Some(dispatch) = state.scheduler.dispatch(self.now_ms()) else { break };
-            state.ready.insert(dispatch.id);
-            changed = true;
-        }
-        changed
-    }
-
     /// Wait for admission without blocking the async runtime. A full scheduler
     /// queue means backpressure; the caller's existing fetch future waits for
     /// space instead of dropping or starting an extra network request.
@@ -164,7 +145,7 @@ impl FlowGate {
         let started = BENCHMARK.get_or_init(|| {
             std::env::var_os("SCORCH_BENCH_FLOW").is_some_and(|v| v == "1")
         }).then(Instant::now);
-        let direct = self.state.lock().scheduler.try_admit(scope);
+        let direct = self.state.lock().try_admit(scope);
         let scope = match direct {
             Ok(id) => return Some(self.permit(id, started)),
             Err(scope) => scope,
@@ -181,7 +162,7 @@ impl FlowGate {
             let granted = {
                 let mut state = self.state.lock();
                 if registration.id.is_none() {
-                    match state.scheduler.enqueue(scope.clone(), priority, self.now_ms()) {
+                    match state.enqueue(&scope, priority, self.now_ms()) {
                         Ok(id) => registration.id = Some(id),
                         Err(EnqueueError::QueueFull) => {},
                         // Exhaustion cannot be reached in a practical browser
@@ -189,10 +170,11 @@ impl FlowGate {
                         Err(EnqueueError::IdExhausted) => return None,
                     }
                 }
-                if self.pump(&mut state) {
+                let (wake, claimed) = state.poll(self.now_ms(), registration.id);
+                if wake {
                     self.changed.notify_waiters();
                 }
-                registration.id.is_some_and(|id| state.ready.remove(&id))
+                claimed
             };
             if granted {
                 return Some(self.permit(registration.id.take().expect("granted request"), started));
@@ -208,22 +190,15 @@ impl FlowGate {
         Permit { gate: self.clone(), id: Some(id) }
     }
 
-    fn release(&self, id: RequestId, outcome: Outcome, waiting: bool) {
-        let mut state = self.state.lock();
-        if waiting && state.scheduler.cancel_queued(id) {
-            // The pending request never started.
-        } else {
-            state.ready.remove(&id);
-            state.scheduler.complete(id, outcome);
+    fn release(&self, id: RequestId, outcome: Option<Outcome>) {
+        if self.state.lock().release(id, outcome, self.now_ms()) {
+            self.changed.notify_waiters();
         }
-        self.pump(&mut state);
-        self.changed.notify_waiters();
     }
 
-    /// Counts for integration tests; no origin or URL data is exposed.
+    /// Counts for integration tests. No origin or URL data is exposed.
     pub fn counts(&self) -> (usize, usize) {
-        let state = self.state.lock();
-        (state.scheduler.in_flight(), state.scheduler.queued())
+        self.state.lock().counts()
     }
 }
 
@@ -237,7 +212,7 @@ struct Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         if let Some(id) = self.id.take() {
-            self.gate.release(id, Outcome::Cancelled, true);
+            self.gate.release(id, None);
         }
     }
 }
@@ -252,7 +227,7 @@ pub struct Permit {
 impl Permit {
     pub fn finish(mut self, outcome: Outcome) {
         if let Some(id) = self.id.take() {
-            self.gate.release(id, outcome, false);
+            self.gate.release(id, Some(outcome));
         }
     }
 }
@@ -260,7 +235,7 @@ impl Permit {
 impl Drop for Permit {
     fn drop(&mut self) {
         if let Some(id) = self.id.take() {
-            self.gate.release(id, Outcome::OtherFailure, false);
+            self.gate.release(id, Some(Outcome::OtherFailure));
         }
     }
 }
