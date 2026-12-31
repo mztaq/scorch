@@ -104,6 +104,7 @@ pub fn rgb_in_place(mut pixels: [u8]) -> bool {
 @export("ignite_transform")
 pub fn transform(mut pixels: [u8], mode: u8, flags: u8) -> u64 {
     if pixels.len() % 4 != 0 || mode > 2 || flags > 3 { return INVALID }
+    if mode == 1 && flags == 0 && pixels.len() % 32 == 0 { return associate_blocks(mut pixels) }
     let swap = (flags & 1) != 0
     let solid = (flags & 2) != 0
     let result = OPAQUE

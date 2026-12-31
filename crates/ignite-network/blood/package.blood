@@ -2,6 +2,6 @@ Package {
     name: "flow_model"
     src: "."
     entry: "flow_model.main"
-    caps: [.Stdio]
+    caps: [.Stdio, .Clock]
     deps: [Dep { name: "ignite", allow_ffi: true }]
 }

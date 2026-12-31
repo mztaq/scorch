@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.pixels
+
+// Two independent 16-bit products fit in each 32-bit lane. The largest
+// intermediate is 255*255 + 128 + 254, so neither half carries into the
+// next. This is exact nearest rounding for division by 255.
+@inline(always) @overflow(wrap)
+priv fn scale_pair(channels: simd<u32, 4>, alpha: simd<u32, 4>) -> simd<u32, 4> {
+    let mask = std.simd.u32x4.splat(0x00ff00ff)
+    let t = channels * alpha + std.simd.u32x4.splat(0x00800080)
+    let high = (t >> 8) & mask
+    ((t + high) >> 8) & mask
+}
+
+@inline(always)
+priv fn scale_four(rgba: simd<u32, 4>) -> simd<u32, 4> {
+    let alpha = rgba >> 24
+    let rb = rgba & std.simd.u32x4.splat(0x00ff00ff)
+    // Pair green with 255. Scaling this constant restores source alpha.
+    let ga = ((rgba >> 8) & std.simd.u32x4.splat(255)) | std.simd.u32x4.splat(0x00ff0000)
+    scale_pair(rb, alpha) | (scale_pair(ga, alpha) << 8)
+}
+
+// Only complete eight-pixel blocks reach this path. Skip writes for
+// opaque blocks and clear fully transparent blocks without multiplying.
+priv fn associate_blocks(mut data: [u8]) -> u64 {
+    let mask = std.simd.u32x4.splat(0xff000000)
+    let zero = std.simd.u32x4.splat(0)
+    let status = 2u64
+    for i in 0..(data.len() / 32) {
+        let base = i * 32
+        let a = std.simd.u32x4.load(data, base)
+        let b = std.simd.u32x4.load(data, base + 16)
+        if std.simd.boolx4.all(((a & b) & mask) == mask) { continue }
+        status = 1
+        if std.simd.boolx4.all(((a | b) & mask) == zero) {
+            std.simd.u32x4.store(zero, mut data, base)
+            std.simd.u32x4.store(zero, mut data, base + 16)
+        } else {
+            std.simd.u32x4.store(scale_four(a), mut data, base)
+            std.simd.u32x4.store(scale_four(b), mut data, base + 16)
+        }
+    }
+    status
+}

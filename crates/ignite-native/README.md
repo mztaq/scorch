@@ -46,6 +46,10 @@ in Rust. The assembly download helper is independent.
   vertical flips and exact 2× resampling. These operations prefer the
   existing assembly path where one is available. The PNG kernels have
   AVX2 and Blood implementations.
+- Without a matching assembly kernel, Blood premultiplies eight RGBA8
+  pixels per block with two 128-bit vectors. Opaque blocks skip the store.
+  Fully transparent blocks skip the color conversion. The scalar path
+  handles other transform modes and partial blocks.
 - The adapter borrows Rust slices synchronously. Each thread registers once
   with Blood, checks the trap status after each export and unregisters at exit.
   The SDK writes `ignite.h` in Cargo's output directory. The [Blood
@@ -89,3 +93,29 @@ block and exception lists. Recall takes a host-keyed fingerprint of partition,
 origin, kind and URL. Only pass eligible public, unauthenticated requests.
 A private context receives no Recall handle. Keep Flow and Recall handles separate across
 browsing contexts. Recall stores fingerprints and timestamps only.
+
+### Scheduling and image measurements
+
+Each partition and origin pair has four priority queues. With monotonic
+arrival times, the first pending request in each queue has aged at least
+as much as any later request in that queue. Flow inspects those heads
+across eligible origins and breaks ties by request ID. A backwards arrival
+timestamp switches only the affected queue to a full scan until it has
+at most one member. Cancelled and dispatched entries return their slots
+to a shared pool bounded by the configured queue limit. Direct admission
+still waits behind any queued request.
+
+Run the measurements from the repository root with the pinned SDK on PATH.
+
+```sh
+(cd crates && blood run --offline --release flow_bench.main)
+SCORCH_BLOOD=1 cargo run --release -p ignite-render --no-default-features --example rgba
+```
+
+The first command prints nanoseconds per submitted request and a dispatch
+order checksum. It times the scheduler, including admission, completion,
+and cancellation where applicable. Each run starts with an empty scheduler.
+Compare checksums before comparing times. The second command disables
+handwritten assembly to isolate portable conversion. It checks pixel bytes
+and opacity against the scalar decoder and times the conversion of 1080p
+buffers. Neither measurement includes page loading or network transfer.

@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace flow_bench
+
+// Exercise the Blood scheduler behind the transport. No sockets, network
+// latency, WebDriver, or browser startup are part of these timings.
+priv struct Load {
+    label: str
+    requests: u64
+    origins: u64
+    rounds: u64
+    direct: bool = false
+    cancel: bool = false
+}
+
+priv fn require_ok(ok: bool) fails { std.Malformed } {
+    if !ok { fail std.Malformed { at: 0 } }
+}
+
+priv fn run(mut scheduler: ignite.flow.Scheduler, load: Load, names: Vec<str>) -> u64 fails { std.Malformed } {
+    let top = "https://page.example"
+    let digest = 0u64
+    for round in 0..load.rounds {
+        let start = round * load.requests
+        let time = round * 2000
+        let admitted = 0u64
+        for i in 0..load.requests {
+            let scope = ignite.flow.Scope { partition: top.clone(), origin: names[i % load.origins].clone() }
+            let result = if load.direct {
+                scheduler.admit(move scope)
+            } else {
+                scheduler.enqueue(move scope, (i * 7 + i / 5) % 4, time + i)
+            }
+            let id = start + i
+            require_ok(result == .Granted(id))?
+            if load.direct {
+                require_ok(scheduler.complete(id, .Success))?
+            } else if load.cancel && i % 7 == 0 {
+                require_ok(scheduler.cancel(id))?
+            } else {
+                admitted += 1
+            }
+        }
+        let completed = 0u64
+        let batch = Vec.new<u64>()
+        while completed < admitted {
+            let now = time + load.requests + completed * 2
+            batch.clear()
+            while scheduler.dispatch(now) is .Some(item) {
+                let id = item.id
+                require_ok(id >= start && id < start + load.requests)?
+                digest += (id - start + 1) * (completed + batch.len() + 1)
+                batch.push(id)
+            }
+            require_ok(!batch.is_empty())?
+            for id in batch {
+                let event = if load.cancel && id % 13 == 0 { ignite.flow.Outcome.Congested } else { ignite.flow.Outcome.Success }
+                require_ok(scheduler.complete(id, event))?
+                completed += 1
+            }
+        }
+    }
+    digest
+}
+
+priv fn measure(load: Load) needs { std.sys.Clock, std.sys.Stdio }
+    fails { std.Malformed, std.sys.IoError } {
+    let names = Vec.new<str>()
+    for i in 0..load.origins { names.push("https://cdn-$i.example:443") }
+    let .Some(scheduler) = ignite.flow.Scheduler.new(ignite.flow.Limits { initial: 16, maximum: 24 }) else {
+        fail std.Malformed { at: 0 }
+    }
+    let before = std.sys.Clock.now()
+    let digest = run(mut scheduler, load, names)?
+    let elapsed = std.sys.Clock.now() - before
+    require_ok(scheduler.queued() == 0 && scheduler.active() == 0)?
+    let ns = elapsed / (load.requests * load.rounds)
+    std.sys.Stdio.write_out("${load.label},$ns,$digest\n")?
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    std.sys.Stdio.write_out("workload,ns_per_request,order_checksum\n")?
+    measure(Load { label: "direct", requests: 1, origins: 1, rounds: 20000, direct: true })?
+    measure(Load { label: "small", requests: 8, origins: 2, rounds: 1000 })?
+    measure(Load { label: "page", requests: 64, origins: 8, rounds: 100 })?
+    measure(Load { label: "single_origin", requests: 256, origins: 1, rounds: 10 })?
+    measure(Load { label: "many_origins", requests: 256, origins: 128, rounds: 10 })?
+    measure(Load { label: "cancel_and_backoff", requests: 1024, origins: 4, rounds: 3, cancel: true })?
+}

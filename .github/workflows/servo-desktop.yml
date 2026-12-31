@@ -129,6 +129,7 @@ jobs:
             blood test --offline --release
             blood test --offline --release --seeds 64
             blood run --offline --release flow_model.main
+            blood run --offline --release flow_bench.main
           )
           rustup toolchain install stable --profile minimal --component rustfmt
           rustfmt +stable --edition 2021 --check crates/ignite-native/src/blood.rs

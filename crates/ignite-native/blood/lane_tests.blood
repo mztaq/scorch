@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.flow
+
+// Slow independent oracle. Scan every pending entry and apply each
+// promotion separately. IDs stay sorted here, even after cancellation.
+@derive(Copy)
+priv struct ModelItem {
+    id: u64
+    site: u64
+    priority: u64
+    since: u64
+}
+
+@derive(Copy)
+priv struct ModelWindow {
+    limit: u64 = 2
+    outstanding: u64 = 0
+    inflight: u64 = 0
+    successes: u64 = 0
+}
+
+priv fn test_scope(key: u64) -> Scope {
+    Scope { partition: "page-${key / 3}", origin: "https://cdn-${key % 3}.example" }
+}
+
+priv fn expected(wait: [ModelItem], windows: [ModelWindow], now: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let rank = 4u64
+    for i in 0..wait.len() {
+        let item = wait[i]
+        let window = windows[item.site]
+        if window.inflight >= window.limit { continue }
+        let elapsed = std.num.max(item.since, now) - item.since
+        let current = item.priority
+        for promote in 1..(item.priority + 1) {
+            if elapsed >= 100 * promote { current -= 1 }
+        }
+        if current < rank {
+            rank = current
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+priv fn model_finish(mut w: ModelWindow, event: Outcome) {
+    w.inflight -= 1
+    w.outstanding -= 1
+    if w.outstanding == 0 {
+        w = ModelWindow {}
+        return
+    }
+    match event {
+        .Congested => {
+            w.limit = std.num.max(1u64, w.limit / 2)
+            w.successes = 0
+        }
+        .Success => {
+            w.successes += 1
+            if w.successes == w.limit {
+                w.successes = 0
+                if w.limit < 4 { w.limit += 1 }
+            }
+        }
+        .Failed => { w.successes = 0 }
+        .Cancelled => {}
+    }
+}
+
+test "indexed selection matches a full scan across partitions and clock jumps" (seed: u64, mut tape: std.Tape) {
+    let s = Scheduler.new(Limits { active: 8, queued: 64, initial: 2, maximum: 4, aging_ms: 100 }).get()?
+    let model = Vec.filled<ModelWindow>(6, ModelWindow {})
+    let waiting = Vec.new<ModelItem>()
+    let live = Vec.new<ModelItem>()
+    let next = 0u64
+    for step in 0..512 {
+        let site = tape.pick(6)
+        let now = match tape.pick(6) {
+            0 => std.u64.MAX
+            1 => tape.pick(1000)
+            _ => step * 7
+        }
+        let action = tape.pick(10)
+        if action < 4 {
+            let priority = tape.pick(4)
+            let admission = s.enqueue(test_scope(site), priority, now)
+            if waiting.len() == 64 {
+                assert admission == .Full
+            } else {
+                assert admission == .Granted(next)
+                waiting.push(ModelItem { id: next, site, priority, since: now })
+                model[site].outstanding += 1
+                next += 1
+            }
+        } else if action < 7 {
+            let choice = if live.len() == 8 { Option<u64>.None } else { expected(waiting, model, now) }
+            let result = s.dispatch(now)
+            if choice is .Some(at) {
+                let item = waiting.remove_copy(at)?
+                let request = result.get()?
+                assert request.id == item.id && request.scope == test_scope(item.site)
+                assert request.priority == item.priority && request.since == item.since
+                model[item.site].inflight += 1
+                live.push(item)
+            } else {
+                assert result.is_none()
+            }
+        } else if action == 7 && !waiting.is_empty() {
+            let item = waiting.remove_copy(tape.pick(waiting.len()))?
+            assert s.cancel(item.id)
+            assert !s.cancel(item.id)
+            model[item.site].outstanding -= 1
+            if model[item.site].outstanding == 0 { model[item.site] = ModelWindow {} }
+        } else if !live.is_empty() {
+            let item = live.swap_remove(tape.pick(live.len()))?
+            let outcome = match tape.pick(6) {
+                0 => Outcome.Congested
+                1 => Outcome.Failed
+                2 => Outcome.Cancelled
+                _ => Outcome.Success
+            }
+            assert s.complete(item.id, outcome)
+            assert !s.complete(item.id, outcome)
+            model_finish(mut model[item.site], outcome)
+        }
+        assert s.active() == live.len() && s.queued() == waiting.len()
+        assert s.waiting.slots.len() <= 64
+        for k in 0..model.len() {
+            let limit = s.limit(test_scope(k))
+            if model[k].outstanding == 0 { assert limit.is_none() }
+            else { assert limit == .Some(model[k].limit) }
+        }
+    }
+    for item in waiting { assert s.cancel(item.id) }
+    for item in live { assert s.complete(item.id, .Cancelled) }
+    assert s.windows.len() == 0 && s.active() == 0 && s.queued() == 0
+}
+
+test "out of order timestamps allow a middle request to win and its slot to be reused" {
+    let s = Scheduler.new(Limits { aging_ms: 10 }).get()?
+    assert s.enqueue(test_scope(0), 3, 40) == .Granted(0)
+    assert s.enqueue(test_scope(0), 3, 1) == .Granted(1)
+    assert s.enqueue(test_scope(0), 3, 32) == .Granted(2)
+    assert s.dispatch(41).get()?.id == 1
+    assert s.enqueue(test_scope(1), 0, 42) == .Granted(3)
+    assert s.waiting.slots.len() == 3
+    assert s.dispatch(42).get()?.id == 3
+    assert s.dispatch(42).get()?.id == 2
+    assert s.dispatch(42).get()?.id == 0
+}
+
+test "removing head middle tail and entire windows preserves every surviving link" {
+    let s = Scheduler.new(Limits { queued: 8 }).get()?
+    for cycle in 0..64 {
+        let base = 8 * cycle
+        for i in 0..8 {
+            let key = if i == 0 { 1u64 } else { 2u64 }
+            assert s.enqueue(test_scope(key), 1, i) == .Granted(base + i)
+        }
+        for i in [0u64, 4u64, 7u64, 1u64] { assert s.cancel(base + i) }
+        assert s.limit(test_scope(1)).is_none()
+        for i in [2u64, 3u64, 5u64, 6u64] {
+            let dispatched = s.dispatch(10).get()?
+            assert dispatched.id == base + i && dispatched.scope == test_scope(2)
+            assert s.complete(dispatched.id, .Success)
+        }
+        assert s.windows.len() == 0 && s.waiting.slots.len() == 8
+    }
+}
+
+test "last usable request ID survives full aging and cannot be issued twice" {
+    let s = Scheduler.new(Limits { aging_ms: 1 }).get()?
+    s.next_id = std.u64.MAX - 1
+    assert s.enqueue(test_scope(0), 3, 0) == .Granted(std.u64.MAX - 1)
+    assert s.enqueue(test_scope(1), 0, 0) == .Exhausted
+    assert s.dispatch(std.u64.MAX).get()?.id == std.u64.MAX - 1
+    assert s.complete(std.u64.MAX - 1, .Success)
+    assert s.admit(test_scope(0)) == .Exhausted
+    assert s.windows.len() == 0
+}
