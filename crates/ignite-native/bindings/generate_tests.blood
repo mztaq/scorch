@@ -72,7 +72,7 @@ test "image bridge pairs slices and routes the call through trap checking" {
     let header = "extern bool ignite_half(const uint8_t *src_ptr, size_t src_len, uint8_t *dst_ptr, size_t dst_len, uint64_t width);"
     let output = generate(header)?
     assert std.text.contains(output, "fn ignite_half(p0: &[u8], p2: &mut [u8], p4: usize) -> bool")
-    assert std.text.contains(output, "super::call(|| unsafe")
+    assert std.text.contains(output, "call(|| unsafe")
     assert std.text.contains(output, "p0.as_ptr(), p0.len(), p2.as_mut_ptr(), p2.len(), p4 as u64")
 }
 

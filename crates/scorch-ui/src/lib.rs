@@ -10,8 +10,8 @@ mod shell;
 pub use filter::Filter;
 #[cfg(ignite_blood)]
 pub use ignite_native::portable::{
-    matches_domain, DesktopAction, Transfer, TransferEvent, Window, WindowEvent, MAX_ACTIVE,
-    MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+    launcher, matches_domain, DesktopAction, Transfer, TransferEvent, Window, WindowEvent,
+    MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 #[cfg(ignite_blood)]
 pub use shell::shell_url;
@@ -150,7 +150,7 @@ mod desktop_bridge {
     use super::*;
 
     #[test]
-    fn settings_and_ticket_reads_are_bounded_and_private_settings_skip_disk() {
+    fn private_settings_skip_disk_and_regular_reads_are_bounded() {
         use std::fs;
         let root = std::env::temp_dir().join(format!("scorch-settings-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
@@ -192,20 +192,47 @@ mod desktop_bridge {
         }
         fs::write(&path, oversized).unwrap();
         assert!(Window::load_settings(name, false).is_empty());
-        let ticket = dir.join("paused");
-        let mut bytes = [0u8; 12320];
-        bytes[..6].copy_from_slice(b"sample");
-        fs::write(&ticket, &bytes[..4096]).unwrap();
-        assert!(Window::destination(&ticket).is_none());
-        fs::write(&ticket, bytes).unwrap();
-        assert_eq!(Window::destination(&ticket), Some("sample".into()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn launcher_restores_only_complete_unambiguous_records() {
+        use launcher as plan;
+        use std::fs;
+        let folder = std::env::temp_dir().join(format!("job-scorch-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let dir = folder.as_os_str().as_encoded_bytes();
+        let paused = folder.join("paused");
+        let running = folder.join("running");
+        let output = folder.join("file.bin");
+        let path = output.as_os_str().as_encoded_bytes();
+        let mut bytes = [0; 12320];
+        bytes[..path.len()].copy_from_slice(path);
+        let mut dest = [0; plan::DEST_SIZE];
+        fs::write(&paused, &bytes[..4096]).unwrap();
+        assert_eq!(plan::restore(dir, 0, &mut dest), plan::SKIP);
+        fs::write(&paused, bytes).unwrap();
+        assert_eq!(plan::restore(dir, 0, &mut dest), plan::HOLD);
+        assert_eq!(&dest[..path.len()], path);
+        assert_eq!(plan::ticket(dir, plan::CLAIM), plan::PAUSED);
+        assert_eq!(plan::restore(dir, 0, &mut dest), plan::RECOVER);
+        assert_eq!(plan::restore(dir, MAX_ACTIVE, &mut dest), plan::STOPPED);
+        assert_eq!(plan::ticket(dir, plan::PARK), plan::RUNNING);
+        fs::write(&running, b"conflict").unwrap();
+        assert_eq!(plan::ticket(dir, plan::CLAIM), plan::INVALID);
+        assert_eq!(fs::read(&running).unwrap(), b"conflict");
+        assert_eq!(fs::read(&paused).unwrap(), bytes);
+        fs::remove_file(&running).unwrap();
+        fs::write(&output, b"already saved").unwrap();
+        assert_eq!(plan::restore(dir, 0, &mut dest), plan::SKIP);
         #[cfg(unix)]
         {
-            let link = dir.join("running");
-            std::os::unix::fs::symlink(&ticket, &link).unwrap();
-            assert!(Window::destination(&link).is_none());
+            fs::remove_file(&output).unwrap();
+            fs::rename(&paused, &output).unwrap();
+            std::os::unix::fs::symlink(&output, &paused).unwrap();
+            assert_eq!(plan::ticket(dir, plan::CLAIM), plan::INVALID);
         }
-        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -222,7 +249,9 @@ mod desktop_bridge {
             b"START 8 0"
         ));
         let mut buf = [0; 256];
-        let json = std::str::from_utf8(Window::snapshot(&job, &mut buf)).unwrap();
+        let n = launcher::snapshot(&job, 7, b"hidden/file.bin", b"", &mut buf);
+        let json = std::str::from_utf8(&buf[..n as usize]).unwrap();
+        assert!(json.contains(r#""name":"file.bin""#) && !json.contains("hidden"));
         assert!(json.contains(r#""lanes":"8""#) && json.contains(r#""resumable":false"#));
         assert!(Window::transfer(&mut job, TransferEvent::Stopped, b""));
         assert!(!Window::transfer(&mut job, TransferEvent::Line, b"RETRY"));

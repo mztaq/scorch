@@ -24,7 +24,7 @@ test "status changes are atomic, retries clear stale speed and stopped jobs igno
     assert event(mut job, SAVED, "")
     assert !event(mut job, LINE, "RETRY")
     let buf = Vec.filled<u8>(256, 0)
-    let n = snapshot(job, mut buf.view_of_mut())
+    let n = snapshot(job, 9, "file.bin", false, mut buf.view_of_mut())
     assert n > 0 && std.bytes.starts_with(buf.view_of(), "{\"state\":\"Saved\",\"active\":false")
 }
 

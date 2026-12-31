@@ -34,20 +34,17 @@ priv fn destination(header: [u8]) -> u64 {
 
 // Read only the destination, never the checkpoint URL or identity fields.
 // Check the handle we actually opened so a replaced ticket cannot redirect a read.
-@export("ignite_ticket_path")
-pub fn ticket(path: [u8], mut out: [u8]) -> u64 {
+pub fn ticket(path: [u8], mut out: [u8]) -> u64 needs { std.sys.Fs } {
     let file = std.path.OsPath.from_bytes(path)
     if !file.is_absolute() || std.bytes.find_byte(path, 0, path.len, 0) < path.len { return 0 }
-    provide { std.sys.SystemFs } {
-        let fd = std.sys.Fs.open_os(file, .ReadNonBlockNoFollow) ?? { return 0 }
-        defer { let _ = try std.sys.Fs.close(move fd) }
-        let info = std.sys.Fs.stat_fd(fd) ?? { return 0 }
-        if !(info.kind is .File) || info.len != TICKET_SIZE { return 0 }
-        let header = std.sys.Fs.read_exact_at(fd, 0, DEST_SIZE) ?? { return 0 }
-        let n = destination(header.view_of())
-        if n == 0 || n > out.len { return 0 }
-        return std.slice.copy_bytes(mut out[0..n], header.view_of()[0..n])
-    }
+    let fd = std.sys.Fs.open_os(file, .ReadNonBlockNoFollow) ?? { return 0 }
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    let info = std.sys.Fs.stat_fd(fd) ?? { return 0 }
+    if !(info.kind is .File) || info.len != TICKET_SIZE { return 0 }
+    let header = std.sys.Fs.read_exact_at(fd, 0, DEST_SIZE) ?? { return 0 }
+    let n = destination(header.view_of())
+    if n == 0 || n > out.len { return 0 }
+    return std.slice.copy_bytes(mut out[0..n], header.view_of()[0..n])
 }
 
 priv fn active(code: u64) -> bool {
@@ -111,8 +108,7 @@ pub fn event(mut job: [u64], action: u8, line: [u8]) -> bool {
     true
 }
 
-@export("ignite_transfer_snapshot")
-pub fn snapshot(job: [u64], mut out: [u8]) -> u64 {
+pub fn snapshot(job: [u64], id: u64, filename: str, registered: bool, mut out: [u8]) -> u64 {
     if job.len != WORDS { return 0 }
     let name = match job[STATE] {
         0 => "Paused"
@@ -135,6 +131,9 @@ pub fn snapshot(job: [u64], mut out: [u8]) -> u64 {
     else { w.field_u64("eta", job[ETA]) }
     if job[LANES] > 0 { w.field_str("lanes", "${job[LANES]}") }
     if job[RESUME] != 0 { w.field_bool("resumable", job[RESUME] == 1) }
+    w.field_u64("id", id)
+    w.field_str("name", filename)
+    w.field_bool("registered", registered)
     w.end_object()
     let data = w.finish_bytes()
     if data.len() > out.len { return 0 }

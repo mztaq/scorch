@@ -49,21 +49,6 @@ impl Window {
         ffi::ignite_transfer_event(job, event as u8, line)
     }
 
-    pub fn snapshot<'a>(job: &Transfer, buffer: &'a mut [u8]) -> &'a [u8] {
-        let n = ffi::ignite_transfer_snapshot(job, buffer) as usize;
-        &buffer[..n]
-    }
-
-    pub fn destination(ticket: &std::path::Path) -> Option<std::path::PathBuf> {
-        let mut buf = [0; ffi::DEST_SIZE];
-        let n = ffi::ignite_ticket_path(ticket.as_os_str().as_encoded_bytes(), &mut buf) as usize;
-        (n > 0).then(|| {
-            std::str::from_utf8(&buf[..n])
-                .expect("Blood destination UTF-8")
-                .into()
-        })
-    }
-
     pub fn focus(&self) -> u64 {
         self.state.get()[0]
     }

@@ -23,7 +23,7 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-This checkout requires the `ignite-desktop-v2` ABI. Rebuild older bundles and
+This checkout requires the `ignite-launcher-v3` ABI. Rebuild older bundles and
 regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |
@@ -116,7 +116,12 @@ transfer rate, estimated time left when known and connection limit. Pause
 keeps progress. Cancel asks before deleting the verified partial files. Open
 folder opens the destination directory. Scorch never launches saved files.
 
-Regular windows restore running jobs on startup. Paused jobs stay paused.
+[Blood launcher policy](../crates/ignite-native/blood/launcher.blood) selects
+the bundled helper first, then a copy beside the browser. It checks the
+destination and controls pause, resume and automatic recovery. The native
+adapter owns dialogs, child process handles and pipes. Regular windows restore
+running jobs on startup. Paused jobs stay paused. Scorch skips ambiguous
+records with both a running and a paused ticket and leaves both files intact.
 Incognito uses a temporary job list and leaves user-selected files on disk.
 Use Resume file with an existing .scorch checkpoint for manual recovery.
 Checkpoints and job records contain URLs, including sensitive query strings.

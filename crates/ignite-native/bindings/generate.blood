@@ -161,7 +161,10 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
         if args[0] == "--tables" {
             write_policy_tables(mut output)?
         } else {
-            output.push_str(generate(std.sys.Fs.read_text(args[0])?)?)
+            let header = std.sys.Fs.read_text(args[0])?
+            output.push_str(generate(header)?)
+            output.push_str(runtime(header)?)
+            launch_constants(mut output)
             write_window_abi(mut output)
         }
         std.sys.Fs.write(args[1], output.into_vec())?

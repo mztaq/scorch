@@ -12,8 +12,8 @@ pub mod policies;
 #[path = "window.rs"]
 mod window;
 pub use ffi::{
-    DesktopAction, Transfer, TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD,
-    SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+    launcher, DesktopAction, Transfer, TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED,
+    MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 pub use window::Window;
 
@@ -21,33 +21,6 @@ mod ffi {
     include!(concat!(env!("OUT_DIR"), "/ignite.rs"));
 }
 use ffi::*;
-
-struct Registration;
-impl Drop for Registration {
-    fn drop(&mut self) {
-        // SAFETY: exactly once on the thread that entered the runtime.
-        unsafe { blood_thread_leave() }
-    }
-}
-
-thread_local! {
-    static THREAD: Registration = {
-        // SAFETY: no exports run until this thread has registered.
-        assert_eq!(unsafe { blood_thread_enter() }, 0, "Blood thread registration failed");
-        Registration
-    };
-}
-
-#[inline]
-fn call<T>(f: impl FnOnce() -> T) -> T {
-    THREAD.with(|_| {
-        let value = f();
-        // SAFETY: read the thread-local trap before another export resets it.
-        // A trap's zero sentinel must never be interpreted as a valid result.
-        assert_eq!(unsafe { blood_last_trap_code() }, 0, "Ignite Blood trap");
-        value
-    })
-}
 
 // SAFETY for all slice calls below: pointers and lengths come from live
 // borrows for a synchronous call. Exports keep no references. Output slices

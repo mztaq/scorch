@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Process and window controls only. scorch-get owns the transfer and journal.
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
-use scorch_ui::{DesktopAction as Action, MAX_ACTIVE, MAX_RESTORED, Transfer, TransferEvent, Window};
-use serde_json::{Value, json};
+use scorch_ui::{launcher as plan, DesktopAction as Action, MAX_RESTORED, Transfer, TransferEvent, Window};
+use serde_json::Value;
 use url::Url;
 
 pub(super) fn incognito() -> io::Result<()> {
@@ -27,18 +27,18 @@ pub(super) fn incognito() -> io::Result<()> {
 // the transfer, ticket validation, checkpoints, byte counters and ETA.
 type ResultMsg<T> = Result<T, &'static str>;
 
+fn bytes(path: &Path) -> &[u8] {
+    path.as_os_str().as_encoded_bytes()
+}
+
 fn helper() -> ResultMsg<Command> {
     let exe = std::env::current_exe().map_err(|_| "Browser path unavailable")?;
     let home = exe.parent().ok_or("Browser directory unavailable")?;
-    let name = if cfg!(windows) { "scorch-get.exe" } else { "scorch-get" };
-    let resources = if cfg!(target_os = "macos") {
-        home.join("../Resources")
-    } else {
-        home.join("resources")
-    };
-    let path = [resources.join("scorch-get").join(name), home.join(name)]
-        .into_iter().find(|p| p.is_file()).ok_or("This build lacks the Scorch download helper")?;
-    let cmd = Command::new(path);
+    let mut suffix = [0; 128];
+    let n = plan::helper(bytes(home), &mut suffix) as usize;
+    let path = std::str::from_utf8(&suffix[..n]).ok().filter(|p| !p.is_empty())
+        .ok_or("This build lacks the Scorch download helper")?;
+    let cmd = Command::new(home.join(path));
     #[cfg(windows)]
     let cmd = {
         use std::os::windows::process::CommandExt;
@@ -67,43 +67,41 @@ impl Job {
         }
     }
 
+    fn registered(&self) -> bool {
+        matches!(plan::ticket(bytes(&self.folder), plan::INSPECT), plan::RUNNING | plan::PAUSED)
+    }
+
+    fn finish(&self, success: bool, reason: TransferEvent) -> bool {
+        if let Ok(mut job) = self.display.lock() && plan::finish(&mut *job, success, reason as u8) {
+            let _ = std::fs::remove_dir(&self.folder);
+            return true;
+        }
+        false
+    }
+
     fn reap(&mut self) {
         if let Some(child) = &mut self.child && let Ok(Some(status)) = child.try_wait() {
             self.child = None;
-            if status.success() {
-                self.update(TransferEvent::Saved);
-                let _ = std::fs::remove_dir(&self.folder);
-            } else {
-                self.update(TransferEvent::Stopped);
-            }
+            self.finish(status.success(), TransferEvent::Stopped);
         }
     }
 
-    fn stop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            if child.wait().is_ok_and(|s| s.success()) {
-                self.update(TransferEvent::Saved);
-                let _ = std::fs::remove_dir(&self.folder);
-            } else {
-                self.update(TransferEvent::Paused);
-            }
-        }
+    fn stop(&mut self) -> bool {
+        let Some(mut child) = self.child.take() else { return false };
+        let _ = child.kill();
+        self.finish(child.wait().is_ok_and(|s| s.success()), TransferEvent::Paused)
     }
 
     fn start(&mut self, mode: &str, url: Option<Url>) -> ResultMsg<()> {
-        if self.child.is_some() { return Err("Already running"); }
-        let ticket = self.folder.join("running");
-        let paused = self.folder.join("paused");
         let mut cmd = helper()?;
-        let was_paused = paused.is_file();
-        if was_paused {
-            std::fs::rename(&paused, &ticket).map_err(|_| "Could not resume the paused job")?;
-        }
+        let ticket = self.folder.join("running");
+        let dir = bytes(&self.folder);
+        let previous = plan::ticket(dir, plan::CLAIM);
+        if previous == plan::INVALID { return Err("Could not claim the download record"); }
         let spawned = cmd.arg(mode).arg(&self.output).env("SCORCH_JOB", &ticket)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
         let Ok(mut child) = spawned else {
-            if was_paused { let _ = std::fs::rename(ticket, paused); }
+            if previous == plan::PAUSED { plan::ticket(dir, plan::PARK); }
             return Err("Could not start the Scorch download helper");
         };
         if let Some(mut pipe) = child.stdin.take() && let Some(url) = url &&
@@ -137,26 +135,32 @@ impl Job {
         Ok(())
     }
 
-    fn control(&mut self, op: Action) -> ResultMsg<()> {
-        let running = self.folder.join("running");
-        let paused = self.folder.join("paused");
-        match op {
-            Action::Folder => {
+    fn control(&mut self, op: Action, active: usize) -> ResultMsg<()> {
+        let state = plan::ticket(bytes(&self.folder), plan::INSPECT);
+        let step = plan::request(op as u8, active, self.child.is_some(), state);
+        match step {
+            plan::FOLDER => {
                 let dir = self.output.parent().ok_or("No containing folder")?;
-                let program = if cfg!(windows) { "explorer.exe" }
-                    else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+                let program = plan::OPENER;
                 let mut child = Command::new(program).arg(dir).spawn().map_err(|_| "Folder unavailable")?;
                 std::thread::spawn(move || { let _ = child.wait(); });
             }
-            Action::Continue => self.start("--recover", None)?,
-            Action::Pause | Action::Cancel => {
-                if !paused.is_file() && !running.is_file() { return Err("No saved checkpoint yet"); }
-                self.stop();
-                if running.is_file() {
-                    std::fs::rename(&running, &paused).map_err(|_| "Could not save pause state")?;
+            plan::CONTINUE => self.start(plan::RECOVER_MODE, None)?,
+            plan::LIMIT => return Err("Four transfers already running"),
+            plan::BUSY => return Err("Already running"),
+            plan::MISSING => return Err("No saved checkpoint yet"),
+            plan::CONFLICT => return Err("Cannot verify download record"),
+            plan::PAUSE | plan::CANCEL => {
+                // Completion may have removed the ticket while a pause was en route.
+                if self.stop() { return Ok(()); }
+                match plan::ticket(bytes(&self.folder), plan::PARK) {
+                    plan::INVALID => return Err("Could not save pause state"),
+                    plan::EMPTY => return Ok(()),
+                    _ => self.update(TransferEvent::Paused),
                 }
-                if op == Action::Cancel && paused.is_file() {
-                    let status = helper()?.arg("--cancel").arg(&self.output).env("SCORCH_JOB", paused)
+                if step == plan::CANCEL {
+                    let status = helper()?.arg(plan::CANCEL_MODE).arg(&self.output)
+                        .env("SCORCH_JOB", self.folder.join("paused"))
                         .stdout(Stdio::null()).status().map_err(|_| "Could not cancel")?;
                     if !status.success() { return Err("Could not verify the partial files. Kept them."); }
                     self.update(TransferEvent::Cancelled);
@@ -196,38 +200,34 @@ impl Launcher {
         let Some(entries) = self.root.as_ref().and_then(|p| std::fs::read_dir(p).ok()) else { return };
         for dir in entries.flatten() {
             if self.jobs.len() >= MAX_RESTORED { break; }
-            if !dir.file_type().is_ok_and(|t| t.is_dir()) ||
-                !dir.file_name().to_string_lossy().starts_with("job-") { continue; }
             let folder = dir.path();
-            let running = folder.join("running");
-            let paused = folder.join("paused");
-            let ticket = if paused.is_file() { &paused } else { &running };
-            let Some(path) = Window::destination(ticket) else { continue };
-            if !path.is_absolute() || path.exists() { continue; }
-            let mut job = Job::new(path, folder);
-            if ticket == &running && (!self.available() || job.start("--recover", None).is_err()) {
+            let mut buf = [0; plan::DEST_SIZE];
+            let step = plan::restore(bytes(&folder), self.active(), &mut buf);
+            if step == plan::SKIP { continue; }
+            let Ok(path) = std::ffi::CStr::from_bytes_until_nul(&buf) else { continue };
+            let Ok(name) = path.to_str() else { continue };
+            let mut job = Job::new(PathBuf::from(name), folder);
+            if step == plan::STOPPED || (step == plan::RECOVER && job.start(plan::RECOVER_MODE, None).is_err()) {
                 job.update(TransferEvent::Stopped);
             }
             self.jobs.push(job);
         }
     }
 
-    fn available(&self) -> bool {
-        self.jobs.iter().filter(|j| j.child.is_some()).count() < MAX_ACTIVE
+    fn active(&self) -> usize {
+        self.jobs.iter().filter(|j| j.child.is_some()).count()
     }
 
     pub(super) fn snapshot(&mut self) -> Value {
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(self.jobs.len());
+        let mut buffer = [0; plan::DISPLAY_SIZE];
         for (id, job) in self.jobs.iter_mut().enumerate() {
             job.reap();
             if let Ok(data) = job.display.lock().map(|status| *status) {
-                let mut buffer = [0; 256];
-                let Ok(mut item) = serde_json::from_slice::<Value>(Window::snapshot(&data, &mut buffer))
-                    else { continue };
-                item["name"] = json!(job.output.file_name().unwrap_or_default().to_string_lossy());
-                item["id"] = json!(id);
-                item["registered"] = json!(job.folder.join("running").is_file() || job.folder.join("paused").is_file());
-                items.push(item);
+                let n = plan::snapshot(&data, id, bytes(&job.output), bytes(&job.folder), &mut buffer);
+                if let Ok(item) = serde_json::from_slice::<Value>(&buffer[..n as usize]) {
+                    items.push(item);
+                }
             }
         }
         Value::Array(items)
@@ -235,42 +235,43 @@ impl Launcher {
 
     pub(super) fn control(&mut self, op: Action, id: Option<u64>) -> ResultMsg<()> {
         for job in &mut self.jobs { job.reap(); }
-        if op == Action::Continue && !self.available() { return Err("Four transfers already running"); }
+        let active = self.active();
         let job = id.and_then(|i| self.jobs.get_mut(i as usize)).ok_or("Unknown download")?;
-        job.control(op)
+        job.control(op, active)
     }
 
     pub(super) fn launch(&mut self, url: Option<Url>) -> ResultMsg<()> {
         for job in &mut self.jobs { job.reap(); }
-        if !self.available() { return Err("Four transfers already running"); }
+        let action = if url.is_some() { Action::Download } else { Action::Resume };
+        let step = plan::request(action as u8, self.active(), false, plan::EMPTY);
+        let mode = match step {
+            plan::START => plan::STDIN_MODE,
+            plan::RESUME => plan::RESUME_MODE,
+            _ => return Err("Four transfers already running"),
+        };
         let root = self.root.as_ref().ok_or("Download session unavailable")?;
         let mut dialog = rfd::FileDialog::new();
         if let Some(folder) = dirs::download_dir() { dialog = dialog.set_directory(folder); }
-        let output = if url.is_some() {
+        let selected = if step == plan::START {
             let Some(path) = dialog.set_title("Save download as").set_file_name("download.bin").save_file()
                 else { return Ok(()) };
             path
         } else {
             let Some(path) = dialog.set_title("Select your saved .scorch checkpoint")
                 .add_filter("Scorch checkpoint", &["scorch"]).pick_file() else { return Ok(()) };
-            if path.extension().and_then(|v| v.to_str()) != Some("scorch") {
-                return Err("Choose a .scorch file");
-            }
-            path.with_extension("")
+            path
         };
-        if !output.is_absolute() || output.exists() { return Err("Choose a new filename"); }
-        if output.to_str().is_none() || (cfg!(windows) && !output.as_os_str().to_string_lossy().is_ascii()) {
-            return Err("Choose a UTF-8 path, or ASCII on Windows");
-        }
-        if self.jobs.iter().any(|j| j.output == output && (j.child.is_some() ||
-            j.folder.join("paused").exists() || j.folder.join("running").exists())) {
+        let raw = bytes(&selected);
+        let n = plan::output(raw, step == plan::RESUME) as usize;
+        if n == 0 { return Err("Choose a new filename or a valid .scorch checkpoint"); }
+        let output = PathBuf::from(std::str::from_utf8(&raw[..n]).map_err(|_| "Invalid download path")?);
+        if self.jobs.iter().any(|j| j.output == output && (j.child.is_some() || j.registered())) {
             return Err("Use the controls on the existing download");
         }
         std::fs::create_dir_all(root).map_err(|_| "Cannot create the download session")?;
         let folder = tempfile::Builder::new().prefix("job-").tempdir_in(root)
             .map_err(|_| "Cannot create a download record")?.keep();
         let mut job = Job::new(output, folder);
-        let mode = if url.is_some() { "--stdin" } else { "--resume" };
         job.start(mode, url)?;
         self.jobs.push(job);
         Ok(())

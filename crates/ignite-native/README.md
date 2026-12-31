@@ -42,13 +42,17 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   Blood also clips layers to the viewport and calculates physical dimensions.
 - [Shell commands](blood/commands.blood) define actions, required IDs and link
   eligibility. Blood generates Rust action variants and event tags alongside the
-  slice bindings.
+  slice bindings. The [binding generator](bindings/launcher.blood) verifies
+  the three SDK runtime hooks before emitting the Rust per-thread registration
+  guard and trap checks. Older bundles require a rebuild.
 - [Settings](blood/settings.blood) handles bounded reads and atomic saves.
   Private windows bypass both operations. The Ignite package declares the
-  filesystem capability for settings and download ticket reads.
+  filesystem capability for settings, helper lookup and download job records.
 - [Transfer status](blood/transfer.blood) reads the destination from the open
   ticket, checks its type and length, and turns helper output into UI snapshots.
-  The host owns native dialogs, process handles and pipes. The assembly helper
+  [Launcher policy](blood/launcher.blood) resolves platform helpers, checks
+  destinations, plans recovery and transitions job tickets. The host owns
+  native dialogs, process handles and pipes. The assembly helper
   validates the checkpoint and manages all network and file transfers.
 - [Desktop filtering](blood/desktop.blood) checks ad and tracker host
   boundaries and data saver media extensions for eligible requests. The

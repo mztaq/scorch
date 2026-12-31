@@ -5,7 +5,7 @@ namespace ignite.commands
 // in this table. Bindings use the same ordering and ignore unknown tags.
 pub struct Action {
     pub name: str
-    verb: str
+    pub verb: str
     needs_id: bool
 }
 pub const ACTIONS: [Action; 19] = [

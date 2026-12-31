@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.launcher
+
+test "packaged helper paths and folder openers follow the target OS" {
+    let linux = platform(.Linux)
+    let windows = platform(.Windows)
+    let mac = platform(.MacOs)
+    assert linux.adjacent == "scorch-get" && linux.opener == "xdg-open"
+    assert windows.bundled == "resources/scorch-get/scorch-get.exe"
+    assert windows.adjacent == "scorch-get.exe" && windows.opener == "explorer.exe"
+    assert mac.bundled == "../Resources/scorch-get/scorch-get" && mac.opener == "open"
+}
+
+test "skip invalid tickets and keep paused jobs out of the active pool" {
+    assert recovery(EMPTY, 0) == SKIP
+    assert recovery(INVALID, 0) == SKIP
+    assert recovery(PAUSED, 0) == HOLD
+    assert recovery(RUNNING, 3) == RECOVER
+    assert recovery(RUNNING, 4) == STOPPED
+    assert recovery(PAUSED, 4) == HOLD
+}
+
+test "active limits apply to starts and resumes without blocking pause or cancel" {
+    let start = ignite.commands.command("download", false)
+    let resume = ignite.commands.command("resumeDownload", false)
+    let next = ignite.commands.command("continueDownload", true)
+    let cancel = ignite.commands.command("cancelDownload", true)
+    let pause = ignite.commands.command("pauseDownload", true)
+    assert request(start, 0, false, EMPTY) == START
+    assert request(resume, 0, false, EMPTY) == RESUME
+    assert request(start, 4, false, EMPTY) == LIMIT
+    assert request(resume, 4, false, EMPTY) == LIMIT
+    assert request(next, 4, false, PAUSED) == LIMIT
+    assert request(next, 1, true, RUNNING) == BUSY
+    assert request(next, 0, false, PAUSED) == CONTINUE
+    assert request(next, 0, false, EMPTY) == MISSING
+    assert request(cancel, 4, true, RUNNING) == CANCEL
+    assert request(cancel, 1, false, INVALID) == CONFLICT
+    assert request(pause, 4, true, RUNNING) == PAUSE
+    assert request(255, 0, false, EMPTY) == UNKNOWN
+}
+
+test "a successful completion wins a pause race and failed exits retain display state" {
+    let job = [0u64, 0, 0, 0, 0, 0, 0]
+    assert ignite.transfer.event(mut job, ignite.transfer.CONNECTING, "")
+    assert ignite.transfer.event(mut job, ignite.transfer.LINE, "STATS 40 100 5 12")
+    assert !finish(mut job, false, ignite.transfer.PAUSED)
+    assert job[0] == ignite.transfer.PAUSED.to_u64() && job[2] == 40
+    assert !finish(mut job, false, ignite.transfer.STOPPED)
+    assert job[0] == ignite.transfer.STOPPED.to_u64()
+    assert finish(mut job, true, ignite.transfer.PAUSED)
+    assert job[0] == ignite.transfer.SAVED.to_u64()
+}
