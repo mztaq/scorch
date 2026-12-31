@@ -1,7 +1,7 @@
 diff --git a/Cargo.lock b/Cargo.lock
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -4488,4 +4488,64 @@ dependencies = [
+@@ -4488,4 +4488,71 @@ dependencies = [
  ]
  
 +[[package]]
@@ -64,15 +64,22 @@ diff --git a/Cargo.lock b/Cargo.lock
 + "ignite-native",
 +]
 +
++[[package]]
++name = "scorch-ui"
++version = "0.1.0"
++dependencies = [
++ "ignite-native",
++]
++
  [[package]]
  name = "image"
-@@ -8352,4 +8412,5 @@ dependencies = [
+@@ -8352,4 +8419,5 @@ dependencies = [
   "accesskit",
   "crossbeam-channel",
 + "ignite-native",
   "ipc-channel",
   "libc",
-@@ -9212,4 +9273,9 @@ name = "servo-net"
+@@ -9212,4 +9280,9 @@ name = "servo-net"
  version = "0.9.0"
  dependencies = [
 + "scorch-shields",
@@ -82,13 +89,13 @@ diff --git a/Cargo.lock b/Cargo.lock
 + "ignite-graph",
   "async-compression",
   "async-recursion",
-@@ -9233,4 +9299,5 @@ dependencies = [
+@@ -9233,4 +9306,5 @@ dependencies = [
   "hyper-rustls",
   "hyper-util",
 + "ignite-network",
   "imsz",
   "ipc-channel",
-@@ -9340,4 +9407,7 @@ name = "servo-paint"
+@@ -9340,4 +9414,7 @@ name = "servo-paint"
  version = "0.9.0"
  dependencies = [
 + "ignite-core",
@@ -96,13 +103,13 @@ diff --git a/Cargo.lock b/Cargo.lock
 + "bincode",
   "bitflags 2.13.2",
   "crossbeam-channel",
-@@ -9346,4 +9416,5 @@ dependencies = [
+@@ -9346,4 +9423,5 @@ dependencies = [
   "gleam",
   "image",
 + "libc",
   "log",
   "rayon",
-@@ -9366,7 +9437,9 @@ dependencies = [
+@@ -9366,7 +9444,9 @@ dependencies = [
   "servo-webxr",
   "servo-webxr-api",
 + "sha2 0.11.1",
@@ -112,13 +119,13 @@ diff --git a/Cargo.lock b/Cargo.lock
 + "tempfile",
   "tracing",
   "webrender",
-@@ -9413,4 +9486,5 @@ name = "servo-pixels"
+@@ -9413,4 +9493,5 @@ name = "servo-pixels"
  version = "0.9.0"
  dependencies = [
 + "ignite-render",
   "criterion",
   "euclid",
-@@ -9418,5 +9492,7 @@ dependencies = [
+@@ -9418,5 +9499,7 @@ dependencies = [
   "log",
   "malloc_size_of_derive",
 + "png",
@@ -126,14 +133,21 @@ diff --git a/Cargo.lock b/Cargo.lock
 + "rayon",
   "serde",
   "servo-base",
-@@ -10032,5 +10108,6 @@ name = "servoshell"
+@@ -10026,11 +10109,13 @@ name = "servoshell"
+  "rfd",
+  "rustls",
++ "scorch-ui",
+  "serde_json",
+  "servo",
+  "servo-allocator",
+  "servo-base",
   "servo-webdriver-server",
   "signal-hook-registry",
   "surfman",
 + "tempfile",
   "tokio",
   "tracing",
-@@ -12178,4 +12255,5 @@ dependencies = [
+@@ -12178,4 +12263,5 @@ dependencies = [
   "bitflags 2.13.2",
   "lazy_static",
 + "serde",
@@ -3140,10 +3154,11 @@ diff --git a/ports/servoshell/Cargo.toml b/ports/servoshell/Cargo.toml
 +ProductName = "Scorch"
  
  [features]
-@@ -153,5 +153,6 @@
+@@ -153,5 +153,7 @@
  headers = { workspace = true }
  itertools = { workspace = true }
  rfd = { workspace = true }
++scorch-ui = { path = "../../@SCORCH_CRATES@/scorch-ui" }
 +tempfile = { workspace = true }
  serde_json = { workspace = true }
  # For optional feature servo-allocator/use-jemalloc and servo-allocator/allocation-tracking

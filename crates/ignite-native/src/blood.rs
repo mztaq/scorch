@@ -180,3 +180,7 @@ impl FrameTrack {
         Some(rect)
     }
 }
+
+pub fn desktop_block(top: &str, host: &str, path: &str, flags: u8) -> bool {
+    ignite_desktop_block(top.as_bytes(), host.as_bytes(), path.as_bytes(), flags)
+}

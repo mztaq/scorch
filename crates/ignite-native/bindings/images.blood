@@ -29,6 +29,7 @@ priv fn scalar_output(name: str, field: str) -> bool {
 
 priv fn slice_export(name: str) -> bool {
     match name {
+        "ignite_desktop_block" |
         "ignite_find" | "ignite_html_end" | "ignite_css_candidate" | "ignite_css_ascii" |
         "ignite_count" | "ignite_prefix" | "ignite_utf16" | "ignite_glyphs" |
         "ignite_memory_victim" | "ignite_damage" | "ignite_edges" | "ignite_histogram" |

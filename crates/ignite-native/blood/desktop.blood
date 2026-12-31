@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.desktop
+
+// Servo supplies canonical hosts and the URL path without query or
+// fragment. Match complete labels only. Preserve the top-site exemption
+// for every rule independently, including siblings on the same domain.
+@inline(always)
+priv fn matches(host: [u8], domain: str) -> bool {
+    if host.len() < domain.len() { return false }
+    let start = host.len() - domain.len()
+    (start == 0 || host[start - 1] == 46) && std.bytes.ends_with(host, std.bytes.of_str(domain))
+}
+
+priv fn third_party(top: [u8], host: [u8], domain: str) -> bool {
+    matches(host, domain) && !matches(top, domain)
+}
+
+// Inspect at most five bytes. No lowercased path or extension allocation.
+priv fn video(path: [u8]) -> bool {
+    let n = path.len()
+    if n < 4 { return false }
+    if path[n - 4] == 46 {
+        return std.bytes.eq_ignore_ascii_case(path, n - 3, n, "mp4") ||
+            std.bytes.eq_ignore_ascii_case(path, n - 3, n, "m4v") ||
+            std.bytes.eq_ignore_ascii_case(path, n - 3, n, "mov")
+    }
+    n >= 5 && path[n - 5] == 46 && std.bytes.eq_ignore_ascii_case(path, n - 4, n, "webm")
+}
+
+@export("ignite_desktop_block")
+pub fn block(top: [u8], raw: [u8], path: [u8], flags: u8) -> bool {
+    let ads = (flags & 1) != 0
+    let trackers = (flags & 2) != 0
+    let saver = (flags & 4) != 0
+    if saver && video(path) { return true }
+    if !ads && !trackers { return false }
+    let n = raw.len()
+    while n > 0 && raw[n - 1] == 46 { n -= 1 }
+    let host = raw[0..n]
+    if ads && (third_party(top, host, "doubleclick.net") ||
+               third_party(top, host, "googlesyndication.com") ||
+               third_party(top, host, "adnxs.com")) { return true }
+    trackers && (third_party(top, host, "google-analytics.com") ||
+                 third_party(top, host, "connect.facebook.net"))
+}
+
+test "ad and tracker filters keep exact label boundaries and independent exceptions" {
+    let top = std.bytes.of_str("example.org")
+    let ad = std.bytes.of_str("img.doubleclick.net..")
+    let tracker = std.bytes.of_str("connect.facebook.net")
+    assert block(top, ad, [], 1)
+    assert !block(top, ad, [], 2)
+    assert !block(std.bytes.of_str("www.doubleclick.net"), ad, [], 3)
+    assert block(std.bytes.of_str("adnxs.com"), ad, [], 1)
+    assert !block(top, std.bytes.of_str("notdoubleclick.net"), [], 1)
+    assert !block(top, std.bytes.of_str("doubleclick.net.evil"), [], 1)
+    assert !block(top, tracker, [], 1)
+    assert block(top, tracker, [], 2)
+    assert !block(tracker, tracker, [], 3)
+}
+
+test "data saver accepts only exact final media extensions" {
+    for path in [".mp4", "/v.Mp4", "/.M4v", "/v.MOV", "/test.x.wEbM"] {
+        assert block([], [], std.bytes.of_str(path), 4)
+        assert !block([], [], std.bytes.of_str(path), 3)
+    }
+    for path in ["", ".", "m4v", "mp4", "webm", "/v.mp4/", "/v.mov.png", "/v%2emp4"] {
+        assert !block([], [], std.bytes.of_str(path), 7)
+    }
+}

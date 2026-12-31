@@ -1,0 +1,6 @@
+Package {
+    name: "shell_assets"
+    src: "."
+    entry: "shell_assets.main"
+    caps: [.Env, .Fs]
+}

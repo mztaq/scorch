@@ -36,6 +36,12 @@ Rust module. Existing CPU dispatch still chooses handwritten assembly first.
 Servo, its bindings, the UI host and the explicit Rust reference paths remain
 in Rust. The assembly download helper is independent.
 
+- [Desktop filtering](blood/desktop.blood) checks ad and tracker host
+  boundaries and data saver media extensions for eligible requests. The
+  host skips disabled filters and clones the request URL only on a block.
+- [Shell assets](../scorch-ui/assets) embeds and URL-encodes fonts, CSS and
+  scripts at build time. Each window still loads its own settings. The
+  generated assets contain no user settings.
 - Blood checks CSS encoding declarations and validates ASCII sheets on
   portable builds. Servo decodes non-ASCII input. Blood also handles PNG
   palette premultiplication, render worker limits and frame delay calculation.

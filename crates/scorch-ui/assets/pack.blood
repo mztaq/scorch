@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace shell_assets
+
+// Match form_urlencoded::byte_serialize with spaces encoded as %20.
+// This is the opaque payload of a data URL, so '+' must stay distinct.
+priv fn literal(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+    b == 42 || b == 45 || b == 46 || b == 95
+}
+
+priv fn encode(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let digits = "0123456789ABCDEF"
+    let run = 0u64
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if literal(b) { continue }
+        if i > run { out.push_str_range(text, run, i - run) }
+        out.push_byte(37)
+        out.push_byte(digits.byte((b >> 4).to_u64()))
+        out.push_byte(digits.byte((b & 15).to_u64()))
+        run = i + 1
+    }
+    if run < text.len() { out.push_str_range(text, run, text.len() - run) }
+    out
+}
+
+// Split trusted templates before inserting assets. Never rescan inserted
+// JavaScript, font bytes or a future window's settings for placeholders.
+priv fn split(text: str, slot: str) -> (str, str) fails { std.Malformed } {
+    let parts = std.text.split(text, slot)
+    if parts.len() != 2 { fail std.Malformed { at: 0 } }
+    (parts[0].clone(), parts[1].clone())
+}
+
+priv struct Sources { html: str, css: str, regular: str, bold: str, script: str, host: str }
+
+priv fn assets(src: Sources) -> (str, str) fails { std.Malformed } {
+    let (before, after) = split(src.html, "@settings@")?
+    let (head, body) = split(before, "@style@")?
+    let (start, end) = split(after, "@shell@")?
+    let (a, rest) = split(src.css, "@manrope-regular@")?
+    let (b, c) = split(rest, "@manrope-bold@")?
+    let prefix = "${head}${a}${src.regular}${b}${src.bold}${c}${body}"
+    let suffix = "${start}${src.script}\n${src.host}${end}"
+    (move prefix, move suffix)
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 { fail std.Malformed { at: 0 } }
+        let dir = args[0].clone()
+        let (before, after) = assets(Sources {
+            html: std.sys.Fs.read_text("${dir}/shell.html")?
+            css: std.sys.Fs.read_text("${dir}/style.css")?
+            regular: std.sys.Fs.read_text("${dir}/manrope-regular.b64")?
+            bold: std.sys.Fs.read_text("${dir}/manrope-bold.b64")?
+            script: std.sys.Fs.read_text("${dir}/shell.js")?
+            host: std.sys.Fs.read_text("${dir}/host.js")?
+        })?
+        let prefix = encode(before)
+        let suffix = encode(after)
+        std.sys.Fs.write(args[1], prefix.into_vec())?
+        std.sys.Fs.write(args[2], suffix.into_vec())?
+    }
+}

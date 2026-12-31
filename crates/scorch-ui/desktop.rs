@@ -8,6 +8,7 @@ use std::sync::Arc;
 use dpi::PhysicalSize;
 use egui::{PaintCallback, Rect};
 use egui_glow::CallbackFn;
+use scorch_ui::{Filter, matches_domain};
 use serde_json::{Value, json};
 use servo::{LoadStatus, NavigationRequest, OffscreenRenderingContext, RenderingContext,
             WebView, WebViewBuilder, WebViewDelegate};
@@ -69,16 +70,11 @@ fn shell_url(private: bool) -> Option<Url> {
     saved["privateWindow"] = json!(private);
     // Parse a JSON string, never interpolate stored text as markup or JS expressions.
     let data = serde_json::to_string(&saved.to_string()).ok()?.replace('<', "\\u003c");
-    let css = include_str!("desktop/style.css")
-        .replace("@manrope-regular@", include_str!("desktop/manrope-regular.b64"))
-        .replace("@manrope-bold@", include_str!("desktop/manrope-bold.b64"));
-    let html = include_str!("desktop/shell.html")
-        .replace("@style@", &css)
-        .replace("@shell@", concat!(include_str!("desktop/shell.js"), "\n",
-                                    include_str!("desktop/host.js")))
-        .replace("@settings@", &format!("JSON.parse({data})"));
-    let encoded: String = url::form_urlencoded::byte_serialize(html.as_bytes()).collect();
-    Url::parse(&format!("data:text/html;charset=utf-8,{}", encoded.replace('+', "%20"))).ok()
+    let document = scorch_ui::shell_url(&data, |text| {
+        let encoded: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
+        encoded.replace('+', "%20")
+    });
+    Url::parse(&document).ok()
 }
 
 fn external(s: &str) -> Option<Url> {
@@ -147,12 +143,7 @@ struct PageDelegate {
     inbox: Rc<Inbox>,
     changed: Cell<bool>,
     loaded: Cell<bool>,
-    ads: Cell<bool>,
-    trackers: Cell<bool>,
-    saver: Cell<bool>,
-}
-fn matches_domain(host: &str, rule: &str) -> bool {
-    host == rule || host.strip_suffix(rule).is_some_and(|prefix| prefix.ends_with('.'))
+    filter: Cell<Filter>,
 }
 
 impl WebViewDelegate for PageDelegate {
@@ -177,19 +168,15 @@ impl WebViewDelegate for PageDelegate {
     fn load_web_resource(&self, view: WebView, load: servo::WebResourceLoad) {
         let request = load.request();
         if request.is_for_main_frame || request.method.as_str() != "GET" { return; }
-        let url = request.url.as_url().clone();
+        let filter = self.filter.get();
+        if !filter.enabled() { return; }
+        let url = request.url.as_url();
+        if !matches!(url.scheme(), "https" | "http") { return; }
         let Some(host) = url.host_str() else { return };
         let Some(top) = view.url() else { return };
-        if !matches!(url.scheme(), "https" | "http") { return; }
-        let host = host.trim_end_matches('.');
-        let third_party = |domains: &[&str]| domains.iter().any(|d|
-            matches_domain(host, d) && !matches_domain(top.host_str().unwrap_or_default(), d));
-        let ad = self.ads.get() && third_party(&["doubleclick.net","googlesyndication.com","adnxs.com"]);
-        let tracker = self.trackers.get() && third_party(&["google-analytics.com","connect.facebook.net"]);
-        let media = self.saver.get() && url.path().rsplit_once('.').is_some_and(|(_, ext)|
-            matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "webm" | "m4v" | "mov"));
-        if ad || tracker || media {
-            load.intercept(servo::WebResourceResponse::new(url)).cancel();
+        if filter.blocks(top.host_str().unwrap_or_default(), host, url.path()) {
+            let response = servo::WebResourceResponse::new(url.clone());
+            load.intercept(response).cancel();
         }
     }
 
@@ -417,7 +404,7 @@ impl Desktop {
                 let surface = head.scorch_surface(PhysicalSize::new(1, 1));
                 let events = Rc::new(PageDelegate {
                     inbox: self.inbox.clone(), changed: Cell::new(false), loaded: Cell::new(false),
-                    ads: Cell::new(false), trackers: Cell::new(false), saver: Cell::new(false),
+                    filter: Cell::default(),
                 });
                 let view = WebViewBuilder::new(state.servo(), surface.clone())
                     .delegate(events.clone()).hidpi_scale_factor(head.hidpi_scale_factor())
@@ -434,9 +421,11 @@ impl Desktop {
             }
             page.rect = rect;
             if page.policy != item["policy"] {
-                page.events.ads.set(item["policy"]["ads"] == true);
-                page.events.trackers.set(item["policy"]["trackers"] == true);
-                page.events.saver.set(item["policy"]["dataSaver"] == true);
+                page.events.filter.set(Filter::new(
+                    item["policy"]["ads"] == true,
+                    item["policy"]["trackers"] == true,
+                    item["policy"]["dataSaver"] == true,
+                ));
                 page.policy = item["policy"].clone();
                 page.events.loaded.set(true);
             }

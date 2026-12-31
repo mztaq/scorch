@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace shell_assets
+
+test "data URLs escape UTF-8 bytes, spaces, form punctuation and fragments" {
+    let raw = encode("Az09*-._+ /~%#?&=<>\né")
+    assert raw.to_str()? == "Az09*-._%2B%20%2F%7E%25%23%3F%26%3D%3C%3E%0A%C3%A9"
+    assert encode("").to_str()? == ""
+    assert encode("one two-3").to_str()? == "one%20two-3"
+}
+
+test "insertion happens once even when a script mentions a slot" {
+    let src = Sources {
+        html: "<style>@style@</style><script>const s = @settings@;@shell@</script>"
+        css: "a@manrope-regular@b@manrope-bold@c"
+        regular: "REG"
+        bold: "BOLD"
+        script: "print('@settings@')"
+        host: "init()"
+    }
+    let (left, right) = assets(src)?
+    assert left == "<style>aREGbBOLDc</style><script>const s = "
+    assert right == ";print('@settings@')\ninit()</script>"
+}
+
+test "missing and repeated slots reject the shell build" {
+    for input in ["abc", "@x@@x@", "abc@x@def@x@ghi"] {
+        let (left, right) = split(input, "@x@") ?? ("reject", "reject")
+        assert left == "reject" && right == "reject"
+    }
+}

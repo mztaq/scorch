@@ -134,7 +134,7 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt
           rustfmt +stable --edition 2021 --check crates/ignite-native/src/blood.rs
           rustfmt +stable --edition 2021 --check crates/ignite-network/src/blood.rs
-          args=(-p ignite-native -p ignite-core -p ignite-render -p ignite-network -p ignite-graph -p ignite-predict -p ignite-memory -p ignite-cache -p scorch-shields)
+          args=(-p scorch-ui -p ignite-native -p ignite-core -p ignite-render -p ignite-network -p ignite-graph -p ignite-predict -p ignite-memory -p ignite-cache -p scorch-shields)
           cargo +stable test --release "${args[@]}"
           cargo +stable test --release --no-default-features "${args[@]}"
           cargo +stable test --release --locked --manifest-path benchmarks/native/Cargo.toml --test guard_pages
