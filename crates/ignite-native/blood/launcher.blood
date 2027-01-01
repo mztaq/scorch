@@ -28,17 +28,14 @@ priv fn absolute(raw: [u8]) -> bool {
         std.path.OsPath.from_bytes(raw).is_absolute()
 }
 
-@export("ignite_launcher_helper")
-pub fn helper(home: [u8], mut suffix: [u8]) -> u64 {
+pub fn helper(home: [u8], mut suffix: [u8]) -> u64 needs { std.sys.Fs } {
     if !absolute(home) { return 0 }
     let root = std.path.OsPath.from_bytes(home)
     let target = platform(std.os.target())
-    provide { std.sys.SystemFs } {
-        for name in [target.bundled, target.adjacent] {
-            let info = std.sys.Fs.stat_os(root.join_str(name)) ?? { continue }
-            if !(info.kind is .File) || name.len() > suffix.len { continue }
-            return std.slice.copy_bytes(mut suffix[0..name.len()], std.bytes.of_str(name).view_of())
-        }
+    for name in [target.bundled, target.adjacent] {
+        let info = std.sys.Fs.stat_os(root.join_str(name)) ?? { continue }
+        if !(info.kind is .File) || name.len() > suffix.len { continue }
+        return std.slice.copy_bytes(mut suffix[0..name.len()], std.bytes.of_str(name).view_of())
     }
     0
 }
@@ -73,11 +70,13 @@ priv fn absent(path: [u8]) -> bool needs { std.sys.Fs } {
 // restoring a checkpoint strips only its final .scorch extension.
 @export("ignite_launcher_output")
 pub fn output(path: [u8], checkpoint: bool) -> u64 {
+    provide { std.sys.SystemFs } { checked_output(path, checkpoint) }
+}
+
+pub fn checked_output(path: [u8], checkpoint: bool) -> u64 needs { std.sys.Fs } {
     let n = output_len(path, checkpoint, std.os.target())
     if n == 0 || n >= ignite.transfer.DEST_SIZE { return 0 }
-    provide { std.sys.SystemFs } {
-        if !absent(path[0..n]) { return 0 }
-    }
+    if !absent(path[0..n]) { return 0 }
     n
 }
 
@@ -109,24 +108,26 @@ priv fn job_dir(dir: [u8]) -> bool {
 // ticket needs rolling back when the OS fails to create the child.
 @export("ignite_launcher_ticket")
 pub fn ticket(dir: [u8], op: u8) -> u8 {
+    provide { std.sys.SystemFs } { checked_ticket(dir, op) }
+}
+
+pub fn checked_ticket(dir: [u8], op: u8) -> u8 needs { std.sys.Fs } {
     if !job_dir(dir) || op > PARK { return INVALID }
     let path = std.bytes.to_str(dir) ?? { return INVALID }
-    provide { std.sys.SystemFs } {
-        let folder = std.sys.Fs.lstat(path) ?? { return INVALID }
-        if !(folder.kind is .Dir) { return INVALID }
-        let running = std.path.join(path, "running")
-        let paused = std.path.join(path, "paused")
-        let a = kind(running)
-        let b = kind(paused)
-        if a == INVALID || b == INVALID || (a != EMPTY && b != EMPTY) { return INVALID }
-        if b != EMPTY {
-            if op == CLAIM { std.sys.Fs.rename(paused, running) ?? { return INVALID } }
-            return PAUSED
-        }
-        if a == EMPTY { return EMPTY }
-        if op == PARK { std.sys.Fs.rename(running, paused) ?? { return INVALID } }
-        return RUNNING
+    let folder = std.sys.Fs.lstat(path) ?? { return INVALID }
+    if !(folder.kind is .Dir) { return INVALID }
+    let running = std.path.join(path, "running")
+    let paused = std.path.join(path, "paused")
+    let a = kind(running)
+    let b = kind(paused)
+    if a == INVALID || b == INVALID || (a != EMPTY && b != EMPTY) { return INVALID }
+    if b != EMPTY {
+        if op == CLAIM { std.sys.Fs.rename(paused, running) ?? { return INVALID } }
+        return PAUSED
     }
+    if a == EMPTY { return EMPTY }
+    if op == PARK { std.sys.Fs.rename(running, paused) ?? { return INVALID } }
+    return RUNNING
 }
 
 pub const SKIP: u8 = 0
@@ -156,15 +157,14 @@ pub fn restore(dir: [u8], active: u64, mut out: [u8]) -> u8 {
     plan
 }
 
-@export("ignite_launcher_finish")
 pub fn finish(mut job: [u64], success: bool, requested: u8) -> bool {
     let status = if success { ignite.transfer.SAVED }
         else if requested == ignite.transfer.PAUSED { ignite.transfer.PAUSED }
         else { ignite.transfer.STOPPED }
-    ignite.transfer.event(mut job, status, "") && success
+    ignite.transfer.apply(mut job, status, "") && success
 }
 
-// The native adapter performs the requested side effects. Only these fixed
+// The Blood process worker executes the requested action. Only these fixed
 // modes are accepted by the helper. Never forward a command string from a tab.
 pub const START: u8 = 0
 pub const RESUME: u8 = 1
@@ -208,4 +208,33 @@ pub fn snapshot(job: [u64], id: u64, path: [u8], dir: [u8], mut out: [u8]) -> u6
     let name = std.bytes.to_str(leaf) ?? { return 0 }
     let state = ticket(dir, INSPECT)
     ignite.transfer.snapshot(job, id, name, state == RUNNING || state == PAUSED, mut out)
+}
+
+// The embedder presents these choices with its native file picker.
+pub struct Picker {
+    pub title: str
+    pub filename: str
+    pub label: str
+    pub extension: str
+}
+
+pub fn picker(step: u8) -> Option<Picker> {
+    if step == START {
+        return .Some(Picker { title: "Save download as", filename: "download.bin", label: "", extension: "" })
+    }
+    if step == RESUME {
+        return .Some(Picker {
+            title: "Select your saved .scorch checkpoint", filename: "",
+            label: "Scorch checkpoint", extension: "scorch"
+        })
+    }
+    .None
+}
+
+test "only a new download or manual resume needs a picker" {
+    let .Some(save) = picker(START) else { assert false; return }
+    let .Some(open) = picker(RESUME) else { assert false; return }
+    assert save.filename == "download.bin" && save.extension == ""
+    assert open.filename == "" && open.extension == "scorch"
+    for step in [CONTINUE, PAUSE, CANCEL, FOLDER, LIMIT] { assert picker(step) is .None }
 }

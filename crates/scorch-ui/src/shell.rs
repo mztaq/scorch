@@ -9,28 +9,3 @@ pub fn shell_url(data: &str, encode: impl FnOnce(&str) -> String) -> String {
     let settings = encode(&format!("JSON.parse({data})"));
     format!("{PREFIX}{BEFORE}{settings}{AFTER}")
 }
-
-#[cfg(test)]
-pub fn original(data: &str, encode: impl FnOnce(&str) -> String) -> String {
-    let css = include_str!("../desktop/style.css")
-        .replace(
-            "@manrope-regular@",
-            include_str!("../desktop/manrope-regular.b64"),
-        )
-        .replace(
-            "@manrope-bold@",
-            include_str!("../desktop/manrope-bold.b64"),
-        );
-    let html = include_str!("../desktop/shell.html")
-        .replace("@style@", &css)
-        .replace(
-            "@shell@",
-            concat!(
-                include_str!("../desktop/shell.js"),
-                "\n",
-                include_str!("../desktop/host.js")
-            ),
-        )
-        .replace("@settings@", &format!("JSON.parse({data})"));
-    format!("{PREFIX}{}", encode(&html))
-}

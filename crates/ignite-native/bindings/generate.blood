@@ -141,7 +141,8 @@ priv fn generate(header: str) -> str fails { std.Malformed } {
             if slice_export(name) || policy_export(name) {
                 definitions.push_str(slice_wrapper(line, declaration)?)
             } else {
-                functions.push_str(declaration)
+                if !std.text.starts_with(name, "blood_") { fail std.Malformed { at: 0 } }
+                functions.push_str(std.text.strip_prefix(declaration, "pub(super) ") ?? "")
             }
         }
     }

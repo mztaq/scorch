@@ -21,20 +21,28 @@ priv fn launch_constants(mut out: std.bytes.Bytes) {
         let (name, code) = item
         out.push_str("pub const $name: u8 = $code;\n")
     }
-    for os in [std.os.Os.Linux, std.os.Os.Windows, std.os.Os.MacOs] {
-        let guard = match os {
-            .Windows => "windows"
-            .MacOs => "target_os = \"macos\""
-            _ => "not(any(windows, target_os = \"macos\"))"
+    out.push_str(r#"pub enum Picker {
+    Save(&'static str, &'static str),
+    Open(&'static str, &'static str, &'static str),
+}
+pub fn picker(step: u8) -> Option<Picker> {
+    match step {
+"#)
+    for step in [ignite.launcher.START, ignite.launcher.RESUME] {
+        let .Some(p) = ignite.launcher.picker(step) else { assert false; continue }
+        if p.filename.len() > 0 {
+            out.push_str("$step => Some(Picker::Save(\"${p.title}\", \"${p.filename}\")),\n")
+        } else {
+            out.push_str("$step => Some(Picker::Open(\"${p.title}\", \"${p.label}\", \"${p.extension}\")),\n")
         }
-        let spec = ignite.launcher.platform(os)
-        out.push_str("#[cfg($guard)]\npub const OPENER: &str = \"${spec.opener}\";\n")
     }
-    let flags = ["STDIN_MODE", "RESUME_MODE", "RECOVER_MODE", "CANCEL_MODE"]
-    for i in 0..flags.len() {
-        out.push_str("pub const ${flags[i]}: &str = \"${ignite.launcher.FLAGS[i]}\";\n")
-    }
-    for name in ["snapshot", "helper", "output", "ticket", "restore", "finish", "request"] {
+    out.push_str("_ => None,\n}\n}\n")
+    out.push_str("pub const ERRORS: &[&str] = &[\n")
+    for message in ignite.jobs.ERRORS { out.push_str("\"$message\",\n") }
+    out.push_str("];\n")
+    for name in ["snapshot", "output", "ticket", "restore", "request",
+                 "private_root", "release", "record", "open", "close", "tick", "incognito",
+                 "prepare", "submit", "import_job", "item", "control"] {
         out.push_str("pub use super::ignite_launcher_${name} as $name;\n")
     }
     out.push_str("}\n")

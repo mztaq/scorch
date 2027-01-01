@@ -57,7 +57,7 @@ mod parity {
     }
 
     #[test]
-    fn packed_shell_matches_original_for_each_window() {
+    fn packed_shell_inserts_encoded_settings_once_per_window() {
         for data in [
             r#""{}""#,
             r#""{\"privateWindow\":true}""#,
@@ -67,45 +67,50 @@ mod parity {
                 assert_eq!(fragment, format!("JSON.parse({data})"));
                 encode(fragment)
             });
-            let expected = shell::original(data, encode);
-            assert_eq!(actual.len(), expected.len());
-            assert!(actual == expected);
+            let settings = encode(&format!("JSON.parse({data})"));
+            assert!(actual.starts_with("data:text/html;charset=utf-8,"));
+            assert_eq!(actual.matches(&settings).count(), 1);
+            assert!(!actual.contains("@settings@"));
         }
     }
 
     #[test]
-    fn desktop_filters_match_reference_for_each_flag_combination() {
-        let domains = [
-            "",
-            "example.test",
-            "doubleclick.net",
-            "a.adnxs.com",
-            "img.googlesyndication.com.",
-            "google-analytics.com",
-            "connect.facebook.net",
-            "notdoubleclick.net",
-            "a.b.doubleclick.net",
-            "adnxs.com.evil",
-        ];
+    fn desktop_filter_flags_reach_the_correct_blood_rules() {
         for bits in 0..8 {
             let f = Filter::new(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
             assert_eq!(f.enabled(), bits != 0);
-            for top in domains {
-                for host in domains {
-                    for path in [
-                        "",
-                        "/f.m4v",
-                        "/s.mp4",
-                        "/a.WEBM",
-                        "/f.Mov",
-                        "/a.mov/js",
-                        "/🙂",
-                    ] {
-                        assert_eq!(f.blocks(top, host, path), f.original(top, host, path));
-                    }
-                }
-            }
+            assert_eq!(
+                f.blocks("example.test", "doubleclick.net", "/"),
+                bits & 1 != 0
+            );
+            assert_eq!(
+                f.blocks("example.test", "google-analytics.com", "/"),
+                bits & 2 != 0
+            );
+            assert_eq!(
+                f.blocks("example.test", "example.test", "/a.WEBM"),
+                bits & 4 != 0
+            );
         }
+    }
+
+    #[test]
+    fn private_session_owns_only_its_issued_directories() {
+        use std::{ffi::CStr, path::Path};
+        let mut root = [0; launcher::DEST_SIZE];
+        let mut job = [0; launcher::DEST_SIZE];
+        let token = launcher::private_root(&mut root);
+        assert_ne!(token, 0);
+        let name = CStr::from_bytes_until_nul(&root).unwrap().to_str().unwrap();
+        let dir = Path::new(name);
+        assert!(dir.is_dir());
+        assert!(launcher::record(name.as_bytes(), &mut job));
+        let path = Path::new(CStr::from_bytes_until_nul(&job).unwrap().to_str().unwrap());
+        assert!(path.is_dir());
+        assert_eq!(path.parent(), Some(dir));
+        assert!(launcher::release(token));
+        assert!(!dir.exists());
+        assert!(!launcher::release(token));
     }
 }
 
@@ -214,6 +219,35 @@ mod desktop_bridge {
         fs::write(&paused, bytes).unwrap();
         assert_eq!(plan::restore(dir, 0, &mut dest), plan::HOLD);
         assert_eq!(&dest[..path.len()], path);
+        // Verify per-window state through the same ABI as the Servo host.
+        let root = folder.parent().unwrap().as_os_str().as_encoded_bytes();
+        let manager = plan::open(false, root);
+        let private = plan::open(true, root);
+        assert_ne!(manager, 0);
+        assert_ne!(private, 0);
+        assert!(!plan::import_job(private, dir));
+        assert!(plan::import_job(manager, dir));
+        assert!(plan::import_job(manager, dir));
+        let mut item = [0; plan::DISPLAY_SIZE];
+        assert!(plan::item(manager, 0, &mut item) > 0);
+        assert_eq!(plan::item(manager, 1, &mut item), 0);
+        assert_eq!(plan::item(private, 0, &mut item), 0);
+        assert_eq!(
+            plan::prepare(manager, DesktopAction::Resume as u8),
+            plan::RESUME
+        );
+        let duplicate = plan::submit(manager, plan::START, path, b"");
+        assert_eq!(
+            plan::ERRORS[duplicate as usize],
+            "Use the controls on the existing download"
+        );
+        assert_ne!(
+            plan::control(manager, DesktopAction::Pause as u8, u64::MAX),
+            0
+        );
+        assert!(plan::close(manager));
+        assert!(!plan::close(manager));
+        assert!(plan::close(private));
         assert_eq!(plan::ticket(dir, plan::CLAIM), plan::PAUSED);
         assert_eq!(plan::restore(dir, 0, &mut dest), plan::RECOVER);
         assert_eq!(plan::restore(dir, MAX_ACTIVE, &mut dest), plan::STOPPED);

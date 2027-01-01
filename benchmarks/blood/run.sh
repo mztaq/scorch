@@ -16,11 +16,11 @@ for unit in scan pixels; do
     clang -c "$native/${unit}_x86_64.S" -o "$tmp/$unit.o"
 done
 BLOOD_CPU=haswell blood build scorchbench --offline --release --opt 3 \
-    --emit cdylib --emit-header "$tmp/bench.h" -o "$tmp/libbench.so" >&2
+    --emit staticlib --emit-header "$tmp/bench.h" -o "$tmp/libbench.a" >&2
 rustc --edition=2024 -D warnings -C opt-level=3 -C target-cpu=haswell run.rs \
     -C link-arg="$tmp/scan.o" -C link-arg="$tmp/pixels.o" \
-    -L native="$tmp" -l dylib=bench -o "$tmp/compare"
-LD_LIBRARY_PATH="$tmp${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$tmp/compare" 2>"$tmp/samples.csv" || {
+    -L native="$tmp" -l static=bench -o "$tmp/compare"
+"$tmp/compare" 2>"$tmp/samples.csv" || {
     tail -20 "$tmp/samples.csv" >&2
     exit 1
 }

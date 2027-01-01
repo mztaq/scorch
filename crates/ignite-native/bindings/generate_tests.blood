@@ -54,6 +54,7 @@ test "unsupported declarations fail instead of producing a guessed ABI" {
         "extern bool ignite_sample(const uint8_t **src);",
         "extern bool ignite_sample(uint8_t *src[3]);",
         "extern char ignite_sample(void);",
+        "extern bool ignite_unknown(uint64_t id);",
         "extern void ignite_sample(void x);",
         "extern void ignite_sample(int32_t id, ...);",
         "extern void ignite_sample(uint8_t *a) extra;",

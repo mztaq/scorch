@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.session
+
+priv struct Scratch { path: str }
+priv struct Auxiliary { child: std.sys.IoChild, profile: str }
+
+// Retry interrupted cleanup. Never fall back to a broader path.
+priv fn cleanup(path: str) -> bool needs { std.sys.Fs } {
+    if path.len() == 0 { return true }
+    std.sys.Fs.remove_tree(path) catch {
+        e => {
+            if e.kind is .NotFound { return true }
+            std.sys.Fs.remove_tree(path) ?? { return false }
+        }
+    }
+    true
+}
+
+priv fn fresh(base: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Random } {
+    if !std.path.OsPath.from_bytes(std.bytes.of_str(base).view_of()).is_absolute() { return "" }
+    for _i in 0..8 {
+        let entropy = std.sys.Random.bytes(16) ?? { return "" }
+        let leaf = std.bytes.Bytes.new()
+        leaf.push_str(prefix)
+        for b in entropy { leaf.push_hex(b.to_u64(), 2, .Lower) }
+        let path = std.path.join(base, leaf.to_str() ?? { return "" })
+        std.sys.Fs.create_dir_mode(path, 448) catch {
+            e => if e.kind is .Exists { continue } else { return "" }
+        }
+        return path
+    }
+    ""
+}
+
+priv fn copy(path: str, mut out: [u8]) -> bool {
+    if path.len() == 0 || path.len() >= out.len { return false }
+    let _ = std.slice.copy_bytes(mut out[0..path.len()], std.bytes.of_str(path).view_of())
+    out[path.len()] = 0
+    true
+}
+
+// Never accept a caller-supplied path for recursive deletion. Only handles
+// returned for private scratch directories have that authority.
+@export("ignite_launcher_private_root")
+pub fn private_root(mut out: [u8]) -> u64 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        let path = fresh(std.sys.temp_dir(), "scorch-jobs-")
+        if path.len() == 0 { return 0 }
+        if copy(path, mut out) {
+            if std.hot.try_box_new(Scratch { path: path.clone() }) is .Ok(id) { return id }
+        }
+        let _ = cleanup(path)
+        0
+    }
+}
+
+@export("ignite_launcher_release")
+pub fn release(id: u64) -> bool {
+    let .Some(temp) = std.hot.try_box_take<Scratch>(id) else { return false }
+    provide { std.sys.SystemFs } {
+        cleanup(temp.path)
+    }
+}
+
+@export("ignite_launcher_record")
+pub fn record(root: [u8], mut out: [u8]) -> bool {
+    let base = std.bytes.to_str(root) ?? { return false }
+    if !std.path.OsPath.from_bytes(root).is_absolute() || root.len + 40 >= out.len ||
+       std.bytes.find_byte(root, 0, root.len, 0) < root.len { return false }
+    provide { std.sys.SystemFs, std.sys.Random.Live } {
+        std.sys.Fs.make_dir_all(base) ?? { return false }
+        copy(fresh(base, "job-"), mut out)
+    }
+}
+
+priv fn separator(b: u8, windows: bool) -> bool { b == 47 || (windows && b == 92) }
+
+// Preserve .. components, which might follow a symlink. Skip redundant
+// separators and explicit current-directory components like Path::eq.
+priv fn component(path: [u8], start: u64, windows: bool) -> (u64, u64) {
+    let i = start
+    while i < path.len {
+        if separator(path[i], windows) { i += 1; continue }
+        let first = i
+        while i < path.len && !separator(path[i], windows) { i += 1 }
+        if i == first + 1 && path[first] == 46 { continue }
+        return (first, i)
+    }
+    (i, i)
+}
+
+pub fn same_path(a: [u8], b: [u8], windows: bool) -> bool {
+    if a.len == 0 || b.len == 0 { return false }
+    if separator(a[0], windows) != separator(b[0], windows) { return false }
+    let i = 0u64
+    let j = 0u64
+    loop {
+        let (x, end) = component(a, i, windows)
+        let (y, stop) = component(b, j, windows)
+        if end - x != stop - y { return false }
+        if end == x { return true }
+        if windows {
+            if !std.bytes.eq_ignore_ascii_case(a, x, end, std.bytes.to_str(b[y..stop]) ?? { return false }) { return false }
+        } else if !std.bytes.eq(a[x..end], b[y..stop]) { return false }
+        i = end
+        j = stop
+    }
+}
+
+pub fn duplicate(selected: [u8], previous: [u8], dir: [u8], active: bool) -> bool needs { std.sys.Fs } {
+    if !same_path(selected, previous, std.os.target() is .Windows) { return false }
+    if active { return true }
+    let state = ignite.launcher.checked_ticket(dir, ignite.launcher.INSPECT)
+    state == ignite.launcher.RUNNING || state == ignite.launcher.PAUSED
+}
+
+// Use the native process API directly, never a shell. The browser retains
+// auxiliary handles until exit, so POSIX children are reaped on every platform.
+pub fn auxiliary(private_window: bool, file: [u8]) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    let profile = ""
+    let cmd = if private_window {
+        let exe = std.sys.Process.self_path() ?? { return 0 }
+        profile = fresh(std.sys.temp_dir(), "scorch-private-")
+        if profile.len() == 0 { return 0 }
+        let browser = std.sys.command(exe)
+        std.sys.arg(mut browser, "--temporary-storage")
+        std.sys.arg(mut browser, "--config-dir")
+        std.sys.arg(mut browser, profile)
+        browser.env = .Some(ignite.process.environment(""))
+        browser
+    } else {
+        if !std.path.OsPath.from_bytes(file).is_absolute() { return 0 }
+        let target = std.bytes.to_str(file) ?? { return 0 }
+        let dir = std.path.parent(target) ?? { return 0 }
+        let opener = std.sys.command(ignite.launcher.platform(std.os.target()).opener)
+        std.sys.arg(mut opener, dir)
+        opener
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true,
+        reset_sigpipe: true, detached: std.os.target() is .Windows
+    }) ?? {
+        let _ = cleanup(profile)
+        return 0
+    }
+    match std.hot.try_box_new(Auxiliary { child: move child, profile: move profile }) {
+        .Ok(id) => id
+        .Err(item) => {
+            let Auxiliary { child: failed, profile: dir } = move item
+            std.sys.IoChild.abort(move failed)
+            let _ = cleanup(dir)
+            0
+        }
+    }
+}
+
+pub fn reap(id: u64, closing: bool) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let done = std.hot.try_with_box_mut<Auxiliary, bool>(id, { mut item =>
+        (item.child.try_wait() ?? .None) is .Some(_)
+    }) ?? { return true }
+    if !done && !closing { return false }
+    let .Some(item) = std.hot.try_box_take<Auxiliary>(id) else { return true }
+    let Auxiliary { child, profile } = move item
+    if done {
+        let _ = std.sys.IoChild.wait(move child) ?? .Unknown
+        let _ = cleanup(profile)
+    } else {
+        // The private browser can outlive its parent. Never remove its
+        // live profile while it is still using the directory.
+        if std.sys.IoChild.detach(move child) is .Err(err) {
+            let std.sys.IoDetachError { child: attached, error: _ } = move err
+            std.sys.IoChild.abort(move attached)
+        }
+    }
+    true
+}
+
+test "Windows aliases compare consistently while POSIX paths preserve case" {
+    assert same_path("C:\\Folder\\file.bin", "c:/folder/FILE.bin", true)
+    assert same_path("/dir//./a", "/dir/a", false)
+    assert !same_path("/dir/../a", "/a", false)
+    assert !same_path("/home/a", "/home/A", false)
+    assert !same_path("/home/a", "/home/b", false)
+    provide { std.sys.SystemFs } {
+        assert duplicate("/tmp/data", "/tmp/data", "", true)
+        assert !duplicate("/tmp/new", "/tmp/data", "", true)
+    }
+}

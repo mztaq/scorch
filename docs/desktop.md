@@ -23,7 +23,7 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-This checkout requires the `ignite-launcher-v3` ABI. Rebuild older bundles and
+This checkout requires the `ignite-process-v4` ABI. Rebuild older bundles and
 regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |
@@ -118,11 +118,20 @@ folder opens the destination directory. Scorch never launches saved files.
 
 [Blood launcher policy](../crates/ignite-native/blood/launcher.blood) selects
 the bundled helper first, then a copy beside the browser. It checks the
-destination and controls pause, resume and automatic recovery. The native
-adapter owns dialogs, child process handles and pipes. Regular windows restore
-running jobs on startup. Paused jobs stay paused. Scorch skips ambiguous
+destination and defines the options for the native save and resume dialogs.
+Servo displays the picker, streams startup directory entries and holds one
+thread-bound handle per window. The [Blood job list](../crates/ignite-native/blood/jobs.blood)
+owns active limits, duplicate detection, pause, cancellation and recovery.
+A [Blood worker](../crates/ignite-native/blood/process.blood) runs the assembly
+helper and reads bounded progress records from its output pipe. It sends new
+URLs over standard input. Regular windows restore running jobs on startup.
+Paused jobs stay paused. Scorch skips ambiguous
 records with both a running and a paused ticket and leaves both files intact.
-Incognito uses a temporary job list and leaves user-selected files on disk.
+[Incognito](../crates/ignite-native/blood/session.blood) uses a separate
+temporary job directory and leaves user-selected files on disk. The launching
+window removes the temporary profile when it observes the private process exit.
+If the parent closes first, the child keeps its profile and the directory
+might remain after exit.
 Use Resume file with an existing .scorch checkpoint for manual recovery.
 Checkpoints and job records contain URLs, including sensitive query strings.
 Resume requires byte ranges and a strong ETag. Other transfers restart at

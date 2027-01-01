@@ -1,8 +1,8 @@
 # Blood, Rust and Scorch AVX2
 
 Use this standalone Linux x86-64 experiment to decide which kernels deserve
-further testing. Scorch builds and runs without Blood. No production code
-loads the benchmark library.
+further testing. The desktop requires Blood. The benchmark library is separate
+from the desktop runtime.
 
 ## Reproduce
 
@@ -21,9 +21,12 @@ tool versions and commit. Performance differences never determine CI success.
 
 ## What the timings cover
 
-- One Rust process calls Rust slice operations, the existing Scorch assembly
-  symbols and a Blood shared library through its generated C ABI. Each call
-  includes the relevant wrapper and runtime entry cost. Rust and Blood
+- [Blood](comparison.blood) prepares fixtures, validates all three backends,
+  calibrates batches, rotates the order and writes the CSV and median table.
+  The [Rust host](run.rs) embeds the shell files and supplies the Rust baseline,
+  clock and common timed loop. All three backends run in one process with a
+  statically linked Blood library. Each timed call includes the corresponding
+  wrapper. Rust and Blood
   target Haswell at optimisation level 3. The Rust search loops follow the
   fallback in [scan.rs](../../crates/ignite-native/src/scan.rs).
 - Tag searches look for the next opening angle bracket. Token searches stop
@@ -46,7 +49,7 @@ tool versions and commit. Performance differences never determine CI success.
   host warrant retesting. These measurements exclude network, layout,
   compositing and browser startup.
 
-## First measurements
+## First measurements with the earlier shared library
 
 Linux x86-64, AMD EPYC 7763 VM, one logical CPU via taskset, Clang 19.1.7,
 Rust 1.101.0 and Blood 0.0.28. The assembly and shell inputs came from

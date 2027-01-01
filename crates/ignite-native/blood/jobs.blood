@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.jobs
+
+// Indices are stable for the lifetime of a window. A job never stores its URL.
+// The native embedder owns one opaque handle and no references to this list.
+priv struct Job {
+    output: str
+    folder: str
+    task: u64
+    display: [u64; 7]
+}
+
+priv struct Manager {
+    jobs: Vec<Job>
+    root: str
+    private_root: u64
+    children: Vec<u64>
+}
+
+priv const OK: u8 = 0
+priv const UNAVAILABLE: u8 = 1
+priv const NO_JOB: u8 = 2
+priv const BAD_ACTION: u8 = 3
+priv const FULL: u8 = 4
+priv const ACTIVE: u8 = 5
+priv const NO_TICKET: u8 = 6
+priv const CONFLICT: u8 = 7
+priv const NO_FOLDER: u8 = 8
+priv const PARK_FAILED: u8 = 9
+priv const CANCEL_FAILED: u8 = 10
+priv const START_FAILED: u8 = 11
+priv const BAD_PATH: u8 = 12
+priv const DUPLICATE: u8 = 13
+priv const RECORD_FAILED: u8 = 14
+
+pub const ERRORS: [str; 15] = [
+    "", "Download session unavailable", "Unknown download", "Unknown download control",
+    "Four transfers already running", "Already running", "No saved checkpoint yet",
+    "Cannot verify download record", "Folder unavailable", "Could not save pause state",
+    "Could not verify the partial files. Kept them.", "Could not start the Scorch download helper",
+    "Choose a new filename or a valid .scorch checkpoint", "Use the controls on the existing download",
+    "Cannot create a download record"
+]
+
+priv fn unpack(buf: [u8]) -> str {
+    let n = std.bytes.find_byte(buf, 0, buf.len, 0)
+    std.bytes.to_str(buf[0..n]) ?? ""
+}
+
+priv fn new_job(output: str, folder: str) -> Job {
+    Job { output: output.clone(), folder: folder.clone(), task: 0, display: [0u64, 0, 0, 0, 0, 0, 0] }
+}
+
+priv fn update(mut job: Job, event: u8) {
+    let _ = ignite.transfer.apply(mut job.display, event, "")
+}
+
+priv fn discard_empty(folder: str) needs { std.sys.Fs } {
+    // Never recursively delete a regular job. A new ticket must survive.
+    let info = std.sys.Fs.lstat(folder) ?? { return }
+    if info.kind is .Dir { std.sys.Fs.remove(folder) ?? { return } }
+}
+
+priv fn collect(mut job: Job, stop: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if job.task == 0 { return false }
+    let result = ignite.process.collect(job.task, stop, mut job.display)
+    if result == 0 { return false }
+    job.task = 0
+    if result == 1 { discard_empty(job.folder) }
+    result == 1
+}
+
+priv fn begin(mut job: Job, step: u8, url: [u8]) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads } {
+    if job.task != 0 { return false }
+    job.task = ignite.process.start(step, std.bytes.of_str(job.output), std.bytes.of_str(job.folder), url)
+    if job.task == 0 { return false }
+    update(mut job, ignite.transfer.CONNECTING)
+    true
+}
+
+priv fn active(mut jobs: [Job]) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let count = 0u64
+    for i in 0..jobs.len {
+        let _ = collect(mut jobs[i], false)
+        if jobs[i].task != 0 { count += 1 }
+    }
+    count
+}
+
+priv fn duplicate(jobs: [Job], dest: [u8]) -> bool needs { std.sys.Fs } {
+    for i in 0..jobs.len {
+        if ignite.session.duplicate(dest, std.bytes.of_str(jobs[i].output),
+            std.bytes.of_str(jobs[i].folder), jobs[i].task != 0) { return true }
+    }
+    false
+}
+
+@export("ignite_launcher_open")
+pub fn open(private_window: bool, directory: [u8]) -> u64 {
+    let token = 0u64
+    let root = if private_window {
+        let buf = Vec.filled<u8>(ignite.transfer.DEST_SIZE, 0)
+        token = ignite.session.private_root(mut buf.view_of_mut())
+        if token == 0 { return 0 }
+        unpack(buf.view_of())
+    } else { std.bytes.to_str(directory) ?? "" }
+    let data = Manager { jobs: Vec.new<Job>(), root: move root, private_root: token, children: Vec.new<u64>() }
+    let .Ok(id) = std.hot.try_box_new(move data) else {
+        if token != 0 { let _ = ignite.session.release(token) }
+        return 0
+    }
+    id
+}
+
+@export("ignite_launcher_close")
+pub fn close(handle: u64) -> bool {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let .Some(data) = std.hot.try_box_take<Manager>(handle) else { return false }
+        let jobs = data.jobs.view_of_mut()
+        // Shutdown leaves running tickets eligible for automatic recovery.
+        for i in 0..jobs.len { let _ = collect(mut jobs[i], true) }
+        for child in data.children { let _ = ignite.session.reap(child, true) }
+        data.private_root == 0 || ignite.session.release(data.private_root)
+    }
+}
+
+// The host streams directory entries. Stop asking once the restore limit
+// is reached. Never mix a private session with regular startup records.
+@export("ignite_launcher_import_job")
+pub fn import_job(handle: u64, folder: [u8]) -> bool {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Threads.Live } {
+        std.hot.try_with_box_mut<Manager, bool>(handle, { mut data =>
+            if data.private_root != 0 || data.jobs.len() >= ignite.transfer.MAX_RESTORED { return false }
+            let dir = std.bytes.to_str(folder) ?? { return true }
+            let parent = std.path.parent(dir) ?? { return true }
+            if !ignite.session.same_path(std.bytes.of_str(parent), std.bytes.of_str(data.root),
+                                         std.os.target() is .Windows) { return true }
+            let buf = Vec.filled<u8>(ignite.transfer.DEST_SIZE, 0)
+            let count = active(mut data.jobs.view_of_mut())
+            let step = ignite.launcher.restore(folder, count, mut buf.view_of_mut())
+            if step == ignite.launcher.SKIP { return true }
+            let output = unpack(buf.view_of())
+            if duplicate(data.jobs.view_of(), std.bytes.of_str(output)) { return true }
+            let job = new_job(output, dir)
+            if step == ignite.launcher.STOPPED ||
+                (step == ignite.launcher.RECOVER && !begin(mut job, ignite.launcher.CONTINUE, "")) {
+                update(mut job, ignite.transfer.STOPPED)
+            }
+            data.jobs.push(move job)
+            data.jobs.len() < ignite.transfer.MAX_RESTORED
+        }) ?? false
+    }
+}
+
+@export("ignite_launcher_prepare")
+pub fn prepare(handle: u64, action: u8) -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        std.hot.try_with_box_mut<Manager, u8>(handle, { mut data =>
+            if data.root.len() == 0 { return ignite.launcher.UNKNOWN }
+            ignite.launcher.request(action, active(mut data.jobs.view_of_mut()), false, ignite.launcher.EMPTY)
+        }) ?? ignite.launcher.UNKNOWN
+    }
+}
+
+@export("ignite_launcher_submit")
+pub fn submit(handle: u64, step: u8, selected: [u8], url: [u8]) -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Threads.Live } {
+        std.hot.try_with_box_mut<Manager, u8>(handle, { mut data =>
+            if data.root.len() == 0 { return UNAVAILABLE }
+            if step != ignite.launcher.START && step != ignite.launcher.RESUME { return BAD_ACTION }
+            if active(mut data.jobs.view_of_mut()) >= ignite.transfer.MAX_ACTIVE { return FULL }
+            let n = ignite.launcher.output(selected, step == ignite.launcher.RESUME)
+            if n == 0 { return BAD_PATH }
+            let dest = selected[0..n]
+            if duplicate(data.jobs.view_of(), dest) { return DUPLICATE }
+            let path = std.bytes.to_str(dest) ?? { return BAD_PATH }
+            let buf = Vec.filled<u8>(ignite.transfer.DEST_SIZE, 0)
+            if !ignite.session.record(std.bytes.of_str(data.root), mut buf.view_of_mut()) { return RECORD_FAILED }
+            let job = new_job(path, unpack(buf.view_of()))
+            if !begin(mut job, step, url) { discard_empty(job.folder); return START_FAILED }
+            data.jobs.push(move job)
+            OK
+        }) ?? UNAVAILABLE
+    }
+}
+
+priv fn change(mut job: Job, step: u8) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads } {
+    if step == ignite.launcher.CONTINUE {
+        return if begin(mut job, step, "") { OK } else { START_FAILED }
+    }
+    if step == ignite.launcher.LIMIT { return FULL }
+    if step == ignite.launcher.BUSY { return ACTIVE }
+    if step == ignite.launcher.MISSING { return NO_TICKET }
+    if step == ignite.launcher.CONFLICT { return CONFLICT }
+    if step != ignite.launcher.PAUSE && step != ignite.launcher.CANCEL { return BAD_ACTION }
+    if collect(mut job, true) { return OK }
+    let dir = std.bytes.of_str(job.folder)
+    let status = ignite.launcher.checked_ticket(dir, ignite.launcher.PARK)
+    if status == ignite.launcher.INVALID { return PARK_FAILED }
+    if status == ignite.launcher.EMPTY { return OK }
+    update(mut job, ignite.transfer.PAUSED)
+    if step == ignite.launcher.CANCEL {
+        if ignite.process.start(step, std.bytes.of_str(job.output), dir, "") == 0 { return CANCEL_FAILED }
+        update(mut job, ignite.transfer.CANCELLED)
+        discard_empty(job.folder)
+    }
+    OK
+}
+
+@export("ignite_launcher_control")
+pub fn control(handle: u64, action: u8, id: u64) -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Random.Live } {
+        std.hot.try_with_box_mut<Manager, u8>(handle, { mut data =>
+            if id >= data.jobs.len() { return NO_JOB }
+            let jobs = data.jobs.view_of_mut()
+            let count = active(mut jobs)
+            let state = ignite.launcher.checked_ticket(std.bytes.of_str(jobs[id].folder), ignite.launcher.INSPECT)
+            let step = ignite.launcher.request(action, count, jobs[id].task != 0, state)
+            if step != ignite.launcher.FOLDER { return change(mut jobs[id], step) }
+            let child = ignite.session.auxiliary(false, std.bytes.of_str(jobs[id].output))
+            if child == 0 { return NO_FOLDER }
+            data.children.push(child)
+            OK
+        }) ?? UNAVAILABLE
+    }
+}
+
+@export("ignite_launcher_incognito")
+pub fn incognito(handle: u64) -> bool {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Random.Live } {
+        std.hot.try_with_box_mut<Manager, bool>(handle, { mut data =>
+            let child = ignite.session.auxiliary(true, "")
+            if child == 0 { return false }
+            data.children.push(child)
+            true
+        }) ?? false
+    }
+}
+
+@export("ignite_launcher_tick")
+pub fn tick(handle: u64) -> bool {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        std.hot.try_with_box_mut<Manager, bool>(handle, { mut data =>
+            if data.children.len() == 0 { return true }
+            let live = Vec.new<u64>()
+            for child in data.children {
+                if !ignite.session.reap(child, false) { live.push(child) }
+            }
+            data.children = move live
+            true
+        }) ?? false
+    }
+}
+
+@export("ignite_launcher_item")
+pub fn item(handle: u64, id: u64, mut out: [u8]) -> u64 {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let .Some((display, path, folder)) = std.hot.try_with_box_mut<Manager, Option<([u64; 7], str, str)>>(handle, { mut data =>
+            if id >= data.jobs.len() { return .None }
+            let jobs = data.jobs.view_of_mut()
+            let _ = collect(mut jobs[id], false)
+            .Some((jobs[id].display, jobs[id].output.clone(), jobs[id].folder.clone()))
+        }) ?? .None else { return 0 }
+        ignite.launcher.snapshot(display, id, std.bytes.of_str(path), std.bytes.of_str(folder), mut out)
+    }
+}
+
+test "closed or unavailable managers cannot control transfers or start workers" {
+    let handle = open(false, "")
+    assert handle != 0
+    assert prepare(handle, ignite.commands.command("download", false)) == ignite.launcher.UNKNOWN
+    assert submit(handle, ignite.launcher.START, "file", "") == UNAVAILABLE
+    assert control(handle, ignite.commands.command("cancelDownload", true), 0) == NO_JOB
+    assert close(handle)
+    assert !close(handle)
+    assert !tick(handle)
+    assert control(handle, 0, 0) == UNAVAILABLE
+}

@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace scorchbench
+
+// Time a whole batch behind one boundary. All three backends use the same
+// clock and indirect call. A zero repetition count returns one kernel result.
+extern service Sample {
+    fn measure(op: u8, backend: u8, mut data: [u8], reps: u64) -> u64 = "scorch_measure"
+}
+
+priv const ROUNDS: u64 = 15
+priv const OPS: [str; 4] = ["tag", "token", "ascii", "swap"]
+priv const NAMES: [str; 3] = ["Rust", "AVX2", "Blood"]
+
+priv fn pixels(n: u64) -> Vec<u8> {
+    let data = Vec.filled<u8>(n, 0)
+    for i in 0..n { data[i] = (((i * 37) ^ (i >> 7)) & 255).to_u8() }
+    data
+}
+
+priv fn validate(op: u8, input: [u8], offset: u64) needs { Sample } {
+    assert input.len >= 32 && (op != 3 || input.len % 32 == 0)
+    let end = offset + input.len
+    let original = Vec.filled<u8>(end + 32, 173)
+    let _ = std.slice.copy_bytes(mut original[offset..end], input)
+    let expected = original.clone()
+    let result = Sample.measure(op, 0, mut expected[offset..end], 0)
+    for backend in [1u8, 2] {
+        let actual = original.clone()
+        assert Sample.measure(op, backend, mut actual[offset..end], 0) == result
+        assert std.bytes.eq(actual.view_of(), expected.view_of())
+    }
+}
+
+priv fn preflight() needs { Sample } {
+    for n in [32u64, 33, 47, 63, 64, 65, 95, 127, 128, 129, 255, 256, 257, 511, 512, 513, 4095] {
+        let data = Vec.filled<u8>(n, 97)
+        for op in [0u8, 1, 2] { validate(op, data.view_of(), 0) }
+        for at in [0u64, 1, 15, 16, 30, 31, n / 2, n - 2, n - 1] {
+            for b in 0..256 {
+                data[at] = b.to_u8()
+                for op in [0u8, 1, 2] { validate(op, data.view_of(), at % 32) }
+            }
+            data[at] = 97
+        }
+    }
+    for blocks in 1..34 { validate(3, pixels(blocks * 32).view_of(), blocks % 32) }
+}
+
+priv fn fixed(value: f64, scale: u64) -> str {
+    let rounded = std.f64.round(value * scale.to_f64()).to_u64()
+    let tail = "${scale + rounded % scale}"
+    let digits = std.text.strip_prefix(tail, "1") ?? ""
+    "${rounded / scale}.$digits"
+}
+
+priv fn compare(op: u8, label: str, input: [u8]) needs { Sample, std.sys.Stdio } fails { std.sys.IoError } {
+    validate(op, input, 0)
+    let buf = Vec.filled<u8>(input.len, 0)
+    let _ = std.slice.copy_bytes(mut buf.view_of_mut(), input)
+    let reps = [2u64, 2, 2]
+    // Even batches undo in-place swaps before we rotate the order.
+    for i in 0..3 {
+        while Sample.measure(op, i.to_u8(), mut buf.view_of_mut(), reps[i]) < 3000000 && reps[i] < 8388608 {
+            reps[i] *= 2
+        }
+    }
+    let samples = Vec.filled<u64>(3 * ROUNDS, 0)
+    for r in 0..ROUNDS {
+        for slot in 0..3 {
+            let i = (r + slot) % 3
+            samples[i * ROUNDS + r] = Sample.measure(op, i.to_u8(), mut buf.view_of_mut(), reps[i])
+            assert std.bytes.eq(buf.view_of(), input)
+        }
+    }
+    let medians = [0.0f64, 0.0, 0.0]
+    let name = OPS[op.to_u64()].clone()
+    for i in 0..3 {
+        let row = Vec.new<u64>()
+        for r in 0..ROUNDS {
+            let elapsed = samples[i * ROUNDS + r]
+            row.push(elapsed)
+            let time = fixed(elapsed.to_f64() / reps[i].to_f64(), 10000)
+            std.sys.Stdio.write_err_bytes("$name,$label,${input.len},${NAMES[i]},${r + 1},${reps[i]},$time\n")?
+        }
+        row.sort()
+        medians[i] = row[ROUNDS / 2].to_f64() / reps[i].to_f64()
+    }
+    let ratio = medians[1] / medians[2]
+    std.sys.Stdio.write_out("| $name / $label | ${input.len} | ${fixed(medians[0], 100)} | ${fixed(medians[1], 100)} | ${fixed(medians[2], 100)} | ${fixed(ratio, 100)} |\n")?
+}
+
+priv fn run(shell: [u8], css: [u8]) needs { Sample, std.sys.Stdio } fails { std.sys.IoError } {
+    preflight()
+    std.sys.Stdio.write_err_bytes("operation,fixture,bytes,backend,round,repetitions,ns_per_call\n")?
+    std.sys.Stdio.write_out("Preflight passed. Median nanoseconds per call over $ROUNDS rounds. Lower is faster.\n\n")?
+    std.sys.Stdio.write_out("| Operation / fixture | Bytes | Rust | AVX2 | Blood | AVX2 time / Blood time |\n|---|---:|---:|---:|---:|---:|\n")?
+    compare(0, "shell next tag", shell[1..shell.len])?
+    compare(1, "shell first token", shell[1..shell.len])?
+    let long = Vec.filled<u8>(4097, 120)
+    compare(0, "absent", long.view_of())?
+    long[4096] = 60
+    compare(0, "late", long.view_of())?
+    for n in [64u64, 512, 4096] {
+        long[n] = 62
+        compare(1, "late", long.view_of()[0..n + 1])?
+        long[n] = 120
+    }
+    compare(2, "shell CSS", css)?
+    let mixed = std.bytes.Bytes.new()
+    mixed.push_bytes(css)
+    mixed.push_str("/* café */")
+    compare(2, "non-ASCII tail", mixed.view_of())?
+    compare(3, "64x64", pixels(64 * 64 * 4).view_of())?
+    compare(3, "1920x1080", pixels(1920 * 1080 * 4).view_of())?
+}
+
+@export("bench_compare")
+pub fn start(shell: [u8], css: [u8]) -> bool {
+    if shell.len < 33 || css.len < 32 { return false }
+    provide { Sample, std.sys.SystemStdio } {
+        run(shell, css) ?? { return false }
+    }
+    true
+}

@@ -238,6 +238,7 @@ impl Desktop {
     }
 
     pub(crate) fn pump(&self, head: &HeadedWindow, state: &RunningAppState) {
+        if let Ok(mut launcher) = self.launcher.try_borrow_mut() { launcher.reap_windows(); }
         let messages = std::mem::take(&mut *self.inbox.messages.borrow_mut());
         for msg in messages {
             if !self.private && let Some(config) = msg.get("settings") && save(config, self.private).is_none() {
@@ -285,7 +286,7 @@ impl Desktop {
                             let _ = win.drag_resize_window(direction);
                         }
                         Action::Incognito => {
-                            if launch::incognito().is_err() {
+                            if self.launcher.borrow_mut().incognito().is_err() {
                                 self.emit(json!({"notice":"Could not open an Incognito window"}));
                             }
                         }

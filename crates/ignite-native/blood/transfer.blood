@@ -53,6 +53,10 @@ priv fn active(code: u64) -> bool {
 
 @export("ignite_transfer_event")
 pub fn event(mut job: [u64], action: u8, line: [u8]) -> bool {
+    apply(mut job, action, line)
+}
+
+pub fn apply(mut job: [u64], action: u8, line: [u8]) -> bool {
     if job.len != WORDS || action > LINE { return false }
     if action != LINE {
         if action == CONNECTING {

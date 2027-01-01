@@ -133,7 +133,7 @@ diff --git a/Cargo.lock b/Cargo.lock
 + "rayon",
   "serde",
   "servo-base",
-@@ -10026,11 +10109,13 @@ name = "servoshell"
+@@ -10026,11 +10109,12 @@ name = "servoshell"
   "rfd",
   "rustls",
 + "scorch-ui",
@@ -144,10 +144,9 @@ diff --git a/Cargo.lock b/Cargo.lock
   "servo-webdriver-server",
   "signal-hook-registry",
   "surfman",
-+ "tempfile",
   "tokio",
   "tracing",
-@@ -12178,4 +12263,5 @@ dependencies = [
+@@ -12178,4 +12262,5 @@ dependencies = [
   "bitflags 2.13.2",
   "lazy_static",
 + "serde",
@@ -3154,12 +3153,11 @@ diff --git a/ports/servoshell/Cargo.toml b/ports/servoshell/Cargo.toml
 +ProductName = "Scorch"
  
  [features]
-@@ -153,5 +153,7 @@
+@@ -153,5 +153,6 @@
  headers = { workspace = true }
  itertools = { workspace = true }
  rfd = { workspace = true }
 +scorch-ui = { path = "../../@SCORCH_CRATES@/scorch-ui", features = ["servo-host"] }
-+tempfile = { workspace = true }
  serde_json = { workspace = true }
  # For optional feature servo-allocator/use-jemalloc and servo-allocator/allocation-tracking
 diff --git a/ports/servoshell/desktop/gui.rs b/ports/servoshell/desktop/gui.rs

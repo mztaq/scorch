@@ -51,14 +51,20 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
         let args = std.os.args()
         if args.len() != 3 { fail std.Malformed { at: 0 } }
         let dir = args[0].clone()
-        let (before, after) = assets(Sources {
+        let src = Sources {
             html: std.sys.Fs.read_text("${dir}/shell.html")?
             css: std.sys.Fs.read_text("${dir}/style.css")?
             regular: std.sys.Fs.read_text("${dir}/manrope-regular.b64")?
             bold: std.sys.Fs.read_text("${dir}/manrope-bold.b64")?
             script: std.sys.Fs.read_text("${dir}/shell.js")?
             host: std.sys.Fs.read_text("${dir}/host.js")?
-        })?
+        }
+        let (before, after) = assets(src)?
+        // Verify both fragments against the original whole-template expansion
+        // for the real desktop assets before publishing a precompiled bundle.
+        let css = std.text.replace(std.text.replace(src.css, "@manrope-regular@", src.regular), "@manrope-bold@", src.bold)
+        let template = std.text.replace(std.text.replace(src.html, "@style@", css), "@shell@", "${src.script}\n${src.host}")
+        if template != "${before}@settings@${after}" { fail std.Malformed { at: 0 } }
         let prefix = encode(before)
         let suffix = encode(after)
         std.sys.Fs.write(args[1], prefix.into_vec())?

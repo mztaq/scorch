@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.process
+
+// The desktop owns a thread-pinned task token. Only the control block is
+// shared with the reader. The pipe and process have a single linear owner.
+@derive(Copy)
+priv struct Progress {
+    data: [u64; 7]
+    stop: bool
+}
+
+priv struct Reader {
+    pipe: std.sys.IoChild
+    progress: u64
+}
+
+priv struct Task {
+    thread: std.sys.Thread<std.sys.IoChild>
+    progress: u64
+}
+
+priv fn publish(id: u64, data: [u64]) -> bool {
+    let result = std.hot.try_with_box_mut<Progress, bool>(id, { mut p =>
+        for i in 0..ignite.transfer.WORDS { p.data[i] = data[i] }
+        p.stop
+    })
+    result ?? false
+}
+
+priv fn parse(mut data: [u64], mut line: std.bytes.Bytes, chunk: [u8]) {
+    for i in 0..chunk.len {
+        let b = chunk[i]
+        if b == 10 {
+            let n = line.len()
+            if n > 0 && line.view_of()[n - 1] == 13 { n -= 1 }
+            let _ = ignite.transfer.apply(mut data, ignite.transfer.LINE, line.view_of()[0..n])
+            line.clear()
+        } else if line.len() < 130 { line.push_byte(b) }
+    }
+}
+
+priv fn read_pipe(move input: Reader) -> std.sys.IoChild {
+    let Reader { pipe, progress } = move input
+    let data = [0u64, 0, 0, 0, 0, 0, 0]
+    let _ = ignite.transfer.apply(mut data, ignite.transfer.CONNECTING, "")
+    let line = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    // Block on the pipe between updates. A silent server must not prevent
+    // pause or shutdown from joining the worker.
+    while !publish(progress, data) {
+        chunk.clear()
+        let n = pipe.read_stdout_within(mut chunk, 25000000) catch {
+            e => if e.kind is .TimedOut { continue } else { break }
+        }
+        if n == 0 { break }
+        parse(mut data, mut line, chunk.view_of())
+    }
+    let _ = publish(progress, data)
+    move pipe
+}
+
+priv fn signal(id: u64) {
+    // Only called with a live progress token. A reader lease copies seven
+    // words and never blocks, allocates or performs IO under the lease.
+    loop {
+        if std.hot.try_with_box_mut<Progress, bool>(id, { mut p => p.stop = true; true }) is .Some(_) { break }
+    }
+}
+
+priv fn monitor(move child: std.sys.IoChild) -> u64 needs { std.sys.Threads, std.sys.Process } {
+    let data = [0u64, 0, 0, 0, 0, 0, 0]
+    let _ = ignite.transfer.apply(mut data, ignite.transfer.CONNECTING, "")
+    let state = Progress { data, stop: false }
+    let .Ok(progress) = std.hot.try_box_new_shared(move state) else {
+        std.sys.IoChild.abort(move child)
+        return 0
+    }
+    let input = Reader { pipe: move child, progress }
+    let thread = match std.sys.Thread.spawn(move input, read_pipe) {
+        .Ok(t) => t
+        .Err(err) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move err
+            let Reader { pipe, progress: _ } = move arg
+            std.sys.IoChild.abort(move pipe)
+            let _ = std.hot.try_box_drop<Progress>(progress)
+            return 0
+        }
+    }
+    let task = Task { thread: move thread, progress }
+    match std.hot.try_box_new(move task) {
+        .Ok(id) => id
+        .Err(failed) => {
+            let Task { thread: t, progress: _ } = move failed
+            signal(progress)
+            let failed_pipe = std.sys.Thread.join(move t)
+            std.sys.IoChild.abort(move failed_pipe)
+            let _ = std.hot.try_box_drop<Progress>(progress)
+            0
+        }
+    }
+}
+
+pub fn environment(ticket: str) -> Vec<str> needs { std.sys.Env } {
+    let env = Vec.new<str>()
+    for pair in std.sys.Env.vars() {
+        let (key, value) = pair
+        if std.text.eq_ignore_ascii_case(key, "SCORCH_JOB") { continue }
+        if ticket.len() == 0 && std.text.eq_ignore_ascii_case(key, "SCORCH_CLASSIC_UI") { continue }
+        env.push("${key}=${value}")
+    }
+    if ticket.len() > 0 { env.push("SCORCH_JOB=${ticket}") }
+    env
+}
+
+priv fn successful(exit: std.sys.Exit) -> bool { exit is .Code(code) && code == 0 }
+
+// The only executable allowed here is the helper resolved from the current
+// application. User URLs go through stdin. No shell or command line parsing.
+pub fn start(mode: u8, dest: [u8], dir: [u8], url: [u8]) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads } {
+    if mode != ignite.launcher.START && mode != ignite.launcher.RESUME &&
+       mode != ignite.launcher.CONTINUE && mode != ignite.launcher.CANCEL { return 0 }
+    if (mode == ignite.launcher.START) != (url.len > 0) || url.len > ignite.commands.MAX_URL { return 0 }
+    if ignite.launcher.checked_output(dest, false) == 0 { return 0 }
+    let output = std.bytes.to_str(dest) ?? { return 0 }
+    let root = std.bytes.to_str(dir) ?? { return 0 }
+    let cancel = mode == ignite.launcher.CANCEL
+    let exe = std.sys.Process.self_path() ?? { return 0 }
+    let home = std.path.parent(exe) ?? { return 0 }
+    let suffix = Vec.filled<u8>(128, 0)
+    let n = ignite.launcher.helper(std.bytes.of_str(home).view_of(), mut suffix.view_of_mut())
+    if n == 0 { return 0 }
+    let rel = std.bytes.to_str(suffix.view_of()[0..n]) ?? { return 0 }
+    let cmd = std.sys.command(std.path.join(home, rel))
+    let flag = if cancel { 3u64 } else { mode.to_u64() }
+    std.sys.arg(mut cmd, ignite.launcher.FLAGS[flag])
+    std.sys.arg(mut cmd, output)
+    let name = if cancel { "paused" } else { "running" }
+    cmd.env = .Some(environment(std.path.join(root, name)))
+    let state = ignite.launcher.checked_ticket(dir, ignite.launcher.INSPECT)
+    if cancel && state != ignite.launcher.PAUSED { return 0 }
+    if mode == ignite.launcher.CONTINUE {
+        if state != ignite.launcher.PAUSED && state != ignite.launcher.RUNNING { return 0 }
+        if ignite.launcher.checked_ticket(dir, ignite.launcher.CLAIM) != state { return 0 }
+    } else if !cancel && state != ignite.launcher.EMPTY { return 0 }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: if url.len > 0 { .Pipe } else { .Null }
+        stdout: if cancel { .Null } else { .Capture }
+        stderr: .Null, own_group: true, reset_sigpipe: true
+        detached: std.os.target() is .Windows
+    }) ?? {
+        if !cancel && state == ignite.launcher.PAUSED { let _ = ignite.launcher.checked_ticket(dir, ignite.launcher.PARK) }
+        return 0
+    }
+    if cancel {
+        let result = std.sys.IoChild.wait(move child) ?? { return 0 }
+        return if successful(result) { 1 } else { 0 }
+    }
+    if url.len > 0 {
+        child.write_all(url) ?? { std.sys.IoChild.abort(move child); return 0 }
+        child.close_stdin()
+    }
+    let handle = monitor(move child)
+    if handle == 0 && state == ignite.launcher.PAUSED { let _ = ignite.launcher.checked_ticket(dir, ignite.launcher.PARK) }
+    handle
+}
+
+priv fn copy_status(id: u64, mut out: [u64]) {
+    if std.hot.try_with_box<Progress, [u64; 7]>(id, { p => p.data }) is .Some(data) {
+        for i in 0..ignite.transfer.WORDS { out[i] = data[i] }
+    }
+}
+
+// 0 = still running, 1 = saved, 2 = stopped. A completed call consumes
+// the handle. Shutdown joins the reader before reclaiming its shared state.
+pub fn collect(id: u64, stop: bool, mut out: [u64]) -> u8 needs { std.sys.Process } {
+    if out.len != ignite.transfer.WORDS { return 2 }
+    if !stop {
+        let (ready, state) = std.hot.try_with_box<Task, (bool, u64)>(id, { task =>
+            (task.thread.is_finished(), task.progress)
+        }) ?? { return 2 }
+        if !ready { copy_status(state, mut out); return 0 }
+    }
+    let .Some(task) = std.hot.try_box_take<Task>(id) else { return 2 }
+    let Task { thread, progress } = move task
+    if stop { signal(progress) }
+    let pipe = std.sys.Thread.join(move thread)
+    copy_status(progress, mut out)
+    let _ = std.hot.try_box_drop<Progress>(progress)
+    let result = pipe.try_wait() ?? .None
+    if stop && result is .None {
+        std.sys.IoChild.abort(move pipe)
+    } else {
+        let exit = std.sys.IoChild.wait(move pipe) ?? .Unknown
+        if successful(exit) {
+            let _ = ignite.launcher.finish(mut out, true, ignite.transfer.SAVED)
+            return 1
+        }
+    }
+    let event = if stop { ignite.transfer.PAUSED } else { ignite.transfer.STOPPED }
+    let _ = ignite.launcher.finish(mut out, false, event)
+    2
+}
+
+test "worker accepts fragmented status, CRLF and multiple lines and bounds invalid input" {
+    let job = [0u64, 0, 0, 0, 0, 0, 0]
+    let expected = [0u64, 0, 0, 0, 0, 0, 0]
+    let line = std.bytes.Bytes.new()
+    assert ignite.transfer.apply(mut job, ignite.transfer.CONNECTING, "")
+    assert ignite.transfer.apply(mut expected, ignite.transfer.CONNECTING, "")
+    parse(mut job, mut line, "START 8 600\r\nSTA")
+    parse(mut job, mut line, "TS 33 600 4 141\r")
+    parse(mut job, mut line, "\nLIMIT 2\n")
+    for raw in ["START 8 600", "STATS 33 600 4 141", "LIMIT 2"] {
+        assert ignite.transfer.apply(mut expected, ignite.transfer.LINE, std.bytes.of_str(raw))
+    }
+    parse(mut job, mut line, Vec.filled<u8>(8192, 120).view_of())
+    assert line.len() == 130
+    parse(mut job, mut line, "\n")
+    assert line.len() == 0
+    for i in 0..ignite.transfer.WORDS { assert job[i] == expected[i] }
+}

@@ -51,9 +51,12 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
 - [Transfer status](blood/transfer.blood) reads the destination from the open
   ticket, checks its type and length, and turns helper output into UI snapshots.
   [Launcher policy](blood/launcher.blood) resolves platform helpers, checks
-  destinations, plans recovery and transitions job tickets. The host owns
-  native dialogs, process handles and pipes. The assembly helper
-  validates the checkpoint and manages all network and file transfers.
+  destinations and defines the native picker options. [Jobs](blood/jobs.blood)
+  owns the per-window list, duplicate checks, recovery and ticket transitions.
+  [Process](blood/process.blood) starts the assembly helper and reads its output
+  on a Blood thread. [Session](blood/session.blood) manages temporary directories
+  and Incognito processes. Servo presents native dialogs. The assembly helper
+  validates checkpoints and transfers file data.
 - [Desktop filtering](blood/desktop.blood) checks ad and tracker host
   boundaries and data saver media extensions for eligible requests. The
   host skips disabled filters and clones the request URL only on a block.

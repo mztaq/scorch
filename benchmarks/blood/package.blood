@@ -1,6 +1,6 @@
 Package {
     name: "scorchbench"
     src: "."
-    caps: []
-    ffi: Ffi { symbols: ["bench_*"] }
+    caps: [.Stdio]
+    ffi: Ffi { symbols: ["bench_*", "scorch_measure"] }
 }
