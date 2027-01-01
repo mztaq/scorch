@@ -23,7 +23,7 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-This checkout requires the `ignite-desktop-v8` ABI. Rebuild older bundles and
+This checkout requires the `ignite-desktop-v9` ABI. Rebuild older bundles and
 regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |
@@ -64,10 +64,17 @@ desktop build rejects this setting. Servo still requires its Rust toolchain.
 
 ## UI and isolation
 
-[Blood](../crates/ignite-native/blood/window.blood) decides which tabs to show,
-hide, reload or retire. Each window has independent focus and pointer capture.
-Only visible panes participate in hit tests, in layout order. Blood clips each
-visible layer and computes physical pixels at the current monitor scale.
+Each window has an independent [Blood tab registry](../crates/ignite-native/blood/scene.blood).
+It keeps each open tab's revision, visibility and content policy. Closing a tab
+removes its queued updates. A change to the title, address or load status queues
+one update for that tab. The event loop visits only tabs with pending updates.
+
+[Pointer routing](../crates/ignite-native/blood/window.blood) tests visible panes
+in layout order. Blood draws the shell first and the panes in reverse order so
+the topmost pane receives the click. It clips the frame to the viewport and
+computes physical dimensions at the current monitor scale. The host keeps a
+reusable buffer for the frame and another for pending updates.
+
 [Shell commands](../crates/ignite-native/blood/commands.blood) map to typed
 host actions. Blood checks required IDs and applies the HTTP(S) link policy to
 URLs parsed by Servo. Servo owns WebViews, native events and graphics surfaces.

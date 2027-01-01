@@ -244,3 +244,20 @@ fn browser_gate_tracks_unclaimed_grants_across_workers() {
     assert!(gate.release(low, Some(Outcome::Success), 12));
     assert_eq!(gate.counts(), (0, 0));
 }
+
+#[test]
+fn dispatch_preserves_empty_and_long_keys_without_delimiters() {
+    let mut s = scheduler();
+    for key in [
+        scope("", ""),
+        scope("a\0b", "c"),
+        scope("a", "b\0c"),
+        scope(&"ঢ".repeat(400), &"é".repeat(250)),
+    ] {
+        let id = s.enqueue(key.clone(), Priority::Background, 1).unwrap();
+        let d = s.dispatch(999).unwrap();
+        assert_eq!((d.id, d.scope, d.priority), (id, key, Priority::Background));
+        assert_eq!((s.queued(), s.in_flight()), (0, 1));
+        assert!(s.complete(id, Outcome::Success));
+    }
+}

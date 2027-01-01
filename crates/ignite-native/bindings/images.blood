@@ -6,7 +6,7 @@ namespace bindings
 priv fn policy_export(name: str) -> bool {
     match name {
         "ignite_flow_profile" | "ignite_flow_new" | "ignite_flow_free" |
-        "ignite_flow_submit" | "ignite_flow_finish" | "ignite_flow_dispatch" |
+        "ignite_flow_take" | "ignite_flow_submit" | "ignite_flow_finish" | "ignite_flow_dispatch" |
         "ignite_flow_counts" | "ignite_flow_limit" | "ignite_gate_poll" |
         "ignite_gate_release" | "ignite_guard_new" | "ignite_guard_blocks" |
         "ignite_guard_free" | "ignite_recall_new" | "ignite_recall_predict" |
@@ -38,9 +38,10 @@ priv fn slice_export(name: str) -> bool {
         "ignite_launcher_private_root" | "ignite_launcher_release" | "ignite_launcher_record" |
         "ignite_launcher_output" | "ignite_launcher_ticket" |
         "ignite_launcher_restore" | "ignite_launcher_request" |
-        "ignite_window_batch" | "ignite_window_layer" | "ignite_shell_url" | "ignite_settings_save" | "ignite_settings_load" |
+        "ignite_window_batch" | "ignite_window_notify" | "ignite_window_drain" | "ignite_shell_url" | "ignite_settings_save" | "ignite_settings_load" |
         "ignite_transfer_event" | "ignite_launcher_snapshot" |
-        "ignite_window_layout" | "ignite_window_event" | "ignite_window_move" |
+        "ignite_window_new" | "ignite_window_free" | "ignite_window_frame" | "ignite_window_script" |
+        "ignite_window_event" | "ignite_window_move" |
         "ignite_desktop_command" | "ignite_desktop_external" | "ignite_desktop_block" | "ignite_desktop_domain" |
         "ignite_find" | "ignite_html_end" | "ignite_css_candidate" | "ignite_css_ascii" |
         "ignite_count" | "ignite_prefix" | "ignite_utf16" | "ignite_glyphs" |
@@ -99,6 +100,7 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
     let values = Vec.new<str>()
     let skip = false
     for i in 0..parameters.len() {
+        if parts[1] == "void" { break }
         if skip {
             skip = false
             continue
@@ -117,6 +119,7 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
             slice_argument(text, parameters[i], parameters[i + 1], param, mut args, mut values)?
             skip = true
         } else if ty == "u64" && name != "ignite_delay" && name != "ignite_shell_reply" && !policy_export(name) &&
+                  !std.text.starts_with(name, "ignite_window_") &&
                   (!std.text.starts_with(name, "ignite_launcher_") ||
                    name == "ignite_launcher_snapshot" || name == "ignite_launcher_restore" ||
                    name == "ignite_launcher_request") {
@@ -184,5 +187,9 @@ priv fn write_window_abi(mut out: std.bytes.Bytes) {
     out.push_str("Blur = ${ignite.window.BLUR}, Press = ${ignite.window.PRESS}, Release = ${ignite.window.RELEASE},\n}\n")
     out.push_str("pub const VISIBLE_TAB: u8 = ${ignite.window.VISIBLE_TAB};\n")
     out.push_str("pub const TOGGLE: u8 = ${ignite.window.TOGGLE};\n")
+    out.push_str("pub(super) const CHANGED: u64 = ${ignite.window.CHANGED};\n")
+    out.push_str("pub(super) const APPLY: u64 = ${ignite.window.APPLY};\n")
+    out.push_str("pub const POLICY: u8 = ${ignite.window.POLICY};\n")
+    out.push_str("pub(super) const FRAME: usize = ${ignite.window.FRAME};\n")
     out.push_str("pub const RELOAD: u8 = ${ignite.window.RELOAD};\n")
 }

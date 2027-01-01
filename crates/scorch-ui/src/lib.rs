@@ -11,8 +11,8 @@ pub use filter::Filter;
 #[cfg(ignite_blood)]
 pub use ignite_native::portable::{
     launcher, matches_domain, DesktopAction, Navigation, Packet, Reply, Tab, Transfer,
-    TransferEvent, Window, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT,
-    TOGGLE, VISIBLE_TAB,
+    TransferEvent, Window, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, POLICY, RELOAD,
+    SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 #[cfg(ignite_blood)]
 pub use shell::{shell_url, window_url};
@@ -117,10 +117,11 @@ mod desktop {
     fn independent_windows_route_input_through_the_generated_abi() {
         let main = Window::default();
         let private = Window::default();
-        let bits = |v: f32| u64::from(v.to_bits());
-        let mut row = [5, 9, 0, 0, bits(20.), bits(90.), bits(200.), bits(300.)];
-        let mut action = [0];
-        main.layout(&[row], &mut action, &mut []);
+        let start = Packet::decode(r#"Scorch/{"seq":1,"layout":[{"id":5,"rev":8,"url":"https://a","box":[20,90,200,300]}]}"#).unwrap();
+        let mut action = [1];
+        main.batch(&start, &mut action, &mut []);
+        assert_eq!(main.script(5, "fn").unwrap(), r#"(fn)(JSON.parse("{}"))"#);
+        assert!(private.script(5, "fn").is_none());
         assert_eq!(action[0] & (TOGGLE | VISIBLE_TAB), TOGGLE | VISIBLE_TAB);
         main.event(WindowEvent::Activate);
         assert!(main.active());
@@ -130,15 +131,22 @@ mod desktop {
         assert_eq!(main.motion(10., 40., 2.), (-30., -140.));
         assert_eq!(private.motion(44., 186., 2.), (44., 186.));
         assert_eq!((private.focus(), private.pointer()), (0, 0));
-        let mut retired = [5, 12];
-        row[2] = 8;
-        row[3] = 2;
-        row[6] = 0;
-        main.layout(&[row], &mut action, &mut retired);
-        assert_eq!(action[0] & (TOGGLE | RELOAD | VISIBLE_TAB), TOGGLE | RELOAD);
-        assert_eq!(retired, [0, 12]);
+        let mut retired = [0];
+        let hide =
+            Packet::decode(r#"Scorch/{"seq":2,"layout":[{"id":5,"rev":9,"url":"https://b"}]}"#)
+                .unwrap();
+        action[0] = 1;
+        main.batch(&hide, &mut action, &mut retired);
+        assert_eq!(
+            action[0] & (TOGGLE | RELOAD | VISIBLE_TAB | POLICY),
+            TOGGLE | RELOAD
+        );
+        assert_eq!(retired, [0]);
         assert_eq!((main.focus(), main.pointer()), (0, 0));
-        main.layout(&[], &mut [], &mut retired);
+        let clear = Packet::decode(r#"Scorch/{"seq":3,"layout":[]}"#).unwrap();
+        main.batch(&clear, &mut [], &mut retired);
+        assert_eq!(retired, [5]);
+        assert!(main.script(5, "fn").is_none());
         assert_eq!(main.motion(44., 186., 2.), (44., 186.));
         assert!(matches_domain("a.example.org", "example.org"));
         assert!(!matches_domain("notexample.org", "example.org"));
@@ -328,10 +336,46 @@ mod desktop_bridge {
         assert!(json.contains(r#""lanes":"8""#) && json.contains(r#""resumable":false"#));
         assert!(Window::transfer(&mut job, TransferEvent::Stopped, b""));
         assert!(!Window::transfer(&mut job, TransferEvent::Line, b"RETRY"));
-        assert_eq!(
-            Window::layer([-5., 1., 2., 10.], [0., 0., 10., 5.], 1.25),
-            Some(([0., 1., 2., 5.], 3, 5))
-        );
+    }
+
+    #[test]
+    fn page_callbacks_during_a_drain_are_delivered_next_time() {
+        let w = Window::default();
+        let packet = Packet::decode(
+            r#"Scorch/{"seq":1,"layout":[{"id":11,"url":"https://a","box":[0,90,100,100]}]}"#,
+        )
+        .unwrap();
+        w.batch(&packet, &mut [1], &mut []);
+        let mut seen = Vec::new();
+        w.updates(|id, changed, apply| {
+            seen.push((id, changed, apply));
+            w.notify(id, true);
+            w.notify(id, false);
+            w.updates(|_, _, _| panic!("nested drain"));
+        });
+        w.updates(|id, changed, apply| seen.push((id, changed, apply)));
+        assert_eq!(seen, [(11, false, true), (11, true, true)]);
+        w.updates(|_, _, _| panic!("duplicate callback"));
+    }
+
+    #[test]
+    fn overlapping_views_paint_in_reverse_hit_order_at_each_scale() {
+        let window = Window::default();
+        let start = Packet::decode(r#"Scorch/{"seq":1,"layout":[{"id":2,"url":"https://a","box":[0,90,200,200]},{"id":9,"url":"https://b","box":[10,90,200,200]}]}"#).unwrap();
+        window.batch(&start, &mut [1, 1], &mut []);
+        window.motion(32., 160., 1.);
+        for scale in [1., 1.25, 2.] {
+            let mut views = vec![];
+            window.paint([0., 0., 180., 180.], scale, |id, _, width, height| {
+                views.push(id);
+                if id == 2 {
+                    assert_eq!(width, (180. * scale) as u32);
+                    assert_eq!(height, (90. * scale).round() as u32);
+                }
+            });
+            assert_eq!(views, [0, 9, 2]);
+            assert_eq!(views.last(), Some(&window.pointer()));
+        }
     }
 }
 

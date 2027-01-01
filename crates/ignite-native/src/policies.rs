@@ -79,6 +79,31 @@ impl Flow {
         let mut id = 0;
         found(ignite_flow_dispatch(h, now, &mut id)).then_some(id)
     }
+    /// The standalone API returns owned strings. The browser uses the
+    /// reservation path and never copies its keys back across the ABI.
+    pub fn take(&mut self, now: u64) -> Option<(u64, usize, String, String)> {
+        let h = *self.0.get_mut().unwrap();
+        let mut meta = [0; 4];
+        let mut small = [0; 256];
+        let mut large;
+        let bytes = match ignite_flow_take(h, now, &mut meta, &mut small) {
+            1 => &small[..meta[3] as usize],
+            2 => return None,
+            3 => {
+                large = vec![0; meta[3] as usize];
+                assert_eq!(ignite_flow_take(h, now, &mut meta, &mut large), 1);
+                &large[..meta[3] as usize]
+            }
+            _ => panic!("invalid Blood dispatch"),
+        };
+        let (p, o) = bytes.split_at(meta[2] as usize);
+        let owned = |b: &[u8]| {
+            std::str::from_utf8(b)
+                .expect("Blood scope UTF-8")
+                .to_owned()
+        };
+        Some((meta[0], meta[1] as usize, owned(p), owned(o)))
+    }
     pub fn finish(&mut self, id: u64, event: u64) -> bool {
         let h = *self.0.get_mut().unwrap();
         found(ignite_flow_finish(h, id, event))

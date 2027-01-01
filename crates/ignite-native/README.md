@@ -46,10 +46,11 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   dependency graph at generation time. The 64 rows in the generated tables
   cover eight node types and every combination of parser, preload and
   prefetch flags. Prefetches skip Recall.
-- [Window state](blood/window.blood) reconciles tabs in a single call and
-  keeps a compact list of visible panes. Pointer moves borrow that list,
-  apply the current display scale and return coordinates local to the target.
-  Blood also clips layers to the viewport and calculates physical dimensions.
+- The [window registry](blood/scene.blood) owns tab revisions, page policies
+  and pending updates. Each handle belongs to the thread that created it.
+  [Pointer routing](blood/window.blood) and painting share the same visible
+  panes. One call plans the entire frame, including clipping and scaling.
+  The host draws the returned rows after the Blood call completes.
 - [Shell commands](blood/commands.blood) define actions, required IDs and link
   eligibility. Blood generates Rust action variants and event tags alongside the
   slice bindings. The [binding generator](bindings/launcher.blood) verifies
@@ -188,8 +189,9 @@ fragment delimiters together.
 The Blood scheduler assigns IDs, enforces limits, ages requests and handles
 completion and cancellation. The browser uses a Blood reservation flag
 per active request. Each wake reserves a batch and claims at most one grant
-for its caller. The standalone scheduler retains payloads to return a full
-dispatch. Generated policy wrappers pair names with slice lengths, preserve
+for its caller. The standalone scheduler returns the original priority and
+scope directly from the winning queue. A short output buffer leaves the
+request pending for a retry with a larger buffer. Generated policy wrappers pair names with slice lengths, preserve
 64-bit handles and clocks, and check scalar output types. The host owns
 the locks and handle lifetimes. A shared rule set serializes access to its
 Blood handle. Recall and Flow state belong to the corresponding HTTP context.

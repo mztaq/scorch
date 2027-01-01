@@ -18,10 +18,10 @@ pub use ffi::{
     ignite_delay as frame_delay, ignite_desktop_block as desktop_block,
     ignite_desktop_domain as matches_domain, ignite_desktop_resource as resource,
     ignite_shell_url as build_shell_url, ignite_workers as render_workers, launcher, DesktopAction,
-    Reply, Transfer, TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD,
+    Reply, Transfer, TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, POLICY, RELOAD,
     SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
-pub use packet::{Packet, Tab};
+pub use packet::{read_text, Packet, Tab};
 pub use window::{Navigation, Window};
 
 mod ffi {

@@ -106,15 +106,21 @@ priv fn Scheduler.take(mut s: Scheduler, pos: Position) -> Pending {
     take_pending(mut s.waiting, mut windows[pos.window].lanes[pos.priority], pos)
 }
 
-priv fn start_next(mut s: Scheduler, now: u64) -> Option<(Pending, Position)> {
+priv fn next_position(s: Scheduler, now: u64) -> Option<Position> {
     if s.queued() == 0 || s.active() >= s.limits.active { return .None }
-    let .Some(pos) = choose_pending(s.waiting, s.windows.values_view(), now, s.limits.aging_ms) else {
-        return .None
-    }
+    choose_pending(s.waiting, s.windows.values_view(), now, s.limits.aging_ms)
+}
+
+priv fn start_at(mut s: Scheduler, pos: Position) -> Pending {
     let item = s.take(pos)
     let windows = s.windows.values_view_mut()
     windows[pos.window].active += 1
-    .Some((item, pos))
+    item
+}
+
+priv fn start_next(mut s: Scheduler, now: u64) -> Option<(Pending, Position)> {
+    let .Some(pos) = next_position(s, now) else { return .None }
+    .Some((start_at(mut s, pos), pos))
 }
 
 pub fn Scheduler.dispatch(mut s: Scheduler, now: u64) -> Option<Request> {

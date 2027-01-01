@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The browser gate needs only IDs. The standalone scheduler additionally
-//! returns the original Rust-owned Dispatch to callers that request it.
+//! Blood owns queued scopes. The browser gate returns IDs and the standalone
+//! adapter materializes an owned Dispatch only when a request starts.
 use super::*;
 use ignite_native::portable::policies::{Flow, Rejected};
 
@@ -64,14 +64,12 @@ impl Gate {
 #[derive(Debug)]
 pub struct Scheduler {
     gate: Gate,
-    payloads: HashMap<RequestId, Dispatch>,
 }
 
 impl Scheduler {
     pub fn new(c: Config) -> Result<Self, ConfigError> {
         Ok(Self {
             gate: Gate::new(c)?,
-            payloads: HashMap::new(),
         })
     }
 
@@ -85,40 +83,28 @@ impl Scheduler {
         priority: Priority,
         now_ms: u64,
     ) -> Result<RequestId, EnqueueError> {
-        let id = self.gate.enqueue(&scope, priority, now_ms)?;
-        self.payloads.insert(
-            id,
-            Dispatch {
-                id,
-                scope,
-                priority,
-            },
-        );
-        Ok(id)
+        self.gate.enqueue(&scope, priority, now_ms)
     }
 
     pub fn dispatch(&mut self, now_ms: u64) -> Option<Dispatch> {
-        let id = RequestId(self.gate.0.dispatch(now_ms)?);
-        Some(
-            self.payloads
-                .remove(&id)
-                .expect("Blood returned an unknown request"),
-        )
+        use Priority::*;
+        let (id, rank, partition, origin) = self.gate.0.take(now_ms)?;
+        Some(Dispatch {
+            id: RequestId(id),
+            scope: Scope { partition, origin },
+            priority: [Critical, High, Normal, Background][rank],
+        })
     }
+
     pub fn cancel_queued(&mut self, id: RequestId) -> bool {
-        if !self.gate.0.finish(id.0, 4) {
-            return false;
-        }
-        self.payloads
-            .remove(&id)
-            .expect("Blood cancelled an unknown request");
-        true
+        self.gate.0.finish(id.0, 4)
     }
+
     pub fn complete(&mut self, id: RequestId, outcome: Outcome) -> bool {
         self.gate.0.finish(id.0, event(outcome))
     }
     pub fn queued(&self) -> usize {
-        self.payloads.len()
+        self.gate.0.counts().0
     }
     pub fn in_flight(&self) -> usize {
         self.gate.0.counts().1

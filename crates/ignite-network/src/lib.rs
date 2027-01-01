@@ -4,6 +4,7 @@
 //! This policy does not open sockets or implement HTTP. The engine owns URL
 //! canonicalization, partitioning, TLS, caching, redirects and cancellation.
 
+#[cfg(not(ignite_blood))]
 use std::collections::HashMap;
 
 #[cfg(ignite_blood)]

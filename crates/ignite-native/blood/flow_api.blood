@@ -64,6 +64,32 @@ pub fn dispatch_next(handle: u64, now: u64, mut id: u64) -> u64 {
     1
 }
 
+// Standalone callers need a complete Dispatch. Reuse the canonical scope
+// already owned by its lane instead of keeping a second queue on the host.
+// Metadata: ID, original priority, partition length, total bytes. A short
+// output returns 3 without touching the queue, clock or active permits.
+@export("ignite_flow_take")
+pub fn take_request(handle: u64, now: u64, mut meta: [u64], mut out: [u8]) -> u64 {
+    if meta.len != 4 { return 0 }
+    std.hot.try_with_box_mut<Scheduler, u64>(handle, { mut s =>
+        let .Some(pos) = next_position(s, now) else { return 2 }
+        let key = s.windows.keys_view()[pos.window]
+        let split = key.partition.len()
+        let size = split + key.origin.len()
+        meta[3] = size
+        if out.len < size { return 3 }
+        for i in 0..split { out[i] = key.partition.byte(i) }
+        for i in 0..key.origin.len() { out[split + i] = key.origin.byte(i) }
+        let scope = key.clone()
+        let item = start_at(mut s, pos)
+        s.running.insert(item.id, Running { scope: move scope, reserved: false })
+        meta[0] = item.id
+        meta[1] = pos.priority
+        meta[2] = split
+        1
+    }) ?? 0
+}
+
 // 0 success, 1 congestion, 2 other failure, 3 confirmed cancellation,
 // 4 remove from queue. A queued cancellation never frees an active slot.
 @export("ignite_flow_finish")

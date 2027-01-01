@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Per-window storage and the borrowed slice ABI for ignite.window.
-use super::ffi::{ignite_window_event, ignite_window_layout, ignite_window_move};
+use super::ffi::{ignite_window_event, ignite_window_move};
 use std::cell::{Cell, RefCell};
 
 use super::ffi::{self, Transfer, TransferEvent, WindowEvent};
@@ -11,10 +11,33 @@ pub enum Navigation<'a> {
     Offer(&'a str),
 }
 
-#[derive(Default)]
 pub struct Window {
+    handle: u64,
     state: Cell<[u64; 5]>,
-    panes: RefCell<Vec<[u64; 5]>>,
+    frame: RefCell<Vec<[u64; ffi::FRAME]>>,
+    updates: RefCell<Vec<[u64; 2]>>,
+    // The Blood registry and Servo views share one event-loop thread.
+    thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        let handle = ffi::ignite_window_new();
+        assert_ne!(handle, 0, "Blood window initialization failed");
+        Self {
+            handle,
+            state: Cell::default(),
+            frame: RefCell::default(),
+            updates: RefCell::default(),
+            thread: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        ffi::ignite_window_free(self.handle);
+    }
 }
 
 impl Window {
@@ -37,17 +60,49 @@ impl Window {
         ffi::ignite_desktop_external(scheme, host.unwrap_or_default(), credentials)
     }
 
-    pub fn layer(rect: [f32; 4], bounds: [f32; 4], scale: f32) -> Option<([f32; 4], u32, u32)> {
-        let mut words = [0; 9];
-        words[..4].copy_from_slice(&rect.map(f32::to_bits));
-        words[4..8].copy_from_slice(&bounds.map(f32::to_bits));
-        words[8] = scale.to_bits();
-        ffi::ignite_window_layer(&mut words).then(|| {
-            (
-                std::array::from_fn(|i| f32::from_bits(words[i])),
-                words[4],
-                words[5],
-            )
+    pub fn paint(
+        &self,
+        bounds: [f32; 4],
+        scale: f32,
+        mut draw: impl FnMut(u64, [f32; 4], u32, u32),
+    ) {
+        let [x, y, right, bottom] = bounds.map(f32::to_bits);
+        let viewport = [x, y, right, bottom, scale.to_bits()];
+        let Ok(mut frame) = self.frame.try_borrow_mut() else {
+            return;
+        };
+        frame.resize(1 + self.state.get()[4] as usize, [0; ffi::FRAME]);
+        let count = ffi::ignite_window_frame(self.handle, &viewport, frame.as_flattened_mut());
+        for row in &frame[..count as usize] {
+            let edges = std::array::from_fn(|i| f32::from_bits(row[i + 1] as u32));
+            draw(row[0], edges, row[5] as u32, row[6] as u32);
+        }
+    }
+
+    pub fn notify(&self, id: u64, complete: bool) {
+        ffi::ignite_window_notify(self.handle, id, complete);
+    }
+
+    pub fn updates(&self, mut visit: impl FnMut(u64, bool, bool)) {
+        let Ok(mut rows) = self.updates.try_borrow_mut() else {
+            return;
+        };
+        let read = |rows: &mut [[u64; 2]]| {
+            ffi::ignite_window_drain(self.handle, rows.as_flattened_mut()) as usize
+        };
+        let n = read(&mut rows);
+        if n > rows.len() {
+            rows.resize(n, [0; 2]);
+            assert_eq!(read(&mut rows), n);
+        }
+        for &[id, flags] in &rows[..n] {
+            visit(id, flags & ffi::CHANGED != 0, flags & ffi::APPLY != 0);
+        }
+    }
+
+    pub fn script(&self, id: u64, adapter: &str) -> Option<String> {
+        super::read_text(adapter.len() + 256, |out| {
+            ffi::ignite_window_script(self.handle, id, adapter.as_bytes(), out)
         })
     }
 
@@ -82,52 +137,24 @@ impl Window {
         self.state.set(state);
     }
 
-    pub fn layout(&self, rows: &[[u64; 8]], actions: &mut [u8], retired: &mut [u64]) {
-        self.reconcile(actions, |state, actions, panes| {
-            ignite_window_layout(state, rows.as_flattened(), actions, panes, retired)
-        });
-    }
-
-    pub fn batch(
-        &self,
-        packet: &super::Packet,
-        observed: &[[u64; 2]],
-        retired: &mut [u64],
-    ) -> Vec<u8> {
-        let mut actions = vec![0; observed.len()];
-        self.reconcile(&mut actions, |state, actions, panes| {
-            ffi::ignite_window_batch(
-                state,
-                packet.rows(),
-                observed.as_flattened(),
-                actions,
-                panes,
-                retired,
-            )
-        });
-        actions
-    }
-
-    fn reconcile(
-        &self,
-        actions: &mut [u8],
-        apply: impl FnOnce(&mut [u64], &mut [u8], &mut [u64]) -> bool,
-    ) {
+    /// Entry flags mark URLs accepted by Servo. Blood replaces them with view actions.
+    pub fn batch(&self, packet: &super::Packet, actions: &mut [u8], retired: &mut [u64]) {
         let mut state = self.state.get();
-        let mut panes = self.panes.borrow_mut();
-        panes.resize(actions.len(), [0; 5]);
-        assert!(apply(&mut state, actions, panes.as_flattened_mut()));
+        assert!(ffi::ignite_window_batch(
+            self.handle,
+            &mut state,
+            packet.rows(),
+            packet.text.as_bytes(),
+            actions,
+            retired
+        ));
         self.state.set(state);
     }
 
     pub fn motion(&self, x: f64, y: f64, scale: f32) -> (f64, f64) {
         let mut state = self.state.get();
         let mut point = [x.to_bits(), y.to_bits(), f64::from(scale).to_bits()];
-        assert!(ignite_window_move(
-            &mut state,
-            self.panes.borrow().as_flattened(),
-            &mut point
-        ));
+        assert!(ignite_window_move(self.handle, &mut state, &mut point));
         self.state.set(state);
         (f64::from_bits(point[0]), f64::from_bits(point[1]))
     }

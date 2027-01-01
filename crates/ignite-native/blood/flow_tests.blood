@@ -150,3 +150,23 @@ test "browser window leaves global caps and aging unchanged" {
     assert browser.queued == base.queued && browser.queued == 1024
     assert browser.minimum == base.minimum && browser.aging_ms == base.aging_ms
 }
+
+test "dispatch sizing preserves the pending item and its original priority after aging" {
+    let h = create(1, 2, 1, 1, 1, 10)
+    let id = 0u64
+    assert submit(h, "é", "😺", 3, 0, 0, mut id) == 1
+    let meta = [45u64, 45, 45, 45]
+    let data = [68u8, 68, 68, 68, 68, 68]
+    let short = [34u8]
+    assert take_request(h, 50, mut meta, mut short) == 3
+    assert short[0] == 34 && meta[0] == 45 && meta[3] == 6
+    let q = 0u64
+    let a = 0u64
+    assert counts(h, mut q, mut a) == 1 && q == 1 && a == 0
+    assert take_request(h, 50, mut meta, mut data) == 1
+    assert meta[0] == id && meta[1] == 3 && meta[2] == 2 && meta[3] == 6
+    assert std.bytes.eq(data, "é😺")
+    assert take_request(h, 51, mut meta, mut data) == 2
+    assert finish(h, id, 0) == 1 && release(h) == 1
+    assert take_request(h, 52, mut meta, mut data) == 0
+}

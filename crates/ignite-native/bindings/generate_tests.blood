@@ -144,3 +144,9 @@ test "typed text exports reject mutable pointers and unexpected count widths" {
     let binary = generate("extern uint64_t ignite_count(const uint8_t *s_ptr, size_t s_len, uint8_t needle);")?
     assert std.text.contains(binary, "fn ignite_count(p0: &[u8], p2: u8) -> usize")
 }
+
+test "the window constructor takes no arguments and uses the checked runtime wrapper" {
+    let code = generate("extern uint64_t ignite_window_new(void);")?
+    assert std.text.contains(code, "pub(super) fn ignite_window_new() -> u64")
+    assert std.text.contains(code, "call(|| unsafe { ignite_window_new() })")
+}

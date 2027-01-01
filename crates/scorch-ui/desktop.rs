@@ -90,9 +90,15 @@ impl WebViewDelegate for ShellDelegate {
 // No command handling on the untrusted side of the boundary.
 struct PageDelegate {
     inbox: Rc<Inbox>,
-    changed: Cell<bool>,
-    loaded: Cell<bool>,
+    window: Weak<Window>,
+    id: u64,
     filter: Cell<Filter>,
+}
+
+impl PageDelegate {
+    fn notify(&self, complete: bool) {
+        if let Some(window) = self.window.upgrade() { window.notify(self.id, complete); }
+    }
 }
 
 impl WebViewDelegate for PageDelegate {
@@ -154,11 +160,10 @@ impl WebViewDelegate for PageDelegate {
     fn notify_cursor_changed(&self, view: WebView, cursor: servo::Cursor) {
         self.inbox.cursor(&view, cursor);
     }
-    fn notify_url_changed(&self, _: WebView, _: Url) { self.changed.set(true); }
-    fn notify_page_title_changed(&self, _: WebView, _: Option<String>) { self.changed.set(true); }
+    fn notify_url_changed(&self, _: WebView, _: Url) { self.notify(false); }
+    fn notify_page_title_changed(&self, _: WebView, _: Option<String>) { self.notify(false); }
     fn notify_load_status_changed(&self, _: WebView, status: LoadStatus) {
-        self.changed.set(true);
-        if matches!(status, LoadStatus::Complete) { self.loaded.set(true); }
+        self.notify(matches!(status, LoadStatus::Complete));
     }
 }
 
@@ -166,9 +171,6 @@ struct Page {
     view: WebView,
     surface: Surface,
     events: Rc<PageDelegate>,
-    rect: Option<Rect>,
-    revision: u64,
-    policy: String,
 }
 
 pub(crate) struct Desktop {
@@ -178,7 +180,7 @@ pub(crate) struct Desktop {
     surface: Surface,
     inbox: Rc<Inbox>,
     pages: RefCell<HashMap<u64, Page>>,
-    input: Window,
+    input: Rc<Window>,
     scale: Cell<f32>,
 }
 
@@ -200,7 +202,7 @@ impl Desktop {
         chrome.show();
         let focused = head.has_platform_focus();
         chrome.set_focused(focused);
-        let input = Window::default();
+        let input = Rc::new(Window::default());
         if focused { input.event(WindowEvent::Activate); }
         head.winit_window().set_min_inner_size(Some(dpi::LogicalSize::new(360, 320)));
         let _ = head.scorch.set(Self {
@@ -308,20 +310,20 @@ impl Desktop {
             self.route(WindowEvent::Shell);
             self.emit(&Reply::DownloadLink.encode(0, url.as_str(), "", 0));
         }
-        for (id, page) in self.pages.borrow().iter() {
-            if page.events.changed.replace(false) {
+        let pages = self.pages.borrow();
+        self.input.updates(|id, changed, apply| {
+            let Some(page) = pages.get(&id) else { return };
+            if changed {
                 if let Some(url) = page.view.url().and_then(|u| external(u.as_str())) {
                     let history = u8::from(page.view.can_go_back()) | u8::from(page.view.can_go_forward()) << 1;
                     let title = page.view.page_title().unwrap_or_default();
-                    self.emit(&Reply::Page.encode(*id, url.as_str(), &title, history));
+                    self.emit(&Reply::Page.encode(id, url.as_str(), &title, history));
                 }
             }
-            if page.events.loaded.replace(false) {
-                page.view.evaluate_javascript(
-                    format!("({})(JSON.parse({}))", include_str!("desktop/content.js"),
-                            Reply::Policy.encode(0, &page.policy, "", 0)), |_| {});
+            if apply && let Some(script) = self.input.script(id, include_str!("desktop/content.js")) {
+                page.view.evaluate_javascript(script, |_| {});
             }
-        }
+        });
     }
 
     fn sync<'a>(&self, head: &HeadedWindow, state: &RunningAppState, packet: &Packet,
@@ -329,21 +331,16 @@ impl Desktop {
         let mut pages = self.pages.borrow_mut();
         // Servo validates URLs and owns the surfaces. Blood reconciles the
         // entire layout once and returns action bits plus the IDs to remove.
-        let mut retired: Vec<_> = pages.keys().copied().collect();
-        let mut observed = Vec::with_capacity(layout.len());
-        let mut inputs = Vec::with_capacity(layout.len());
-        for item in layout {
+        let mut retired = vec![0; pages.len()];
+        let mut actions = Vec::with_capacity(layout.len());
+        let inputs: Vec<_> = layout.map(|item| {
             let url = external(item.url);
-            observed.push(match (url.is_some(), pages.get(&item.id)) {
-                (false, _) => [0, 3],
-                (true, None) => [0, 0],
-                (true, Some(page)) => [page.revision, 1 + u64::from(page.rect.is_some())],
-            });
-            inputs.push((item, url));
-        }
+            actions.push(u8::from(url.is_some()));
+            (item.id, item.filters, url)
+        }).collect();
         let focus = self.input.focus();
         let pointer = self.input.pointer();
-        let actions = self.input.batch(packet, &observed, &mut retired);
+        self.input.batch(packet, &mut actions, &mut retired);
         if focus != self.input.focus() {
             if let Some(page) = pages.get(&focus) { page.view.set_focused(false); }
             self.chrome.set_focused(self.input.active());
@@ -353,38 +350,30 @@ impl Desktop {
             head.set_cursor(servo::Cursor::Default);
         }
         for id in retired { if id != 0 { pages.remove(&id); } }
-        for ((item, url), action) in inputs.into_iter().zip(actions) {
-            let Some(url) = url else { continue };
-            let Tab { id, revision: rev, bounds: [x,y,w,h], .. } = item;
+        for ((id, filters, url), action) in inputs.into_iter().zip(actions) {
             if action == 0 { continue; }
-            let rect = (action & scorch_ui::VISIBLE_TAB != 0).then(||
-                Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)));
+            let Some(url) = url else { continue };
             let page = pages.entry(id).or_insert_with(|| {
                 trace_startup("creating visible site view");
                 let surface = head.scorch_surface(PhysicalSize::new(1, 1));
                 let events = Rc::new(PageDelegate {
-                    inbox: self.inbox.clone(), changed: Cell::new(false), loaded: Cell::new(false),
-                    filter: Cell::default(),
+                    inbox: self.inbox.clone(), window: Rc::downgrade(&self.input), id,
+                    filter: Cell::new(Filter::from_flags(filters)),
                 });
                 let view = WebViewBuilder::new(state.servo(), surface.clone())
                     .delegate(events.clone()).hidpi_scale_factor(head.hidpi_scale_factor())
                     .url(url.clone()).build();
                 view.set_focused(false);
-                Page { view, surface, events, rect: None, revision: rev, policy: String::new() }
+                Page { view, surface, events }
             });
+            if action & scorch_ui::POLICY != 0 {
+                page.events.filter.set(Filter::from_flags(filters));
+            }
             if action & scorch_ui::RELOAD != 0 {
                 page.view.load(url);
-                page.revision = rev;
             }
             if action & scorch_ui::TOGGLE != 0 {
-                if rect.is_some() { page.view.show(); } else { page.view.hide(); }
-            }
-            page.rect = rect;
-            let policy = if item.policy.is_empty() { "{}" } else { item.policy };
-            if page.policy != policy {
-                page.events.filter.set(Filter::from_flags(item.filters));
-                policy.clone_into(&mut page.policy);
-                page.events.loaded.set(true);
+                if action & scorch_ui::VISIBLE_TAB != 0 { page.view.show(); } else { page.view.hide(); }
             }
         }
     }
@@ -443,10 +432,15 @@ impl Desktop {
     pub(crate) fn paint(&self, head: &HeadedWindow, painter: egui::Painter, bounds: Rect) {
         let scale = head.hidpi_scale_factor();
         self.scale.set(scale.get());
-        let layer = |view: &WebView, surface: &Surface, rect: Rect| {
-            let edges = |r: Rect| [r.min.x, r.min.y, r.max.x, r.max.y];
-            let Some(([x, y, right, bottom], w, h)) =
-                Window::layer(edges(rect), edges(bounds), scale.get()) else { return };
+        let pages = self.pages.borrow();
+        let bounds = [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y];
+        self.input.paint(bounds, scale.get(), |id, [x, y, right, bottom], w, h| {
+            let (view, surface) = if id == 0 {
+                (&self.chrome, &self.surface)
+            } else {
+                let Some(page) = pages.get(&id) else { return };
+                (&page.view, &page.surface)
+            };
             let rect = Rect::from_min_max(egui::pos2(x, y), egui::pos2(right, bottom));
             // A hidden tab may have missed the last monitor change.
             view.set_hidpi_scale_factor(scale);
@@ -469,10 +463,6 @@ impl Desktop {
                     })),
                 });
             }
-        };
-        layer(&self.chrome, &self.surface, bounds);
-        for page in self.pages.borrow().values() {
-            if let Some(rect) = page.rect { layer(&page.view, &page.surface, rect); }
-        }
+        });
     }
 }

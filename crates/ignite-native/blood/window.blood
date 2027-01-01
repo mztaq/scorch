@@ -8,8 +8,6 @@ priv const POINTER: u64 = 1
 priv const ACTIVE: u64 = 2
 priv const CAPTURE: u64 = 3
 priv const VISIBLE: u64 = 4
-priv const ROW: u64 = 8
-priv const PANE: u64 = 5
 
 priv const KEEP: u8 = 1
 pub const VISIBLE_TAB: u8 = 2
@@ -24,9 +22,7 @@ pub const RELEASE: u8 = 4
 
 priv fn number(bits: u64) -> f32 { std.f32.from_bits(bits.to_u32()) }
 
-// A layout row contains the validated tab ID, requested revision, previous
-// revision, old surface state (absent, hidden, visible), and four f32 words.
-// Match the embedder's logical coordinates, including the protected toolbar.
+// Keep the toolbar outside the content area.
 priv fn pane(id: u64, bounds: [u64], mut dst: [u64]) -> bool {
     let x = number(bounds[0])
     let y = number(bounds[1])
@@ -41,69 +37,6 @@ priv fn pane(id: u64, bounds: [u64], mut dst: [u64]) -> bool {
     dst[2] = bounds[1]
     dst[3] = (x + w).to_bits().to_u64()
     dst[4] = (y + h).to_bits().to_u64()
-    true
-}
-
-// Reconcile all pages in one crossing. Convert the old ID list into a
-// removal list in place. Only the compact visible prefix is hit-tested.
-@export("ignite_window_layout")
-pub fn layout(mut state: [u64], rows: [u64], mut actions: [u8],
-              mut panes: [u64], mut old: [u64]) -> bool {
-    reconcile(mut state, rows, [], mut actions, mut panes, mut old)
-}
-
-// The shell packet already contains the ID, revision and bounds. Servo
-// supplies two observations per tab (prior revision and surface state).
-// State 3 marks a rejected URL. It must not retain an old surface or win
-// over a later valid tab with the same ID.
-@export("ignite_window_batch")
-pub fn batch(mut state: [u64], rows: [u64], observations: [u64], mut actions: [u8],
-             mut panes: [u64], mut old: [u64]) -> bool {
-    if observations.len() % 2 != 0 || observations.len() / 2 != actions.len() { return false }
-    reconcile(mut state, rows, observations, mut actions, mut panes, mut old)
-}
-
-priv fn reconcile(mut state: [u64], rows: [u64], observations: [u64], mut actions: [u8],
-                  mut panes: [u64], mut old: [u64]) -> bool {
-    let packed = observations.len() != 0
-    let stride = if packed { ignite.packet.TAB } else { ROW }
-    if state.len() != 5 || rows.len() % stride != 0 || actions.len() != rows.len() / stride ||
-       panes.len() / PANE < actions.len() { return false }
-    let retained = Set.new<u64>()
-    let count = 0u64
-    let focused = false
-    let hovered = false
-    for i in 0..actions.len() {
-        actions[i] = 0
-        let row = rows[i * stride..i * stride + stride]
-        let prior = if packed { observations[i * 2] } else { row[2] }
-        let surface = if packed { observations[i * 2 + 1] } else { row[3] }
-        if surface > 2 { continue }
-        let id = row[0]
-        if id == 0 || retained.contains(id) { continue }
-        let showing = pane(id, row[stride - 4..stride], mut panes[count * PANE..count * PANE + PANE])
-        if !showing && surface == 0 { continue }
-        retained.insert(id)
-        let action = KEEP
-        if showing {
-            count += 1
-            focused = focused || state[FOCUS] == id
-            hovered = hovered || state[POINTER] == id
-            action = action | VISIBLE_TAB
-        }
-        if showing != (surface == 2) { action = action | TOGGLE }
-        if surface != 0 && row[1] != prior { action = action | RELOAD }
-        actions[i] = action
-    }
-    for i in 0..old.len() {
-        if retained.contains(old[i]) { old[i] = 0 }
-    }
-    state[VISIBLE] = count
-    if !focused { state[FOCUS] = 0 }
-    if !hovered && state[POINTER] != 0 {
-        state[POINTER] = 0
-        state[CAPTURE] = 0
-    }
     true
 }
 
@@ -126,8 +59,22 @@ pub fn event(mut state: [u64], kind: u8) -> bool {
 // Use logical f32 positions for egui hit tests and physical f64 coordinates
 // for the event handed back to Servo. No heap allocation on pointer moves.
 @export("ignite_window_move")
-pub fn motion(mut state: [u64], panes: [u64], mut point: [u64]) -> bool {
-    if state.len() != 5 || point.len() != 3 || state[VISIBLE] > panes.len() / PANE { return false }
+pub fn motion(handle: u64, mut state: [u64], mut point: [u64]) -> bool {
+    if state.len != 5 || point.len != 3 { return false }
+    let .Some(result) = std.hot.try_with_box<Scene, (bool, u64, u64, u64)>(handle, { scene =>
+        let local = [state[0], state[1], state[2], state[3], state[4]]
+        let xy = [point[0], point[1], point[2]]
+        let ok = locate(mut local, scene.panes.view_of(), mut xy)
+        (ok, local[POINTER], xy[0], xy[1])
+    }) else { return false }
+    state[POINTER] = result.1
+    point[0] = result.2
+    point[1] = result.3
+    result.0
+}
+
+priv fn locate(mut state: [u64], panes: [[u64; 5]], mut point: [u64]) -> bool {
+    if state.len() != 5 || point.len() != 3 || state[VISIBLE] > panes.len() { return false }
     let scale = std.f64.from_bits(point[2])
     if !std.f64.is_finite(scale) || scale <= 0.0 { return false }
     let x = std.f64.from_bits(point[0])
@@ -136,14 +83,14 @@ pub fn motion(mut state: [u64], panes: [u64], mut point: [u64]) -> bool {
     let py = (y / scale).to_f32()
     let locked = state[CAPTURE] != 0
     for i in 0..state[VISIBLE] {
-        let off = i * PANE
-        let id = panes[off]
-        let left = number(panes[off + 1])
-        let top = number(panes[off + 2])
+        let rect = panes[i]
+        let id = rect[0]
+        let left = number(rect[1])
+        let top = number(rect[2])
         if locked {
             if id != state[POINTER] { continue }
-        } else if !(px >= left && py >= top && px <= number(panes[off + 3]) &&
-                    py <= number(panes[off + 4])) { continue }
+        } else if !(px >= left && py >= top && px <= number(rect[3]) &&
+                    py <= number(rect[4])) { continue }
         state[POINTER] = id
         point[0] = (x - left.to_f64() * scale).to_bits()
         point[1] = (y - top.to_f64() * scale).to_bits()
@@ -155,8 +102,7 @@ pub fn motion(mut state: [u64], panes: [u64], mut point: [u64]) -> bool {
 
 // Input is a view rectangle, viewport and monitor scale, in f32 bits.
 // Return the clipped edges and physical pixel dimensions for Servo.
-@export("ignite_window_layer")
-pub fn layer(mut words: [u32]) -> bool {
+priv fn layer(mut words: [u32]) -> bool {
     if words.len != 9 { return false }
     for i in 0..9 {
         if !std.f32.is_finite(std.f32.from_bits(words[i])) { return false }

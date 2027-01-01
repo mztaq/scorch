@@ -54,8 +54,10 @@ running entry records whether its waiter has claimed the slot. The browser
 does not need a second Rust map of dispatch payloads or a set of ready IDs.
 An accepted release immediately reserves available capacity for waiting
 requests. Tokio handles notification and each future still owns its permit.
-The standalone scheduler API retains the original dispatch payloads for
-callers that need the full scope and priority.
+The standalone scheduler reads the partition and origin from the selected
+Blood queue. It returns the original priority even when aging promoted the
+request. Rust builds the owned dispatch result after selection. Cancellation
+and queue counts use the same Blood state as dispatch.
 
 Run both adapters against the same tests from the repository root with the
 [SDK installed](../crates/ignite-native/README.md#blood-backend).

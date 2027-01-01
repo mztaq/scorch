@@ -4,7 +4,7 @@ use super::ffi::{self, DesktopAction, Reply, COMMAND, HEADER, TAB};
 
 pub struct Packet {
     words: Vec<u64>,
-    text: String,
+    pub(super) text: String,
 }
 
 pub struct Tab<'a> {
@@ -78,10 +78,27 @@ impl Packet {
     }
 }
 
+/// Borrow a Rust buffer for a repeatable Blood text export. A short buffer
+/// returns the required byte count without retaining the original pointer.
+pub fn read_text(initial: usize, write: impl Fn(&mut [u8]) -> u64) -> Option<String> {
+    let mut buf = vec![0; initial];
+    let n = write(&mut buf) as usize;
+    if n == 0 {
+        return None;
+    }
+    if n > buf.len() {
+        buf.resize(n, 0);
+        if write(&mut buf) as usize != n {
+            return None;
+        }
+    }
+    buf.truncate(n);
+    String::from_utf8(buf).ok()
+}
+
 impl Reply {
     pub fn encode(self, id: u64, value: &str, title: &str, history: u8) -> String {
-        let mut buf = vec![0; 128 + value.len() + title.len().min(560)];
-        let write = |out: &mut [u8]| {
+        read_text(128 + value.len() + title.len().min(560), |out| {
             ffi::ignite_shell_reply(
                 self as u8,
                 id,
@@ -89,14 +106,8 @@ impl Reply {
                 title.as_bytes(),
                 history,
                 out,
-            ) as usize
-        };
-        let mut n = write(&mut buf);
-        if n > buf.len() {
-            buf.resize(n, 0);
-            n = write(&mut buf);
-        }
-        buf.truncate(n);
-        String::from_utf8(buf).expect("Blood reply UTF-8")
+            )
+        })
+        .expect("Blood reply UTF-8")
     }
 }
