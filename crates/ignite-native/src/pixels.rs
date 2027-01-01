@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded native conversions. Scaling takes dimensions, other kernels take block counts.
 #[cfg(ignite_blood)]
+use crate::decisions::{COPY_MAX, MIN_ROWS, ROW_MIN};
+#[cfg(ignite_blood)]
 use crate::portable::pixels as blood;
 
 /// Assembly only. The scanner and guard-page tests use this as an ISA check.
@@ -41,6 +43,9 @@ pub enum Transform {
 #[allow(unsafe_code)]
 mod ffi {
     use super::{Decoded, Transform};
+    use crate::decisions::{
+        COPY_MAX, DOUBLE_INPUT_MAX, HALF_MAX, MIN_ROWS, PACK_MAX, PAGE_ROW_MIN, ROW_MIN,
+    };
 
     unsafe extern "C" {
         fn scorch_svg_fill(dst: *mut u8, len: usize, rgba: u32);
@@ -201,27 +206,42 @@ mod ffi {
             1 => scorch_png_index1,
             2 => scorch_png_index2,
             4 => scorch_png_index4,
-            8 if palette.len() <= 24 => scorch_png_small,
+            8 if palette.len() <= crate::decisions::SMALL_PALETTE => scorch_png_small,
             8 => scorch_png_index8,
             _ => return None,
         };
-        if width < 8 || palette.is_empty() || palette.len() > 1 << depth {
+        #[cfg(ignite_blood)]
+        let len = super::blood::indexed_size(input.len(), width, depth, palette.len()) as usize;
+        #[cfg(not(ignite_blood))]
+        let len = {
+            if width < 8 || palette.is_empty() || palette.len() > 1 << depth {
+                return None;
+            }
+            let stride = width.checked_mul(depth)?.div_ceil(8);
+            if !input.len().is_multiple_of(stride) {
+                return None;
+            }
+            let bytes = width.checked_mul(4)?.checked_mul(input.len() / stride)?;
+            if bytes > 32 * 1024 * 1024 {
+                return None;
+            }
+            bytes
+        };
+        if len == 0 {
+            return None;
+        }
+        let mut out = vec![0; len];
+        #[cfg(ignite_blood)]
+        let width = super::blood::spans(input, width, depth, palette, &mut out) as usize;
+        if width < 8 {
             return None;
         }
         let stride = width.checked_mul(depth)?.div_ceil(8);
-        if input.is_empty() || !input.len().is_multiple_of(stride) {
-            return None;
-        }
         let row = width.checked_mul(4)?;
-        let len = row.checked_mul(input.len() / stride)?;
-        if len > 32 * 1024 * 1024 {
-            return None;
-        }
         let mut table = [0u32; 256];
         table[..palette.len()].copy_from_slice(palette);
-        let mut out = vec![0; len];
         let blocks = width / 8;
-        let mask = u8::MAX >> (8 - depth);
+
         for (src, dst) in input.chunks_exact(stride).zip(out.chunks_exact_mut(row)) {
             // SAFETY: AVX2 checked by the caller. Each group reads depth
             // bytes and writes 32. Indices are zero-extended bytes into a
@@ -230,7 +250,10 @@ mod ffi {
             if max as usize >= palette.len() {
                 return None;
             }
+            // Blood already filled the partial groups in one call per image.
+            #[cfg(not(ignite_blood))]
             for x in blocks * 8..width {
+                let mask = u8::MAX >> (8 - depth);
                 let bit = x * depth;
                 let shift = 8 - depth - bit % 8;
                 let index = (src[bit / 8] >> shift) & mask;
@@ -346,7 +369,7 @@ mod ffi {
         src_stride: usize,
         dst_stride: usize,
     ) -> bool {
-        if rows < 4 || !(32..=128).contains(&row) || !super::supported() {
+        if rows < MIN_ROWS || !(ROW_MIN..=COPY_MAX).contains(&row) || !super::supported() {
             return false;
         }
         let fits = |stride: usize, len: usize| {
@@ -375,11 +398,15 @@ mod ffi {
     }
 
     pub(super) fn pack(src: &[u8], row: usize, rows: usize, stride: usize) -> Option<Vec<u8>> {
-        if rows < 4 || stride < row || !(32..=256).contains(&row) || !super::supported() {
+        if rows < MIN_ROWS
+            || stride < row
+            || !(ROW_MIN..=PACK_MAX).contains(&row)
+            || !super::supported()
+        {
             return None;
         }
         // Narrow rows at identical page offsets lost to memcpy on Zen 3.
-        if row < 128 && stride.is_multiple_of(4096) {
+        if row < PAGE_ROW_MIN && stride.is_multiple_of(4096) {
             return None;
         }
         let last = (rows - 1).checked_mul(stride)?.checked_add(row)?;
@@ -417,7 +444,7 @@ mod ffi {
 
     pub(super) fn half(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
         // Keep the half-pixel centers exact in the reference f32 sampler.
-        if !(8..=8_388_608).contains(&width) || !(1..=8_388_608).contains(&height) {
+        if !(8..=HALF_MAX).contains(&width) || !(1..=HALF_MAX).contains(&height) {
             return None;
         }
         let len = width.checked_mul(height)?.checked_mul(4)?;
@@ -437,7 +464,7 @@ mod ffi {
 
     pub(super) fn scale2(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
         let len = width.checked_mul(height)?.checked_mul(4)?;
-        if width < 8 || height == 0 || len != src.len() || len > 64 * 1024 * 1024 {
+        if width < 8 || height == 0 || len != src.len() || len > DOUBLE_INPUT_MAX {
             return None;
         }
         if !super::supported() {
@@ -476,19 +503,27 @@ pub fn png_rows_rgba8(data: &mut Vec<u8>, stride: usize) -> bool {
     }
     #[cfg(ignite_native_x86)]
     {
-        if !crate::avx2_available() || stride == 0 || !stride.is_multiple_of(4) {
+        if !crate::avx2_available() {
             return false;
         }
-        // A nonzero multiple of four always has room for one tag.
-        let row = stride + 1;
-        if data.is_empty()
-            || !data.len().is_multiple_of(row)
-            || data.chunks_exact(row).any(|line| line[0] > 4)
-        {
+        #[cfg(ignite_blood)]
+        let rows = blood::checked_rows(data, stride) as usize;
+        #[cfg(not(ignite_blood))]
+        let rows = {
+            if stride == 0 || !stride.is_multiple_of(4) {
+                return false;
+            }
+            let row = stride + 1;
+            if !data.len().is_multiple_of(row) || data.chunks_exact(row).any(|line| line[0] > 4) {
+                return false;
+            }
+            data.len() / row
+        };
+        if rows == 0 {
             return false;
         }
         ffi::png_rows(data, stride);
-        data.truncate(data.len() / row * stride);
+        data.truncate(rows * stride);
         true
     }
     #[cfg(not(ignite_native_x86))]
@@ -513,19 +548,28 @@ pub fn indexed_png(input: &[u8], width: usize, depth: usize, palette: &[u32]) ->
     None
 }
 
+// Route each operation once. If a native kernel rejects its input, keep
+// its result. Only select Blood when the host lacks the instruction set.
+// With both backends disabled, false / None asks the decoder to handle it.
+macro_rules! dispatch {
+    ($kernel:ident($($arg:ident),+), $portable:expr $(,)?) => {{
+        #[cfg(any(ignite_native_neon, ignite_native_x86))]
+        if supported() {
+            return ffi::$kernel($($arg),+);
+        }
+        #[cfg(ignite_blood)]
+        { $portable }
+        #[cfg(not(ignite_blood))]
+        {
+            let _ = ($($arg),+);
+            Default::default()
+        }
+    }};
+}
+
 /// Expand a packed RGB prefix into spare capacity. False leaves it untouched.
 pub fn rgb_in_place(data: &mut Vec<u8>) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::rgb_in_place(data);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return supported() && ffi::rgb_in_place(data);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = data;
-        false
-    }
+    dispatch!(rgb_in_place(data), blood::rgb_in_place(data))
 }
 
 /// Produce an opaque RGBA surface without zero filling or a second pass.
@@ -563,17 +607,10 @@ pub fn svg_opaque(data: &[u8]) -> bool {
 
 /// Return false without modifying the slice if native conversion is unavailable.
 pub fn transform(blocks: &mut [[u8; 32]], op: Transform) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::transform(blocks.as_flattened_mut(), Some(op)).is_some();
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::transform(blocks, op);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (blocks, op);
-        false
-    }
+    dispatch!(
+        transform(blocks, op),
+        blood::transform(blocks.as_flattened_mut(), Some(op)).is_some()
+    )
 }
 
 pub fn swap(blocks: &mut [[u8; 32]]) -> bool {
@@ -582,32 +619,18 @@ pub fn swap(blocks: &mut [[u8; 32]]) -> bool {
 
 /// Convert to straight RGBA8, or defer to the decoder.
 pub fn expand(input: Decoded<'_>) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::expand(input, false).map(|(out, _)| out);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::expand(input);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = input;
-        None
-    }
+    dispatch!(
+        expand(input),
+        blood::expand(input, false).map(|(out, _)| out)
+    )
 }
 
 /// Expand each RGBA pixel to two neighbors, or leave the destination untouched.
 pub fn duplicate(src: &[[u8; 32]], dst: &mut [[u8; 64]]) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::duplicate(src.as_flattened(), dst.as_flattened_mut());
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::duplicate(src, dst);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, dst);
-        false
-    }
+    dispatch!(
+        duplicate(src, dst),
+        blood::duplicate(src.as_flattened(), dst.as_flattened_mut())
+    )
 }
 
 #[cfg(ignite_native_neon)]
@@ -617,80 +640,42 @@ pub(crate) fn premultiply(blocks: &mut [[u8; 32]]) -> Option<bool> {
 
 /// Expand and premultiply LA8/LA16, returning the opacity of the entire image.
 pub fn decode_luma(input: Decoded<'_>) -> Option<(Vec<u8>, bool)> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return match input {
+    dispatch!(
+        decode_luma(input),
+        match input {
             Decoded::La8(_) | Decoded::La16(_) => blood::expand(input, true),
             _ => None,
-        };
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::decode_luma(input);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = input;
-        None
-    }
+        }
+    )
 }
 
 /// Nearest reduction from twice the supplied output width and height.
 pub fn half_rgba(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::scale(src, width, height, true);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::half(src, width, height);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, width, height);
-        None
-    }
+    dispatch!(
+        half(src, width, height),
+        blood::scale(src, width, height, true)
+    )
 }
 
 /// Nearest-neighbor expansion of a complete tightly packed RGBA8 image.
 pub fn scale2(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::scale(src, width, height, false);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::scale2(src, width, height);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, width, height);
-        None
-    }
+    dispatch!(
+        scale2(src, width, height),
+        blood::scale(src, width, height, false)
+    )
 }
 
 /// Append premultiplied pixels. On fallback the destination is unchanged.
 pub fn append_rgba8(src: &[u8], dst: &mut Vec<u8>) -> Option<bool> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::append(src, dst);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::append_rgba8(src, dst);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, dst);
-        None
-    }
+    dispatch!(append_rgba8(src, dst), blood::append(src, dst))
 }
 
 /// Round to RGBA8 before applying alpha, matching the two-pass conversion.
 pub fn decode_rgba16(src: &[u16]) -> Option<(Vec<u8>, bool)> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::expand(Decoded::Rgba16(src), true);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::decode_rgba16(src);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = src;
-        None
-    }
+    dispatch!(
+        decode_rgba16(src),
+        blood::expand(Decoded::Rgba16(src), true)
+    )
 }
 
 /// Copy a short rectangle between independently padded surfaces.
@@ -703,59 +688,36 @@ pub fn copy_rect(
     src_stride: usize,
     dst_stride: usize,
 ) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return rows >= 4
-            && (32..=128).contains(&row)
-            && blood::copy(src, dst, row, rows, src_stride, dst_stride);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::copy_rect(src, dst, row, rows, src_stride, dst_stride);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, dst, row, rows, src_stride, dst_stride);
-        false
-    }
+    dispatch!(
+        copy_rect(src, dst, row, rows, src_stride, dst_stride),
+        rows >= MIN_ROWS
+            && (ROW_MIN..=COPY_MAX).contains(&row)
+            && blood::copy(src, dst, row, rows, src_stride, dst_stride)
+    )
 }
 
 /// Pack a rectangle starting at the first source byte. Sizes are in bytes.
 pub fn pack_rows(src: &[u8], row: usize, rows: usize, stride: usize) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::pack(src, row, rows, stride);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::pack(src, row, rows, stride);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, row, rows, stride);
-        None
-    }
+    dispatch!(
+        pack(src, row, rows, stride),
+        blood::pack(src, row, rows, stride)
+    )
 }
 
 /// Swap complete RGBA rows without overlapping a previously swapped tail.
 pub fn flip_rgba8(bytes: &mut [u8], width: u32, height: u32) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        let stride = width as usize * 4;
-        return width >= 8
-            && height >= 2
-            && stride.checked_mul(height as usize) == Some(bytes.len())
-            && blood::flip(bytes, stride);
+    let stride = u64::from(width) * 4;
+    if width < 8 || height < 2 || stride.checked_mul(u64::from(height)) != Some(bytes.len() as u64)
+    {
+        return false;
     }
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    {
-        let stride = u64::from(width) * 4;
-        if width >= 8
-            && height >= 2
-            && stride.checked_mul(u64::from(height)) == Some(bytes.len() as u64)
-            && supported()
-        {
-            ffi::flip(bytes, stride as usize, height as usize);
-            return true;
-        }
+    if supported() {
+        ffi::flip(bytes, stride as usize, height as usize);
+        return true;
     }
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    let _ = (bytes, width, height);
+    #[cfg(ignite_blood)]
+    return blood::flip(bytes, stride as usize);
+    #[cfg(not(ignite_blood))]
     false
 }

@@ -97,7 +97,7 @@ pub fn glyph_run(
 /// Locate an HTML delimiter without reading past a network buffer.
 pub fn find(data: &[u8], needle: u8) -> Option<usize> {
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    if data.len() >= 16 && crate::pixels::supported() {
+    if data.len() >= crate::decisions::FIND_MIN && crate::pixels::supported() {
         let n = ffi::find(data, needle);
         return (n < data.len()).then_some(n);
     }
@@ -107,7 +107,7 @@ pub fn find(data: &[u8], needle: u8) -> Option<usize> {
 /// First HTML space character or '>'. Slash and '=' belong to unquoted values.
 pub fn html_end(data: &[u8]) -> Option<usize> {
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    if data.len() >= 32 && crate::pixels::supported() {
+    if data.len() >= crate::decisions::HTML_MIN && crate::pixels::supported() {
         let n = ffi::html_end(data);
         return (n < data.len()).then_some(n);
     }

@@ -65,6 +65,12 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   scripts at build time. [Shell](blood/shell.blood) uses the same encoder at
   runtime to insert script-safe window settings into the final data URL.
   The generated assets contain no user settings.
+- [Dispatch](blood/dispatch.blood) selects count, prefix and UTF-16 kernels
+  for each combination of CPU features. The binding generator writes the
+  choices and image limits to `src/decisions.in`. Rust detects features on
+  the running host and checks them before calling assembly. To regenerate
+  the table, run `blood run --offline bindings.main -- --tables ignite-native/src/decisions.in`
+  from the `crates` directory.
 - Blood checks CSS encoding declarations and validates ASCII sheets on
   portable builds. Servo decodes non-ASCII input. Blood also handles PNG
   palette premultiplication, render worker limits and frame delay calculation.
@@ -85,7 +91,11 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   palette indices, tagged RGBA8 PNG scanlines, SVG fills, strided copies,
   vertical flips and exact 2× resampling. These operations prefer the
   existing assembly path where one is available. The PNG kernels have
-  AVX2 and Blood implementations. The Blood indexed decoder combines
+  AVX2 and Blood implementations. Blood validates filter tags before
+  in-place restoration. For AVX2 indexed expansion, it joins rows with
+  no padding, keeps padded rows separate and writes partial groups.
+  Assembly processes the complete eight-pixel groups.
+  The Blood indexed decoder combines
   palette preparation, index expansion and opacity detection. Unused
   transparent entries do not trigger blending. Blood checks RGB output
   capacity before the host reserves space.

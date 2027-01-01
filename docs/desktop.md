@@ -23,7 +23,7 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-This checkout requires the `ignite-desktop-v6` ABI. Rebuild older bundles and
+This checkout requires the `ignite-desktop-v7` ABI. Rebuild older bundles and
 regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |

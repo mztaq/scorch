@@ -82,4 +82,48 @@ priv fn write_policy_tables(mut output: std.bytes.Bytes) fails { std.Malformed }
     write_cache_rules(mut output)?
     write_budgets(mut output)?
     write_ranks(mut output)?
+    write_dispatch(mut output)
+}
+
+priv fn backend(k: ignite.dispatch.Kernel) -> str {
+    match k {
+        .Portable => "PORTABLE"
+        .Baseline => "Backend::Assembly"
+        .Avx2 => "Backend::Avx2"
+        .Avx512 => "Backend::Avx512"
+        .Neon => "Backend::Neon"
+    }
+}
+
+priv fn write_dispatch(mut out: std.bytes.Bytes) {
+    out.push_str("pub(super) const VECTOR_MIN: usize = ${ignite.dispatch.VECTOR_MIN};\n")
+    out.push_str("pub(super) const BULK_MIN: usize = ${ignite.dispatch.BULK_MIN};\n")
+    out.push_str("#[cfg(any(ignite_native_x86, ignite_native_neon))]\n")
+    out.push_str("pub(super) const FIND_MIN: usize = ${ignite.dispatch.FIND_MIN};\n")
+    out.push_str("#[cfg(any(ignite_native_x86, ignite_native_neon))]\n")
+    out.push_str("pub(super) const HTML_MIN: usize = ${ignite.dispatch.HTML_MIN};\n")
+    out.push_str("#[cfg(ignite_native_x86)]\n")
+    out.push_str("pub(super) const SMALL_PALETTE: usize = ${ignite.dispatch.SMALL_PALETTE};\n")
+    out.push_str("#[cfg(any(ignite_native_x86, ignite_native_neon, ignite_blood))]\n")
+    out.push_str("pub(super) const MIN_ROWS: usize = ${ignite.surface.MIN_ROWS};\n")
+    out.push_str("#[cfg(any(ignite_native_x86, ignite_native_neon, ignite_blood))]\n")
+    out.push_str("pub(super) const ROW_MIN: usize = ${ignite.surface.ROW_MIN};\n")
+    out.push_str("#[cfg(any(ignite_native_x86, ignite_native_neon, ignite_blood))]\n")
+    out.push_str("pub(super) const COPY_MAX: usize = ${ignite.surface.COPY_MAX};\n")
+    out.push_str("#[cfg(any(ignite_native_x86, ignite_native_neon))]\n")
+    out.push_str("pub(super) const PACK_MAX: usize = ${ignite.surface.PACK_MAX};\n")
+    out.push_str("#[cfg(any(ignite_native_x86, ignite_native_neon))]\n")
+    out.push_str("pub(super) const PAGE_ROW_MIN: usize = ${ignite.surface.PAGE_ROW_MIN};\n")
+    out.push_str("#[cfg(any(ignite_native_x86, ignite_native_neon))]\n")
+    out.push_str("pub(super) const HALF_MAX: usize = ${ignite.surface.HALF_MAX};\n")
+    out.push_str("#[cfg(any(ignite_native_x86, ignite_native_neon))]\n")
+    out.push_str("pub(super) const DOUBLE_INPUT_MAX: usize = ${ignite.surface.DOUBLE_INPUT_MAX};\n")
+    out.push_str("const KERNELS: [Kernels; 10] = [\n")
+    for index in 0..10 {
+        let p = ignite.dispatch.plan(index)
+        let counts = "[${backend(p.short)}, ${backend(p.regular)}, ${backend(p.bulk)}]"
+        let prefix = "[${backend(p.prefix)}, ${backend(p.wide_prefix)}]"
+        out.push_str("    Kernels { count: $counts, prefix: $prefix, text: ${backend(p.text)} },\n")
+    }
+    out.push_str("];\n")
 }

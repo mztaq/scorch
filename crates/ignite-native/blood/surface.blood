@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 namespace ignite.surface
 
+// Shared geometry limits for the portable and assembly paths.
+pub const MIN_ROWS: u64 = 4
+pub const ROW_MIN: u64 = 32
+pub const COPY_MAX: u64 = 128
+pub const PACK_MAX: u64 = 256
+pub const PAGE_ROW_MIN: u64 = 128
+pub const HALF_MAX: u64 = 8388608
+pub const DOUBLE_INPUT_MAX: u64 = 67108864
+
 // Check extents with division before computing any offset. A cropped view
 // may end immediately after the last visible pixel, with no trailing padding.
 priv fn fits(size: u64, row: u64, rows: u64, stride: u64) -> bool {
@@ -96,8 +105,8 @@ pub fn double(src: [u8], mut dst: [u8], width: u64) -> bool {
 // last visible row fits before multiplying, even for a hostile stride.
 @export("ignite_pack_size")
 pub fn pack_size(length: u64, row: u64, rows: u64, stride: u64) -> u64 {
-    if rows < 4 || row < 32 || row > 256 { return 0 }
-    if row < 128 && stride % 4096 == 0 { return 0 }
+    if rows < MIN_ROWS || row < ROW_MIN || row > PACK_MAX { return 0 }
+    if row < PAGE_ROW_MIN && stride % 4096 == 0 { return 0 }
     if !fits(length, row, rows, stride) { return 0 }
     row * rows
 }
@@ -109,12 +118,12 @@ pub fn pack_size(length: u64, row: u64, rows: u64, stride: u64) -> u64 {
 pub fn scale_size(length: u64, width: u64, height: u64, reduce: bool) -> u64 {
     if width < 8 || height == 0 { return 0 }
     if reduce {
-        if width > 8388608 || height > 8388608 { return 0 }
+        if width > HALF_MAX || height > HALF_MAX { return 0 }
         let bytes = width * height * 4
         if length != bytes * 4 { return 0 }
         return bytes
     }
-    if length > 67108864 || length % 4 != 0 { return 0 }
+    if length > DOUBLE_INPUT_MAX || length % 4 != 0 { return 0 }
     let pixels = length / 4
     if pixels % width != 0 || pixels / width != height { return 0 }
     length * 4

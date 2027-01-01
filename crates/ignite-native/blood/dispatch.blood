@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.dispatch
+
+// Generate plans for every supported host, including machines other than
+// the build machine. The host probes OS support before selecting a row.
+pub const VECTOR_MIN: u64 = 64
+pub const BULK_MIN: u64 = 4096
+pub const FIND_MIN: u64 = 16
+pub const HTML_MIN: u64 = 32
+pub const SMALL_PALETTE: u64 = 24
+
+@derive(Copy)
+pub enum Kernel { Portable, Baseline, Avx2, Avx512, Neon }
+
+@derive(Copy)
+pub struct Plan {
+    pub short: Kernel
+    pub regular: Kernel
+    pub bulk: Kernel
+    pub prefix: Kernel
+    pub wide_prefix: Kernel
+    pub text: Kernel
+}
+
+// Rows 0 and 1 are portable and ARM64 NEON. Rows 2..9 cover x86-64
+// with independent AVX2, POPCNT and AVX-512F+BW capabilities. In particular,
+// POPCNT is required for the wide count and x86 text kernels.
+pub fn plan(row: u64) -> Plan {
+    if row < 2 {
+        let best: Kernel = if row == 1 { .Neon } else { .Portable }
+        let base: Kernel = if row == 1 { .Baseline } else { .Portable }
+        return Plan { short: best, regular: best, bulk: best,
+                      prefix: base, wide_prefix: best, text: best }
+    }
+    assert row < 10
+    let flags = row - 2
+    let avx2 = (flags & 1) != 0
+    let popcnt = (flags & 2) != 0
+    let wide = (flags & 4) != 0 && popcnt
+    let regular: Kernel = if avx2 { .Avx2 } else { .Baseline }
+    Plan {
+        short: .Baseline, regular,
+        bulk: if wide { .Avx512 } else { regular },
+        prefix: .Baseline, wide_prefix: regular,
+        text: if avx2 && popcnt { .Avx2 } else { .Portable }
+    }
+}
+
+test "automatic dispatch never requires an undetected feature" {
+    let portable = plan(0)
+    assert portable.regular is .Portable && portable.text is .Portable
+    let arm = plan(1)
+    assert arm.short is .Neon && arm.text is .Neon
+    assert arm.prefix is .Baseline && arm.wide_prefix is .Neon
+    for flags in 0..8 {
+        let x = plan(2 + flags)
+        assert x.short is .Baseline && x.prefix is .Baseline
+        assert (x.regular is .Avx2) == ((flags & 1) != 0)
+        assert (x.wide_prefix is .Avx2) == ((flags & 1) != 0)
+        assert (x.bulk is .Avx512) == ((flags & 6) == 6)
+        assert (x.text is .Avx2) == ((flags & 3) == 3)
+        assert !(x.regular is .Avx512) && !(x.text is .Avx512)
+    }
+}

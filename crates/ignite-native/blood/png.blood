@@ -29,10 +29,9 @@ priv fn predict(tag: u8, left: u8, above: u8, corner: u8) -> u8 {
     }
 }
 
-// Return the length of the compacted prefix. Rejection leaves every byte
-// intact so the caller can use the original decoding path.
-@export("ignite_png_restore")
-pub fn restore(mut data: [u8], stride: u64) -> u64 {
+// Check every filter before either the portable decoder or the in-place
+// assembly kernel writes its first byte. Both paths use the same count.
+priv fn checked_rows(data: [u8], stride: u64) -> u64 {
     if stride == 0 || stride >= data.len() || stride % 4 != 0 { return 0 }
     let tagged = stride + 1
     if data.len() % tagged != 0 { return 0 }
@@ -40,6 +39,21 @@ pub fn restore(mut data: [u8], stride: u64) -> u64 {
     for y in 0..rows {
         if data[y * tagged] > 4 { return 0 }
     }
+    rows
+}
+
+@export("ignite_png_rows")
+pub fn rows_for_assembly(data: [u8], stride: u64) -> u64 {
+    checked_rows(data, stride)
+}
+
+// Return the length of the compacted prefix. Rejection leaves every byte
+// intact so the caller can use the original decoding path.
+@export("ignite_png_restore")
+pub fn restore(mut data: [u8], stride: u64) -> u64 {
+    let rows = checked_rows(data, stride)
+    if rows == 0 { return 0 }
+    let tagged = stride + 1
     for y in 0..rows {
         let src = y * tagged
         let dst = y * stride
@@ -142,4 +156,48 @@ pub fn decode(src: [u8], width: u64, depth: u64, rgb: [u8], alpha: [u8], mut dst
 pub fn plan(bytes: u64, width: u64, depth: u64, rgb: u64, alpha: u64) -> u64 {
     if rgb % 3 != 0 || alpha > rgb / 3 { return 0 }
     output_size(bytes, width, depth, rgb / 3)
+}
+
+// An assembly group consumes exactly depth bytes for eight indices.
+// Rows without padding form one continuous bit stream. Batch their complete
+// groups across row boundaries, leaving at most seven pixels per image.
+// Padded rows restart at the next byte and have independent tails.
+@export("ignite_png_spans")
+pub fn spans(src: [u8], width: u64, depth: u64, colors: [u32], mut dst: [u8]) -> u64 {
+    let size = output_size(src.len(), width, depth, colors.len())
+    if size == 0 || size != dst.len() { return 0 }
+    let contiguous = width * depth % 8 == 0
+    let pixels = if contiguous { size / 4 } else { width }
+    let tail = pixels % 8
+    if tail == 0 { return pixels }
+    let stride = (pixels * depth + 7) / 8
+    let start = pixels - tail
+    // Each 8-bit image has at most one tail. Packed rows have at most
+    // four tail bytes. Read exactly those bytes, then emit two colors at
+    // a time, skipping all low padding bits in the last byte.
+    let mask = (1u64 << depth) - 1
+    let tail_bytes = (tail * depth + 7) / 8
+    for y in 0..(src.len() / stride) {
+        let source = (y + 1) * stride - tail_bytes
+        let output = (y * pixels + start) * 4
+        let bits = src[source].to_u64()
+        for i in 1..tail_bytes {
+            bits = (bits << 8) | src[source + i].to_u64()
+        }
+        let shift = tail_bytes * 8
+        for pair in 0..(tail / 2) {
+            shift = shift - 2 * depth
+            let a = (bits >> (shift + depth)) & mask
+            let b = (bits >> shift) & mask
+            if a >= colors.len() || b >= colors.len() { return 0 }
+            let value = colors[a].to_u64() | (colors[b].to_u64() << 32)
+            std.bytes.store_u64_le_slice(mut dst, output + pair * 8, value)
+        }
+        if tail % 2 != 0 {
+            let last = (bits >> (shift - depth)) & mask
+            if last >= colors.len() { return 0 }
+            std.bytes.store_u32_le_slice(mut dst, output + (tail - 1) * 4, colors[last])
+        }
+    }
+    pixels
 }

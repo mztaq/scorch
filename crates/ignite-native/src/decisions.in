@@ -16,3 +16,37 @@ pub(super) const PRIORITY: [[u8; 8]; 8] = [
     [2, 2, 1, 1, 3, 3, 3, 3],
     [3, 3, 1, 1, 3, 3, 3, 3],
 ];
+pub(super) const VECTOR_MIN: usize = 64;
+pub(super) const BULK_MIN: usize = 4096;
+#[cfg(any(ignite_native_x86, ignite_native_neon))]
+pub(super) const FIND_MIN: usize = 16;
+#[cfg(any(ignite_native_x86, ignite_native_neon))]
+pub(super) const HTML_MIN: usize = 32;
+#[cfg(ignite_native_x86)]
+pub(super) const SMALL_PALETTE: usize = 24;
+#[cfg(any(ignite_native_x86, ignite_native_neon, ignite_blood))]
+pub(super) const MIN_ROWS: usize = 4;
+#[cfg(any(ignite_native_x86, ignite_native_neon, ignite_blood))]
+pub(super) const ROW_MIN: usize = 32;
+#[cfg(any(ignite_native_x86, ignite_native_neon, ignite_blood))]
+pub(super) const COPY_MAX: usize = 128;
+#[cfg(any(ignite_native_x86, ignite_native_neon))]
+pub(super) const PACK_MAX: usize = 256;
+#[cfg(any(ignite_native_x86, ignite_native_neon))]
+pub(super) const PAGE_ROW_MIN: usize = 128;
+#[cfg(any(ignite_native_x86, ignite_native_neon))]
+pub(super) const HALF_MAX: usize = 8388608;
+#[cfg(any(ignite_native_x86, ignite_native_neon))]
+pub(super) const DOUBLE_INPUT_MAX: usize = 67108864;
+const KERNELS: [Kernels; 10] = [
+    Kernels { count: [PORTABLE, PORTABLE, PORTABLE], prefix: [PORTABLE, PORTABLE], text: PORTABLE },
+    Kernels { count: [Backend::Neon, Backend::Neon, Backend::Neon], prefix: [Backend::Assembly, Backend::Neon], text: Backend::Neon },
+    Kernels { count: [Backend::Assembly, Backend::Assembly, Backend::Assembly], prefix: [Backend::Assembly, Backend::Assembly], text: PORTABLE },
+    Kernels { count: [Backend::Assembly, Backend::Avx2, Backend::Avx2], prefix: [Backend::Assembly, Backend::Avx2], text: PORTABLE },
+    Kernels { count: [Backend::Assembly, Backend::Assembly, Backend::Assembly], prefix: [Backend::Assembly, Backend::Assembly], text: PORTABLE },
+    Kernels { count: [Backend::Assembly, Backend::Avx2, Backend::Avx2], prefix: [Backend::Assembly, Backend::Avx2], text: Backend::Avx2 },
+    Kernels { count: [Backend::Assembly, Backend::Assembly, Backend::Assembly], prefix: [Backend::Assembly, Backend::Assembly], text: PORTABLE },
+    Kernels { count: [Backend::Assembly, Backend::Avx2, Backend::Avx2], prefix: [Backend::Assembly, Backend::Avx2], text: PORTABLE },
+    Kernels { count: [Backend::Assembly, Backend::Assembly, Backend::Avx512], prefix: [Backend::Assembly, Backend::Assembly], text: PORTABLE },
+    Kernels { count: [Backend::Assembly, Backend::Avx2, Backend::Avx512], prefix: [Backend::Assembly, Backend::Avx2], text: Backend::Avx2 },
+];

@@ -126,6 +126,11 @@ pub(crate) fn duplicate(src: &[u8], dst: &mut [u8]) -> bool {
     ignite_duplicate(src, dst)
 }
 
+#[cfg(ignite_native_x86)]
+pub(crate) use super::ffi::{
+    ignite_png_rows as checked_rows, ignite_png_size as indexed_size, ignite_png_spans as spans,
+};
+
 pub(crate) fn png_rows(data: &mut Vec<u8>, stride: usize) -> bool {
     let n = ignite_png_restore(data, stride);
     if n == 0 {
