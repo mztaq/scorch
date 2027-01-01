@@ -10,7 +10,7 @@ fn main() {
             "Scorch desktop needs SCORCH_BLOOD_BUNDLE pointing to a matching build artifact or SCORCH_BLOOD=1 with the pinned SDK");
         return;
     }
-    for path in ["desktop", "assets", "../workspace.blood"] {
+    for path in ["desktop", "assets", "codec", "../workspace.blood"] {
         println!("cargo:rerun-if-changed={path}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());

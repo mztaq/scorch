@@ -2,10 +2,10 @@
 namespace shell_assets
 
 test "data URLs escape UTF-8 bytes, spaces, form punctuation and fragments" {
-    let raw = encode("Az09*-._+ /~%#?&=<>\né")
+    let raw = shell_codec.encode("Az09*-._+ /~%#?&=<>\né")
     assert raw.to_str()? == "Az09*-._%2B%20%2F%7E%25%23%3F%26%3D%3C%3E%0A%C3%A9"
-    assert encode("").to_str()? == ""
-    assert encode("one two-3").to_str()? == "one%20two-3"
+    assert shell_codec.encode("").to_str()? == ""
+    assert shell_codec.encode("one two-3").to_str()? == "one%20two-3"
 }
 
 test "insertion happens once even when a script mentions a slot" {

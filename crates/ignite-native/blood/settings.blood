@@ -11,7 +11,7 @@ priv fn valid_dir(dir: [u8]) -> bool {
 
 priv fn store(root: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(root)?
-    let temp = std.sys.AtomicFile.create(std.path.join(root, FILE), 384u32)?
+    let temp = std.sys.AtomicFile.create(std.path.join_in(std.path.host_flavor(), root, FILE), 384u32)?
     try {
         temp.write_all(data)?
     } catch {
@@ -62,7 +62,7 @@ pub fn load(dir: [u8], private_window: bool, mut out: [u8]) -> u64 {
     if !valid_dir(dir) { return 0 }
     let root = std.bytes.to_str(dir) ?? { return 0 }
     provide { std.sys.SystemFs } {
-        let data = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(root, FILE), LIMIT) ?? { return 0 }
+        let data = std.sys.Fs.read_regular_bounded_nofollow(std.path.join_in(std.path.host_flavor(), root, FILE), LIMIT) ?? { return 0 }
         return regular(data.view_of(), mut out)
     }
 }

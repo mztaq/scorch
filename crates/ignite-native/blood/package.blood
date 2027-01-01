@@ -1,6 +1,7 @@
 Package {
     name: "ignite"
     src: "."
+    deps: [Dep { name: "shell_codec" }]
     caps: [.Fs, .Process, .Env, .Scheduler, .Random]
     ffi: Ffi { symbols: ["ignite_*"] }
 }

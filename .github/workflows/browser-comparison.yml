@@ -8,6 +8,7 @@ on:
       - 'benchmarks/src/**'
       - '.github/actions/setup-blood/action.yml'
       - 'crates/ignite-native/blood/**'
+      - 'crates/scorch-ui/codec/**'
       - 'crates/ignite-native/bindings/**'
       - 'crates/ignite-native/src/**'
       - 'crates/ignite-native/backend.rs'

@@ -41,13 +41,7 @@ fn save(value: &Value, private: bool) -> Option<()> {
 
 fn shell_url(private: bool) -> Option<Url> {
     let saved = Window::load_settings(&settings_dir(), private);
-    // Preserve the script-safe JSON string boundary, including literal </script> in settings.
-    let data = serde_json::to_string(if saved.is_empty() { "{}" } else { &saved }).ok()?.replace('<', "\\u003c");
-    let document = scorch_ui::shell_url(&data, |text| {
-        let encoded: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-        encoded.replace('+', "%20")
-    });
-    Url::parse(&document).ok()
+    Url::parse(&scorch_ui::shell_url(&saved)?).ok()
 }
 
 fn external(s: &str) -> Option<Url> {

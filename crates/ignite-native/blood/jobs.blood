@@ -103,11 +103,48 @@ pub fn open(private_window: bool, directory: [u8]) -> u64 {
         token = ignite.session.private_root(mut buf.view_of_mut())
         if token == 0 { return 0 }
         unpack(buf.view_of())
-    } else { std.bytes.to_str(directory) ?? "" }
+    } else if directory.len == 0 || !std.path.OsPath.from_bytes(directory).is_absolute() ||
+              std.bytes.find_byte(directory, 0, directory.len, 0) < directory.len { "" }
+    else {
+        let base = std.bytes.to_str(directory) ?? { return 0 }
+        let app = std.path.join_in(std.path.host_flavor(), base, "scorch")
+        std.path.join_in(std.path.host_flavor(), app, "jobs")
+    }
     let data = Manager { jobs: Vec.new<Job>(), root: move root, private_root: token, children: Vec.new<u64>() }
     let .Ok(id) = std.hot.try_box_new(move data) else {
         if token != 0 { let _ = ignite.session.release(token) }
         return 0
+    }
+    if !private_window {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Threads.Live } {
+            let _ = std.hot.try_with_box_mut<Manager, bool>(id, { mut state =>
+                if state.root.len() == 0 { return false }
+                let info = std.sys.Fs.lstat(state.root) ?? { return false }
+                if !(info.kind is .Dir) { return false }
+                // Ignore undecodable names individually. Use only immediate job
+                // children and recheck each directory and ticket without following links.
+                let listing = std.sys.Fs.list_lossless(state.root) ?? { return false }
+                let buf = Vec.filled<u8>(ignite.transfer.DEST_SIZE, 0)
+                let count = 0u64
+                for entry in listing.entries {
+                    if state.jobs.len() >= ignite.transfer.MAX_RESTORED { break }
+                    if !std.text.starts_with(entry.name, "job-") { continue }
+                    let dir = std.path.join_in(std.path.host_flavor(), state.root, entry.name)
+                    let step = ignite.launcher.restore(std.bytes.of_str(dir), count, mut buf.view_of_mut())
+                    if step == ignite.launcher.SKIP { continue }
+                    let output = unpack(buf.view_of())
+                    if duplicate(state.jobs.view_of(), std.bytes.of_str(output)) { continue }
+                    let job = new_job(output, dir)
+                    if step == ignite.launcher.STOPPED ||
+                       (step == ignite.launcher.RECOVER && !begin(mut job, ignite.launcher.CONTINUE, "")) {
+                        update(mut job, ignite.transfer.STOPPED)
+                    }
+                    if job.task != 0 { count += 1 }
+                    state.jobs.push(move job)
+                }
+                true
+            })
+        }
     }
     id
 }
@@ -124,42 +161,19 @@ pub fn close(handle: u64) -> bool {
     }
 }
 
-// The host streams directory entries. Stop asking once the restore limit
-// is reached. Never mix a private session with regular startup records.
-@export("ignite_launcher_import_job")
-pub fn import_job(handle: u64, folder: [u8]) -> bool {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Threads.Live } {
-        std.hot.try_with_box_mut<Manager, bool>(handle, { mut data =>
-            if data.private_root != 0 || data.jobs.len() >= ignite.transfer.MAX_RESTORED { return false }
-            let dir = std.bytes.to_str(folder) ?? { return true }
-            let parent = std.path.parent(dir) ?? { return true }
-            if !ignite.session.same_path(std.bytes.of_str(parent), std.bytes.of_str(data.root),
-                                         std.os.target() is .Windows) { return true }
-            let buf = Vec.filled<u8>(ignite.transfer.DEST_SIZE, 0)
-            let count = active(mut data.jobs.view_of_mut())
-            let step = ignite.launcher.restore(folder, count, mut buf.view_of_mut())
-            if step == ignite.launcher.SKIP { return true }
-            let output = unpack(buf.view_of())
-            if duplicate(data.jobs.view_of(), std.bytes.of_str(output)) { return true }
-            let job = new_job(output, dir)
-            if step == ignite.launcher.STOPPED ||
-                (step == ignite.launcher.RECOVER && !begin(mut job, ignite.launcher.CONTINUE, "")) {
-                update(mut job, ignite.transfer.STOPPED)
-            }
-            data.jobs.push(move job)
-            data.jobs.len() < ignite.transfer.MAX_RESTORED
-        }) ?? false
-    }
-}
-
 @export("ignite_launcher_prepare")
-pub fn prepare(handle: u64, action: u8) -> u8 {
+pub fn prepare(handle: u64, has_url: bool) -> u8 {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         std.hot.try_with_box_mut<Manager, u8>(handle, { mut data =>
             if data.root.len() == 0 { return ignite.launcher.UNKNOWN }
-            ignite.launcher.request(action, active(mut data.jobs.view_of_mut()), false, ignite.launcher.EMPTY)
+            if active(mut data.jobs.view_of_mut()) >= ignite.transfer.MAX_ACTIVE { return ignite.launcher.LIMIT }
+            if has_url { ignite.launcher.START } else { ignite.launcher.RESUME }
         }) ?? ignite.launcher.UNKNOWN
     }
+}
+
+pub fn picker_error(step: u8) -> u8 {
+    if step == ignite.launcher.LIMIT { FULL } else { UNAVAILABLE }
 }
 
 @export("ignite_launcher_submit")
@@ -252,23 +266,36 @@ pub fn tick(handle: u64) -> bool {
     }
 }
 
-@export("ignite_launcher_item")
-pub fn item(handle: u64, id: u64, mut out: [u8]) -> u64 {
+// One window update uses one JSON writer and a single host crossing.
+// No path, ticket content or URL leaves the manager.
+@export("ignite_launcher_list")
+pub fn list(handle: u64, mut out: [u8]) -> u64 {
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
-        let .Some((display, path, folder)) = std.hot.try_with_box_mut<Manager, Option<([u64; 7], str, str)>>(handle, { mut data =>
-            if id >= data.jobs.len() { return .None }
+        let bytes = std.hot.try_with_box_mut<Manager, std.bytes.Bytes>(handle, { mut data =>
+            let w = std.json.Writer.new()
+            w.begin_array()
             let jobs = data.jobs.view_of_mut()
-            let _ = collect(mut jobs[id], false)
-            .Some((jobs[id].display, jobs[id].output.clone(), jobs[id].folder.clone()))
-        }) ?? .None else { return 0 }
-        ignite.launcher.snapshot(display, id, std.bytes.of_str(path), std.bytes.of_str(folder), mut out)
+            for i in 0..jobs.len {
+                let _ = collect(mut jobs[i], false)
+                let path = std.path.OsPath.from_bytes(std.bytes.of_str(jobs[i].output))
+                let leaf = path.file_name() ?? { continue }
+                let name = std.bytes.to_str(leaf) ?? { continue }
+                let state = ignite.launcher.checked_ticket(std.bytes.of_str(jobs[i].folder), ignite.launcher.INSPECT)
+                let registered = state == ignite.launcher.RUNNING || state == ignite.launcher.PAUSED
+                let _ = ignite.transfer.write_item(mut w, jobs[i].display, i, name, registered)
+            }
+            w.end_array()
+            w.finish_bytes()
+        }) ?? { return 0 }
+        if bytes.len() > out.len { return bytes.len() }
+        std.slice.copy_bytes(mut out[0..bytes.len()], bytes.view_of())
     }
 }
 
 test "closed or unavailable managers cannot control transfers or start workers" {
     let handle = open(false, "")
     assert handle != 0
-    assert prepare(handle, ignite.commands.command("download", false)) == ignite.launcher.UNKNOWN
+    assert prepare(handle, true) == ignite.launcher.UNKNOWN
     assert submit(handle, ignite.launcher.START, "file", "") == UNAVAILABLE
     assert control(handle, ignite.commands.command("cancelDownload", true), 0) == NO_JOB
     assert close(handle)

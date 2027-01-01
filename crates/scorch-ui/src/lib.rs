@@ -43,35 +43,29 @@ mod tests {
 mod parity {
     use super::*;
 
-    fn encode(text: &str) -> String {
-        use std::fmt::Write;
-        let mut out = String::new();
-        for b in text.bytes() {
-            if b.is_ascii_alphanumeric() || b"*-._".contains(&b) {
-                out.push(char::from(b));
-            } else {
-                write!(out, "%{b:02X}").unwrap();
-            }
-        }
-        out
-    }
-
     #[test]
     fn packed_shell_inserts_encoded_settings_once_per_window() {
-        for data in [
-            r#""{}""#,
-            r#""{\"privateWindow\":true}""#,
-            r#""+%#😺@settings@\u003c/script>""#,
+        for (data, fragment) in [
+            ("", "JSON.parse%28%22%7B%7D%22%29"),
+            (
+                r#"{"privateWindow":true}"#,
+                "%5C%22privateWindow%5C%22%3Atrue",
+            ),
+            (
+                r#"{"text":"+%#😺@settings@</script>"}"#,
+                "%2B%25%23%F0%9F%98%BA%40settings%40%5Cu003c%2Fscript%3E",
+            ),
         ] {
-            let actual = shell_url(data, |fragment| {
-                assert_eq!(fragment, format!("JSON.parse({data})"));
-                encode(fragment)
-            });
-            let settings = encode(&format!("JSON.parse({data})"));
+            let actual = shell_url(data).unwrap();
             assert!(actual.starts_with("data:text/html;charset=utf-8,"));
-            assert_eq!(actual.matches(&settings).count(), 1);
+            assert_eq!(actual.matches(fragment).count(), 1);
             assert!(!actual.contains("@settings@"));
         }
+        let large = format!(r#"{{"text":"{}"}}"#, "<".repeat(8192));
+        assert!(shell_url(&large)
+            .unwrap()
+            .contains(&"%5Cu003c".repeat(8192)));
+        assert!(shell_url(&"a".repeat(SETTINGS_LIMIT + 65)).is_none());
     }
 
     #[test]
@@ -204,8 +198,12 @@ mod desktop_bridge {
     fn launcher_restores_only_complete_unambiguous_records() {
         use launcher as plan;
         use std::fs;
-        let folder = std::env::temp_dir().join(format!("job-scorch-{}", std::process::id()));
-        fs::create_dir(&folder).unwrap();
+        #[cfg(unix)]
+        use std::os::unix::ffi::OsStrExt;
+        let base = std::env::temp_dir().join(format!("scorch-manager-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let folder = base.join("scorch").join("jobs").join("job-1");
+        fs::create_dir_all(&folder).unwrap();
         let dir = folder.as_os_str().as_encoded_bytes();
         let paused = folder.join("paused");
         let running = folder.join("running");
@@ -220,22 +218,40 @@ mod desktop_bridge {
         assert_eq!(plan::restore(dir, 0, &mut dest), plan::HOLD);
         assert_eq!(&dest[..path.len()], path);
         // Verify per-window state through the same ABI as the Servo host.
-        let root = folder.parent().unwrap().as_os_str().as_encoded_bytes();
+        let root = base.as_os_str().as_encoded_bytes();
+        let duplicate_folder = folder.with_file_name("job-2");
+        fs::create_dir(&duplicate_folder).unwrap();
+        fs::write(duplicate_folder.join("paused"), bytes).unwrap();
+        fs::create_dir(folder.with_file_name("unrelated")).unwrap();
+        #[cfg(unix)]
+        fs::create_dir(folder.with_file_name(std::ffi::OsStr::from_bytes(b"job-\xff"))).unwrap();
         let manager = plan::open(false, root);
         let private = plan::open(true, root);
         assert_ne!(manager, 0);
         assert_ne!(private, 0);
-        assert!(!plan::import_job(private, dir));
-        assert!(plan::import_job(manager, dir));
-        assert!(plan::import_job(manager, dir));
-        let mut item = [0; plan::DISPLAY_SIZE];
-        assert!(plan::item(manager, 0, &mut item) > 0);
-        assert_eq!(plan::item(manager, 1, &mut item), 0);
-        assert_eq!(plan::item(private, 0, &mut item), 0);
-        assert_eq!(
-            plan::prepare(manager, DesktopAction::Resume as u8),
-            plan::RESUME
-        );
+        let mut short = [42; 1];
+        let n = plan::list(manager, &mut short) as usize;
+        assert_eq!(short, [42]);
+        let mut list = vec![0; n];
+        assert_eq!(plan::list(manager, &mut list) as usize, n);
+        let text = std::str::from_utf8(&list).unwrap();
+        assert_eq!(text.matches("\"state\":\"Paused\"").count(), 1);
+        assert!(text.contains("\"name\":\"file.bin\""));
+        assert!(!text.contains("job-"));
+        assert_eq!(plan::list(private, &mut list), 2);
+        assert_eq!(&list[..2], b"[]");
+        assert!(matches!(
+            plan::picker(plan::prepare(manager, false)),
+            Ok(plan::Picker::Open(_, _, "scorch"))
+        ));
+        assert!(matches!(
+            plan::picker(plan::prepare(manager, true)),
+            Ok(plan::Picker::Save(_, "download.bin"))
+        ));
+        assert!(matches!(
+            plan::picker(plan::LIMIT),
+            Err("Four transfers already running")
+        ));
         let duplicate = plan::submit(manager, plan::START, path, b"");
         assert_eq!(
             plan::ERRORS[duplicate as usize],
@@ -266,7 +282,7 @@ mod desktop_bridge {
             std::os::unix::fs::symlink(&output, &paused).unwrap();
             assert_eq!(plan::ticket(dir, plan::CLAIM), plan::INVALID);
         }
-        fs::remove_dir_all(folder).unwrap();
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

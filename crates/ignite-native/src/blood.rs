@@ -12,8 +12,8 @@ pub mod policies;
 #[path = "window.rs"]
 mod window;
 pub use ffi::{
-    launcher, DesktopAction, Transfer, TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED,
-    MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+    ignite_shell_url as build_shell_url, launcher, DesktopAction, Transfer, TransferEvent,
+    WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 pub use window::Window;
 

@@ -135,6 +135,7 @@ fn main() {
 fn build_blood(target: &str, host: &str) {
     println!("cargo:rerun-if-changed=backend.rs");
     println!("cargo:rerun-if-changed=blood");
+    println!("cargo:rerun-if-changed=../scorch-ui/codec");
     println!("cargo:rerun-if-changed=bindings");
     println!("cargo:rerun-if-changed=../workspace.blood");
     if !backend::enabled() {
@@ -160,7 +161,7 @@ fn build_blood(target: &str, host: &str) {
         assert_eq!(built.trim(), target, "wrong Blood bundle");
         assert!(dir.join(lib).is_file(), "missing {lib}");
         let abi = std::fs::read_to_string(dir.join("abi.txt")).expect("rebuild the Blood bundle");
-        assert_eq!(abi.trim(), "ignite-process-v4", "incompatible Blood bundle");
+        assert_eq!(abi.trim(), "ignite-desktop-v5", "incompatible Blood bundle");
         std::fs::copy(dir.join("ignite.rs"), out.join("ignite.rs")).expect("read Blood bindings");
         if !target.ends_with("windows-msvc") {
             println!("cargo:rustc-link-search=native={}", dir.display());

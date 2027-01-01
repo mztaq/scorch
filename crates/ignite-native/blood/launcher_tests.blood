@@ -6,7 +6,7 @@ test "packaged helper paths and folder openers follow the target OS" {
     let windows = platform(.Windows)
     let mac = platform(.MacOs)
     assert linux.adjacent == "scorch-get" && linux.opener == "xdg-open"
-    assert windows.bundled == "resources/scorch-get/scorch-get.exe"
+    assert windows.bundled == "resources\\scorch-get\\scorch-get.exe"
     assert windows.adjacent == "scorch-get.exe" && windows.opener == "explorer.exe"
     assert mac.bundled == "../Resources/scorch-get/scorch-get" && mac.opener == "open"
 }
@@ -50,4 +50,16 @@ test "a successful completion wins a pause race and failed exits retain display 
     assert job[0] == ignite.transfer.STOPPED.to_u64()
     assert finish(mut job, true, ignite.transfer.PAUSED)
     assert job[0] == ignite.transfer.SAVED.to_u64()
+}
+
+test "Windows executable and folder paths preserve native roots" {
+    for root in ["C:\\Users\\A\\Downloads", "C:\\Users/A\\Downloads", "\\\\server\\share\\jobs"] {
+        let folder = std.path.join_in(.Windows, root, "job-123")
+        assert std.path.parent_in(.Windows, folder)? == root
+        let exe = std.path.join_in(.Windows, root, "scorch.exe")
+        let home = std.path.parent_in(.Windows, exe)?
+        assert std.path.join_in(.Windows, home, platform(.Windows).bundled) ==
+            "${root}\\resources\\scorch-get\\scorch-get.exe"
+    }
+    assert std.path.parent_in(.Posix, "/home/a/b\\c")? == "/home/a"
 }

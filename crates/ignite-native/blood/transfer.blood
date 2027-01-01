@@ -112,8 +112,8 @@ pub fn apply(mut job: [u64], action: u8, line: [u8]) -> bool {
     true
 }
 
-pub fn snapshot(job: [u64], id: u64, filename: str, registered: bool, mut out: [u8]) -> u64 {
-    if job.len != WORDS { return 0 }
+pub fn write_item(mut w: std.json.Writer, job: [u64], id: u64, filename: str, registered: bool) -> bool {
+    if job.len != WORDS { return false }
     let name = match job[STATE] {
         0 => "Paused"
         1 => "Connecting"
@@ -122,9 +122,8 @@ pub fn snapshot(job: [u64], id: u64, filename: str, registered: bool, mut out: [
         4 => "Cancelled"
         6 => "Downloading"
         7 => "Reconnecting"
-        _ => { return 0 }
+        _ => { return false }
     }
-    let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("state", name)
     w.field_bool("active", active(job[STATE]))
@@ -139,6 +138,12 @@ pub fn snapshot(job: [u64], id: u64, filename: str, registered: bool, mut out: [
     w.field_str("name", filename)
     w.field_bool("registered", registered)
     w.end_object()
+    true
+}
+
+pub fn snapshot(job: [u64], id: u64, filename: str, registered: bool, mut out: [u8]) -> u64 {
+    let w = std.json.Writer.new()
+    if !write_item(mut w, job, id, filename, registered) { return 0 }
     let data = w.finish_bytes()
     if data.len() > out.len { return 0 }
     std.slice.copy_bytes(mut out[0..data.len()], data.view_of())

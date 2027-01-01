@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.shell
+
+priv const PREFIX: str = "data:text/html;charset=utf-8,"
+
+// Escape as a JS string before encoding the URL. Percent encoding alone
+// does not protect the script element after the browser decodes the URL.
+priv fn fragment(settings: [u8]) -> std.bytes.Bytes {
+    let raw = std.bytes.to_str(settings) ?? ""
+    let data = if raw.len() == 0 { "{}" } else { raw.clone() }
+    let quoted = std.text.replace(std.json.encode(data), "<", "\\u003c")
+    shell_codec.encode("JSON.parse($quoted)")
+}
+
+// The host owns the final URL. Return the required length without partial
+// writes if a large settings object needs another allocation.
+@export("ignite_shell_url")
+pub fn url(head: [u8], tail: [u8], settings: [u8], mut out: [u8]) -> u64 {
+    if settings.len > ignite.settings.LIMIT + 64 { return 0 }
+    let data = fragment(settings)
+    let first = PREFIX.len()
+    let second = first + head.len
+    let third = second + data.len()
+    let n = third + tail.len
+    if out.len < n { return n }
+    let _ = std.slice.copy_bytes(mut out[0..first], std.bytes.of_str(PREFIX))
+    let _ = std.slice.copy_bytes(mut out[first..second], head)
+    let _ = std.slice.copy_bytes(mut out[second..third], data.view_of())
+    let _ = std.slice.copy_bytes(mut out[third..n], tail)
+    n
+}
+
+test "escaped settings cannot terminate the script or introduce URL fragments" {
+    let encoded = fragment("{\"x\":\"</script>+%#😺\"}").to_str()?
+    assert std.text.contains(encoded, "%5Cu003c%2Fscript%3E%2B%25%23%F0%9F%98%BA")
+    assert !std.text.contains(encoded, "%3C")
+    assert !std.text.contains(encoded, "#")
+    assert fragment("").to_str()? == "JSON.parse%28%22%7B%7D%22%29"
+}
+
+test "short shell buffers remain untouched until retry" {
+    let small = [7u8, 9]
+    let size = url("head", "tail", "", mut small)
+    assert size > 2 && small[0] == 7 && small[1] == 9
+    let exact = Vec.filled<u8>(size, 0)
+    assert url("head", "tail", "", mut exact.view_of_mut()) == size
+    assert std.bytes.to_str(exact.view_of())? == "${PREFIX}headJSON.parse%28%22%7B%7D%22%29tail"
+}

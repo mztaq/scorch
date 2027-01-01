@@ -23,7 +23,7 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-This checkout requires the `ignite-process-v4` ABI. Rebuild older bundles and
+This checkout requires the `ignite-desktop-v5` ABI. Rebuild older bundles and
 regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |
@@ -74,6 +74,9 @@ URLs parsed by Servo. Servo owns WebViews, native events and graphics surfaces.
 
 The pinned shell loads `crates/scorch-ui/desktop.rs` directly. It embeds the
 approved layout, Manrope fonts, icons, Ember Lake artwork and Scorch Rush.
+The [shell builder](../crates/ignite-native/blood/shell.blood) escapes window
+settings as a JavaScript string before URL encoding them. It uses the same
+[encoder](../crates/scorch-ui/codec/url.blood) as the static asset packer.
 The internal document has a separate delegate, a restrictive content policy,
 no user scripts and no site navigation. Only that delegate receives queued
 layout updates and commands. Each website has a separate offscreen Servo
@@ -119,9 +122,14 @@ folder opens the destination directory. Scorch never launches saved files.
 [Blood launcher policy](../crates/ignite-native/blood/launcher.blood) selects
 the bundled helper first, then a copy beside the browser. It checks the
 destination and defines the options for the native save and resume dialogs.
-Servo displays the picker, streams startup directory entries and holds one
-thread-bound handle per window. The [Blood job list](../crates/ignite-native/blood/jobs.blood)
-owns active limits, duplicate detection, pause, cancellation and recovery.
+Servo supplies the operating system's configuration and download directories,
+displays the native picker and holds one thread-bound handle per window.
+The [Blood job list](../crates/ignite-native/blood/jobs.blood) scans the
+regular window's job directory on startup, ignores malformed entries and
+restores at most 64 jobs. Private windows skip the scan. Blood checks for
+duplicates, enforces active limits and returns the whole list in one JSON array.
+[Native path handling](../crates/ignite-native/blood/launcher.blood) preserves
+Windows drive letters and network share roots.
 A [Blood worker](../crates/ignite-native/blood/process.blood) runs the assembly
 helper and reads bounded progress records from its output pipe. It sends new
 URLs over standard input. Regular windows restore running jobs on startup.

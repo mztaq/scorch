@@ -29,13 +29,13 @@ priv fn scalar_output(name: str, field: str) -> bool {
 
 priv fn slice_export(name: str) -> bool {
     match name {
-        "ignite_launcher_open" | "ignite_launcher_close" | "ignite_launcher_import_job" |
+        "ignite_launcher_open" | "ignite_launcher_close" |
         "ignite_launcher_control" | "ignite_launcher_prepare" | "ignite_launcher_submit" |
-        "ignite_launcher_item" | "ignite_launcher_tick" | "ignite_launcher_incognito" |
+        "ignite_launcher_list" | "ignite_launcher_tick" | "ignite_launcher_incognito" |
         "ignite_launcher_private_root" | "ignite_launcher_release" | "ignite_launcher_record" |
         "ignite_launcher_output" | "ignite_launcher_ticket" |
         "ignite_launcher_restore" | "ignite_launcher_request" |
-        "ignite_window_layer" | "ignite_settings_save" | "ignite_settings_load" |
+        "ignite_window_layer" | "ignite_shell_url" | "ignite_settings_save" | "ignite_settings_load" |
         "ignite_transfer_event" | "ignite_launcher_snapshot" |
         "ignite_window_layout" | "ignite_window_event" | "ignite_window_move" |
         "ignite_desktop_command" | "ignite_desktop_external" | "ignite_desktop_block" | "ignite_desktop_domain" |
@@ -128,7 +128,7 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
         "#[cfg(not(any(ignite_native_x86, ignite_native_neon)))]\n"
     } else { "" }
     let suffix = if result == "()" { "" } else { " -> $result" }
-    let visibility = if std.text.starts_with(name, "ignite_launcher_") { "pub" } else { "pub(super)" }
+    let visibility = if std.text.starts_with(name, "ignite_launcher_") || name == "ignite_shell_url" { "pub" } else { "pub(super)" }
     "${guard}${visibility} fn ${name}($formal)${suffix} {\n${IMPORT}unsafe extern \"C\" { $raw }\ncall(|| unsafe { ${name}($actual) })\n}\n"
 }
 

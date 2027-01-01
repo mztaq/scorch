@@ -23,7 +23,7 @@ priv fn fresh(base: str, prefix: str) -> str needs { std.sys.Fs, std.sys.Random 
         let leaf = std.bytes.Bytes.new()
         leaf.push_str(prefix)
         for b in entropy { leaf.push_hex(b.to_u64(), 2, .Lower) }
-        let path = std.path.join(base, leaf.to_str() ?? { return "" })
+        let path = std.path.join_in(std.path.host_flavor(), base, leaf.to_str() ?? { return "" })
         std.sys.Fs.create_dir_mode(path, 448) catch {
             e => if e.kind is .Exists { continue } else { return "" }
         }
@@ -131,7 +131,7 @@ pub fn auxiliary(private_window: bool, file: [u8]) -> u64 needs { std.sys.Fs, st
     } else {
         if !std.path.OsPath.from_bytes(file).is_absolute() { return 0 }
         let target = std.bytes.to_str(file) ?? { return 0 }
-        let dir = std.path.parent(target) ?? { return 0 }
+        let dir = std.path.parent_in(std.path.host_flavor(), target) ?? { return 0 }
         let opener = std.sys.command(ignite.launcher.platform(std.os.target()).opener)
         std.sys.arg(mut opener, dir)
         opener

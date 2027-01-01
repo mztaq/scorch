@@ -18,55 +18,50 @@ fn result(code: u8) -> ResultMsg<()> {
 }
 
 // Blood pins the handle to the creating thread, like the Servo window.
-pub(super) struct Launcher(u64, std::marker::PhantomData<std::rc::Rc<()>>);
+pub(super) struct Launcher {
+    id: u64,
+    buffer: Vec<u8>,
+    thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
 
 impl Drop for Launcher {
     fn drop(&mut self) {
-        plan::close(self.0);
+        plan::close(self.id);
     }
 }
 
 impl Launcher {
     pub(super) fn new(private: bool) -> Self {
-        let root = if private { None } else { dirs::config_dir().map(|p| p.join("scorch/jobs")) };
-        let id = plan::open(private, root.as_deref().map_or(&[], bytes));
-        // Stream native entries. Stop as soon as Blood reaches the restore limit.
-        if let Some(entries) = root.and_then(|p| std::fs::read_dir(p).ok()) {
-            for dir in entries.flatten() {
-                if !plan::import_job(id, bytes(&dir.path())) { break; }
-            }
-        }
-        Self(id, std::marker::PhantomData)
+        let config = dirs::config_dir();
+        let id = plan::open(private, config.as_deref().map_or(&[], bytes));
+        Self { id, buffer: vec![0; 4096], thread: std::marker::PhantomData }
     }
 
     pub(super) fn incognito(&mut self) -> ResultMsg<()> {
-        plan::incognito(self.0).then_some(()).ok_or("Could not open an Incognito window")
+        plan::incognito(self.id).then_some(()).ok_or("Could not open an Incognito window")
     }
 
     pub(super) fn reap_windows(&mut self) {
-        plan::tick(self.0);
+        plan::tick(self.id);
     }
 
     pub(super) fn snapshot(&mut self) -> Value {
-        let mut items = Vec::new();
-        let mut buffer = [0; plan::DISPLAY_SIZE];
-        for index in 0.. {
-            let n = plan::item(self.0, index, &mut buffer) as usize;
-            if n == 0 { break; }
-            if let Ok(item) = serde_json::from_slice::<Value>(&buffer[..n]) { items.push(item); }
+        let mut n = plan::list(self.id, &mut self.buffer) as usize;
+        if n > self.buffer.len() {
+            self.buffer.resize(n + 1024, 0);
+            n = plan::list(self.id, &mut self.buffer) as usize;
         }
-        Value::Array(items)
+        self.buffer.get(..n).and_then(|data| serde_json::from_slice(data).ok())
+            .unwrap_or_else(|| Value::Array(Vec::new()))
     }
 
     pub(super) fn control(&mut self, op: Action, id: Option<u64>) -> ResultMsg<()> {
-        result(plan::control(self.0, op as u8, id.ok_or("Unknown download")?))
+        result(plan::control(self.id, op as u8, id.ok_or("Unknown download")?))
     }
 
     pub(super) fn launch(&mut self, url: Option<Url>) -> ResultMsg<()> {
-        let action = if url.is_some() { Action::Download } else { Action::Resume };
-        let step = plan::prepare(self.0, action as u8);
-        if step == plan::LIMIT { return Err("Four transfers already running"); }
-        let picker = plan::picker(step).ok_or("Download session unavailable")?;
+        let step = plan::prepare(self.id, url.is_some());
+        let picker = plan::picker(step)?;
         let mut dialog = rfd::FileDialog::new();
         if let Some(folder) = dirs::download_dir() { dialog = dialog.set_directory(folder); }
         let selected = match picker {
@@ -75,6 +70,6 @@ impl Launcher {
         };
         let Some(selected) = selected else { return Ok(()) };
         let link = url.as_ref().map_or("", Url::as_str);
-        result(plan::submit(self.0, step, bytes(&selected), link.as_bytes()))
+        result(plan::submit(self.id, step, bytes(&selected), link.as_bytes()))
     }
 }

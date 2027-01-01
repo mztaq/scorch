@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace shell_codec
+
+// Match form_urlencoded::byte_serialize with spaces encoded as %20.
+// This is the opaque payload of a data URL, so '+' must stay distinct.
+priv fn literal(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+    b == 42 || b == 45 || b == 46 || b == 95
+}
+
+pub fn encode(text: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let digits = "0123456789ABCDEF"
+    let run = 0u64
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if literal(b) { continue }
+        if i > run { out.push_str_range(text, run, i - run) }
+        out.push_byte(37)
+        out.push_byte(digits.byte((b >> 4).to_u64()))
+        out.push_byte(digits.byte((b & 15).to_u64()))
+        run = i + 1
+    }
+    if run < text.len() { out.push_str_range(text, run, text.len() - run) }
+    out
+}

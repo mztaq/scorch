@@ -12,7 +12,7 @@ pub struct Platform {
 pub fn platform(os: std.os.Os) -> Platform {
     match os {
         .Windows => Platform {
-            bundled: "resources/scorch-get/scorch-get.exe", adjacent: "scorch-get.exe", opener: "explorer.exe"
+            bundled: "resources\\scorch-get\\scorch-get.exe", adjacent: "scorch-get.exe", opener: "explorer.exe"
         }
         .MacOs => Platform {
             bundled: "../Resources/scorch-get/scorch-get", adjacent: "scorch-get", opener: "open"
@@ -116,8 +116,8 @@ pub fn checked_ticket(dir: [u8], op: u8) -> u8 needs { std.sys.Fs } {
     let path = std.bytes.to_str(dir) ?? { return INVALID }
     let folder = std.sys.Fs.lstat(path) ?? { return INVALID }
     if !(folder.kind is .Dir) { return INVALID }
-    let running = std.path.join(path, "running")
-    let paused = std.path.join(path, "paused")
+    let running = std.path.join_in(std.path.host_flavor(), path, "running")
+    let paused = std.path.join_in(std.path.host_flavor(), path, "paused")
     let a = kind(running)
     let b = kind(paused)
     if a == INVALID || b == INVALID || (a != EMPTY && b != EMPTY) { return INVALID }
@@ -150,7 +150,7 @@ pub fn restore(dir: [u8], active: u64, mut out: [u8]) -> u8 {
     if plan == SKIP { return SKIP }
     let root = std.bytes.to_str(dir) ?? { return SKIP }
     let name = if plan == HOLD { "paused" } else { "running" }
-    let path = std.bytes.of_str(std.path.join(root, name))
+    let path = std.bytes.of_str(std.path.join_in(std.path.host_flavor(), root, name))
     let n = provide { std.sys.SystemFs } { ignite.transfer.ticket(path.view_of(), mut out) }
     if n == 0 || n >= out.len || output(out[0..n], false) != n { return SKIP }
     out[n] = 0

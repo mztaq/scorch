@@ -18,6 +18,7 @@ on:
       - 'crates/scorch-overlay/**'
       - 'crates/workspace.blood'
       - 'crates/ignite-native/**'
+      - 'crates/scorch-ui/codec/**'
       - 'crates/ignite-network/**'
       - '.github/workflows/servo-flow.yml'
   push:
@@ -39,6 +40,7 @@ on:
       - 'crates/scorch-overlay/**'
       - 'crates/workspace.blood'
       - 'crates/ignite-native/**'
+      - 'crates/scorch-ui/codec/**'
       - 'crates/ignite-network/**'
       - '.github/workflows/servo-flow.yml'
   workflow_dispatch:

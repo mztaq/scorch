@@ -1,1 +1,1 @@
-Workspace { members: ["ignite-native/blood", "ignite-native/bindings", "ignite-network/blood", "scorch-ui/assets"] }
+Workspace { members: ["ignite-native/blood", "ignite-native/bindings", "ignite-network/blood", "scorch-ui/assets", "scorch-ui/codec"] }

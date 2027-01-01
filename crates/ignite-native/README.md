@@ -52,7 +52,8 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   ticket, checks its type and length, and turns helper output into UI snapshots.
   [Launcher policy](blood/launcher.blood) resolves platform helpers, checks
   destinations and defines the native picker options. [Jobs](blood/jobs.blood)
-  owns the per-window list, duplicate checks, recovery and ticket transitions.
+  scans the regular job directory, owns the per-window list, checks duplicates,
+  manages recovery and sends a single JSON array for each UI update.
   [Process](blood/process.blood) starts the assembly helper and reads its output
   on a Blood thread. [Session](blood/session.blood) manages temporary directories
   and Incognito processes. Servo presents native dialogs. The assembly helper
@@ -61,8 +62,9 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   boundaries and data saver media extensions for eligible requests. The
   host skips disabled filters and clones the request URL only on a block.
 - [Shell assets](../scorch-ui/assets) embeds and URL-encodes fonts, CSS and
-  scripts at build time. Each window still loads its own settings. The
-  generated assets contain no user settings.
+  scripts at build time. [Shell](blood/shell.blood) uses the same encoder at
+  runtime to insert script-safe window settings into the final data URL.
+  The generated assets contain no user settings.
 - Blood checks CSS encoding declarations and validates ASCII sheets on
   portable builds. Servo decodes non-ASCII input. Blood also handles PNG
   palette premultiplication, render worker limits and frame delay calculation.

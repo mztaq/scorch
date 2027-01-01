@@ -125,17 +125,17 @@ pub fn start(mode: u8, dest: [u8], dir: [u8], url: [u8]) -> u64 needs { std.sys.
     let root = std.bytes.to_str(dir) ?? { return 0 }
     let cancel = mode == ignite.launcher.CANCEL
     let exe = std.sys.Process.self_path() ?? { return 0 }
-    let home = std.path.parent(exe) ?? { return 0 }
+    let home = std.path.parent_in(std.path.host_flavor(), exe) ?? { return 0 }
     let suffix = Vec.filled<u8>(128, 0)
     let n = ignite.launcher.helper(std.bytes.of_str(home).view_of(), mut suffix.view_of_mut())
     if n == 0 { return 0 }
     let rel = std.bytes.to_str(suffix.view_of()[0..n]) ?? { return 0 }
-    let cmd = std.sys.command(std.path.join(home, rel))
+    let cmd = std.sys.command(std.path.join_in(std.path.host_flavor(), home, rel))
     let flag = if cancel { 3u64 } else { mode.to_u64() }
     std.sys.arg(mut cmd, ignite.launcher.FLAGS[flag])
     std.sys.arg(mut cmd, output)
     let name = if cancel { "paused" } else { "running" }
-    cmd.env = .Some(environment(std.path.join(root, name)))
+    cmd.env = .Some(environment(std.path.join_in(std.path.host_flavor(), root, name)))
     let state = ignite.launcher.checked_ticket(dir, ignite.launcher.INSPECT)
     if cancel && state != ignite.launcher.PAUSED { return 0 }
     if mode == ignite.launcher.CONTINUE {
