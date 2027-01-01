@@ -29,16 +29,6 @@ fn trace_startup(stage: &str) {
     }
 }
 
-fn settings_dir() -> String {
-    dirs::config_dir().and_then(|p| p.join("scorch").into_os_string().into_string().ok())
-        .unwrap_or_default()
-}
-
-fn shell_url(private: bool) -> Option<Url> {
-    let saved = Window::load_settings(&settings_dir(), private);
-    Url::parse(&scorch_ui::shell_url(&saved)?).ok()
-}
-
 fn external(s: &str) -> Option<Url> {
     if s.len() > scorch_ui::MAX_URL { return None; }
     let url = Url::parse(s).ok()?;
@@ -126,14 +116,12 @@ impl WebViewDelegate for PageDelegate {
 
     fn load_web_resource(&self, view: WebView, load: servo::WebResourceLoad) {
         let request = load.request();
-        if request.is_for_main_frame || request.method.as_str() != "GET" { return; }
         let filter = self.filter.get();
         if !filter.enabled() { return; }
         let url = request.url.as_url();
-        if !matches!(url.scheme(), "https" | "http") { return; }
-        let Some(host) = url.host_str() else { return };
         let Some(top) = view.url() else { return };
-        if filter.blocks(top.host_str().unwrap_or_default(), host, url.path()) {
+        if filter.resource(request.is_for_main_frame, request.method.as_str(), url.scheme(),
+            top.host_str().unwrap_or_default(), url.host_str().unwrap_or_default(), url.path()) {
             let response = servo::WebResourceResponse::new(url.clone());
             load.intercept(response).cancel();
         }
@@ -148,14 +136,18 @@ impl WebViewDelegate for PageDelegate {
     }
 
     fn request_navigation(&self, view: WebView, request: NavigationRequest) {
-        // A page can only suggest a URL. It cannot choose a path or start a job.
-        if let Some(link) = request.url.as_str().strip_prefix("about:blank#scorch-save=") {
-            if let Some(url) = external(link) { self.offer_download(view, url); }
-            request.deny();
-            return;
-        }
-        if external(request.url.as_str()).is_none() && request.url.as_str() != "about:blank" {
-            request.deny();
+        use scorch_ui::Navigation;
+        let raw = request.url.as_str();
+        let Ok(url) = Url::parse(raw) else { request.deny(); return };
+        match Window::navigation(raw, url.scheme(), url.host_str(),
+            !url.username().is_empty() || url.password().is_some()) {
+            Navigation::Allow => {}
+            Navigation::Deny => { request.deny(); }
+            Navigation::Offer(link) => {
+                // A page may suggest a URL. Only the trusted shell opens a dialog.
+                if let Ok(url) = Url::parse(link) { self.offer_download(view, url); }
+                request.deny();
+            }
         }
     }
     fn notify_new_frame_ready(&self, _: WebView) { self.inbox.redraw(); }
@@ -193,7 +185,8 @@ pub(crate) struct Desktop {
 impl Desktop {
     pub(crate) fn start(head: &HeadedWindow, state: &RunningAppState, window: &Rc<ServoShellWindow>, private: bool) {
         trace_startup("starting shell");
-        let Some(url) = shell_url(private) else { return };
+        let launcher = launch::Launcher::new(private);
+        let Some(url) = launcher.shell() else { return };
         let inbox = Rc::new(Inbox {
             window: Rc::downgrade(window),
             messages: RefCell::default(),
@@ -211,7 +204,7 @@ impl Desktop {
         if focused { input.event(WindowEvent::Activate); }
         head.winit_window().set_min_inner_size(Some(dpi::LogicalSize::new(360, 320)));
         let _ = head.scorch.set(Self {
-            private, launcher: RefCell::new(launch::Launcher::new(private)),
+            private, launcher: RefCell::new(launcher),
             chrome, surface, inbox, pages: RefCell::default(),
             input,
             scale: Cell::new(head.hidpi_scale_factor().get()),
@@ -224,11 +217,14 @@ impl Desktop {
     }
 
     pub(crate) fn pump(&self, head: &HeadedWindow, state: &RunningAppState) {
-        if let Ok(mut launcher) = self.launcher.try_borrow_mut() { launcher.reap_windows(); }
+        // Native dialogs can re-enter the event loop. Leave the next batch
+        // queued until the current dialog has returned its selected path.
+        let Ok(mut launcher) = self.launcher.try_borrow_mut() else { return };
+        launcher.reap_windows();
+        drop(launcher);
         let messages = std::mem::take(&mut *self.inbox.messages.borrow_mut());
         for msg in messages {
-            if !self.private && let Some(config) = msg.settings() &&
-                !Window::save_settings(&settings_dir(), self.private, config)
+            if let Some(config) = msg.settings() && !self.launcher.borrow().save(config)
             {
                 self.emit(&Reply::StorageError.encode(0, "", "", 0));
             }
@@ -242,7 +238,7 @@ impl Desktop {
                     head.winit_window().set_decorations(false);
                     self.focused(head.has_platform_focus());
                 }
-                self.sync(head, state, layout);
+                self.sync(head, state, &msg, layout);
             }
             for (action, id, argument) in msg.commands() {
                 let win = head.winit_window();
@@ -256,40 +252,21 @@ impl Desktop {
                     }
                     Action::Resize => {
                         if win.is_maximized() { continue; }
-                        let direction = match argument {
-                            "n" => ResizeDirection::North,
-                            "s" => ResizeDirection::South,
-                            "e" => ResizeDirection::East,
-                            "w" => ResizeDirection::West,
-                            "ne" => ResizeDirection::NorthEast,
-                            "nw" => ResizeDirection::NorthWest,
-                            "se" => ResizeDirection::SouthEast,
-                            "sw" => ResizeDirection::SouthWest,
-                            _ => continue,
-                        };
+                        use ResizeDirection::*;
+                        let edges = [North, South, East, West, NorthEast, NorthWest, SouthEast, SouthWest];
+                        let Some(index) = id.checked_sub(1) else { continue };
+                        let Some(direction) = edges.into_iter().nth(index as usize) else { continue };
                         self.input.event(WindowEvent::Release);
                         let _ = win.drag_resize_window(direction);
                     }
-                    Action::Incognito => {
-                        if let Err(message) = self.launcher.borrow_mut().incognito() {
-                            self.emit(&Reply::Notice.encode(0, message, "", 0));
-                        }
-                    }
-                    Action::Download | Action::Resume | Action::Pause | Action::Continue |
-                    Action::Cancel | Action::Folder | Action::Status => {
+                    Action::Incognito | Action::Download | Action::Resume | Action::Pause |
+                    Action::Continue | Action::Cancel | Action::Folder | Action::Status => {
+                        let url = if argument.is_empty() { None } else { external(argument) };
                         let mut launcher = self.launcher.borrow_mut();
-                        let result = match action {
-                            Action::Download => external(argument)
-                                .ok_or("Enter an HTTP or HTTPS link")
-                                .and_then(|url| launcher.launch(Some(url))),
-                            Action::Resume => launcher.launch(None),
-                            Action::Status => Ok(()),
-                            _ => launcher.control(action, id),
-                        };
-                        if let Err(message) = result {
+                        if let Err(message) = launcher.dispatch(action, id, url) {
                             self.emit(&Reply::Notice.encode(0, message, "", 0));
                         }
-                        self.emit(launcher.snapshot());
+                        if action != Action::Incognito { self.emit(launcher.snapshot()); }
                     }
                     Action::Close => {
                         if let Some(window) = self.inbox.window.upgrade() { window.schedule_close(); }
@@ -347,27 +324,26 @@ impl Desktop {
         }
     }
 
-    fn sync<'a>(&self, head: &HeadedWindow, state: &RunningAppState,
+    fn sync<'a>(&self, head: &HeadedWindow, state: &RunningAppState, packet: &Packet,
                 layout: impl ExactSizeIterator<Item = Tab<'a>>) {
         let mut pages = self.pages.borrow_mut();
         // Servo validates URLs and owns the surfaces. Blood reconciles the
         // entire layout once and returns action bits plus the IDs to remove.
         let mut retired: Vec<_> = pages.keys().copied().collect();
-        let mut rows = Vec::with_capacity(layout.len());
+        let mut observed = Vec::with_capacity(layout.len());
         let mut inputs = Vec::with_capacity(layout.len());
         for item in layout {
-            let Some(url) = external(item.url) else { continue };
-            let Tab { id, revision: rev, bounds, .. } = item;
-            let [x,y,w,h] = bounds.map(|n| u64::from(n.to_bits()));
-            let (previous, surface) = pages.get(&id).map_or((0, 0), |page|
-                (page.revision, 1 + u64::from(page.rect.is_some())));
-            rows.push([id, rev, previous, surface, x, y, w, h]);
-            inputs.push((item, id, rev, url, bounds));
+            let url = external(item.url);
+            observed.push(match (url.is_some(), pages.get(&item.id)) {
+                (false, _) => [0, 3],
+                (true, None) => [0, 0],
+                (true, Some(page)) => [page.revision, 1 + u64::from(page.rect.is_some())],
+            });
+            inputs.push((item, url));
         }
         let focus = self.input.focus();
         let pointer = self.input.pointer();
-        let mut actions = vec![0; rows.len()];
-        self.input.layout(&rows, &mut actions, &mut retired);
+        let actions = self.input.batch(packet, &observed, &mut retired);
         if focus != self.input.focus() {
             if let Some(page) = pages.get(&focus) { page.view.set_focused(false); }
             self.chrome.set_focused(self.input.active());
@@ -377,7 +353,9 @@ impl Desktop {
             head.set_cursor(servo::Cursor::Default);
         }
         for id in retired { if id != 0 { pages.remove(&id); } }
-        for ((item, id, rev, url, [x,y,w,h]), action) in inputs.into_iter().zip(actions) {
+        for ((item, url), action) in inputs.into_iter().zip(actions) {
+            let Some(url) = url else { continue };
+            let Tab { id, revision: rev, bounds: [x,y,w,h], .. } = item;
             if action == 0 { continue; }
             let rect = (action & scorch_ui::VISIBLE_TAB != 0).then(||
                 Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h)));

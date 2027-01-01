@@ -82,3 +82,18 @@ test "clearing a committed site uses label boundaries and rejects empty rules" {
     assert !domain_match(h, std.bytes.of_str("ample.org"))
     assert !domain_match(h, [])
 }
+
+// Main documents and non-GET requests bypass subresource filtering.
+@export("ignite_desktop_resource")
+pub fn resource(main: bool, method: [u8], scheme: [u8], top: [u8], host: [u8], path: [u8], flags: u8) -> bool {
+    !main && std.bytes.eq(method, "GET") && ignite.commands.external(scheme, host, false) &&
+        block(top, host, path, flags)
+}
+
+test "resource eligibility is independent of a matched rule" {
+    assert resource(false, "GET", "https", "site", "adnxs.com", "/", 1)
+    assert !resource(true, "GET", "https", "site", "adnxs.com", "/", 1)
+    assert !resource(false, "POST", "https", "site", "adnxs.com", "/", 1)
+    assert !resource(false, "GET", "file", "site", "adnxs.com", "/", 1)
+    assert !resource(false, "GET", "http", "site", "", "/v.mp4", 4)
+}

@@ -1,6 +1,7 @@
 # Use identical source bytes for the compiler, generated policies and UI checks.
 *.blood text eol=lf
 crates/ignite-native/src/decisions.in text eol=lf
+crates/ignite-native/platforms.txt text eol=lf
 crates/scorch-ui/desktop/*.b64 text eol=lf
 crates/scorch-ui/desktop/*.js text eol=lf
 crates/scorch-ui/desktop/*.css text eol=lf

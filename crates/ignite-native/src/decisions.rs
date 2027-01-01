@@ -62,8 +62,18 @@ pub fn profile(legacy: bool) -> (usize, usize, usize, usize, usize, u64) {
 }
 
 #[inline]
+fn metadata(parser: bool, preload: bool, prefetch: bool) -> usize {
+    parser as usize | ((preload as usize) << 1) | ((prefetch as usize) << 2)
+}
+
+#[inline]
+pub fn recall(node: u64, parser: bool, preload: bool, prefetch: bool) -> Option<(u8, u8, bool)> {
+    HINTS.get(node as usize)?[metadata(parser, preload, prefetch)]
+}
+
+#[inline]
 pub fn priority(node: u64, parser: bool, preload: bool, prefetch: bool) -> u64 {
-    let flags = parser as usize | ((preload as usize) << 1) | ((prefetch as usize) << 2);
+    let flags = metadata(parser, preload, prefetch);
     PRIORITY
         .get(node as usize)
         .map_or(3, |row| u64::from(row[flags]))

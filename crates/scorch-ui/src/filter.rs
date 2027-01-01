@@ -10,6 +10,17 @@ impl Filter {
     pub fn enabled(self) -> bool {
         self.0 != 0
     }
+    pub fn resource(
+        self,
+        main: bool,
+        method: &str,
+        scheme: &str,
+        top: &str,
+        host: &str,
+        path: &str,
+    ) -> bool {
+        ignite_native::portable::resource(main, method, scheme, top, host, path, self.0)
+    }
     pub fn blocks(self, top: &str, host: &str, path: &str) -> bool {
         ignite_native::portable::desktop_block(top, host, path, self.0)
     }

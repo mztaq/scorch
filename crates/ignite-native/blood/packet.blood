@@ -71,11 +71,15 @@ priv fn action(item: std.json.DocNode, mut row: [u64], mut text: [u8], mut used:
         let index = if key == "clearSite" { 2u64 } else { 1u64 }
         if item.at(index) is .Some(arg) {
             if arg.as_str_bytes() is .Some(data) {
+                if key == "resize" {
+                    row[1] = ignite.commands.edge(data)
+                    if row[1] == 0 { return false }
+                }
                 row[2] = store(data, mut text, mut used)
             }
         }
     }
-    true
+    key != "resize" || row[2] != 0
 }
 
 // Zero rejects a packet. A short metadata buffer gets the required word

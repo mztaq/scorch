@@ -3,12 +3,20 @@
 use ignite_native::pixels;
 pub use ignite_native::pixels::{Decoded, Transform};
 
+// Preserve the reference renderer for comparisons. All other calls
+// dispatch through the same Blood and assembly adapter.
+#[inline]
+fn optimized<T>(kernel: impl FnOnce() -> Option<T>) -> Option<T> {
+    if crate::reference() {
+        None
+    } else {
+        kernel()
+    }
+}
+
 /// Only for a parsed, fully covered solid SVG with no compositing effects.
 pub fn solid_svg(width: u32, height: u32, rgba: [u8; 4]) -> Option<Vec<u8>> {
-    if crate::reference() {
-        return None;
-    }
-    pixels::solid_svg(width, height, rgba)
+    optimized(|| pixels::solid_svg(width, height, rgba))
 }
 
 pub fn svg_opaque(data: &[u8]) -> bool {
@@ -125,42 +133,27 @@ pub fn transform(bytes: &mut [u8], op: Transform, scalar: impl FnOnce(&mut [u8])
 /// The image decoder consumes premultiplied pixels and an opacity flag.
 /// Other callers of expand still get straight RGBA8.
 pub fn decode_luma(input: Decoded<'_>) -> Option<(Vec<u8>, bool)> {
-    if crate::reference() {
-        return None;
-    }
-    pixels::decode_luma(input)
+    optimized(|| pixels::decode_luma(input))
 }
 
 /// Select the bottom-right pixel of each 2x2 cell, matching image::resize.
 pub fn half_rgba(src: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    if crate::reference() {
-        return None;
-    }
-    pixels::half_rgba(src, width as usize, height as usize)
+    optimized(|| pixels::half_rgba(src, width as usize, height as usize))
 }
 
 /// Produce both rows directly, without a zero fill or a second row copy.
 pub fn double_rgba(src: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    if crate::reference() {
-        return None;
-    }
-    pixels::scale2(src, width as usize, height as usize)
+    optimized(|| pixels::scale2(src, width as usize, height as usize))
 }
 
 /// Decode straight RGBA16 into premultiplied RGBA8 and report opacity.
 pub fn decode_rgba16(src: &[u16]) -> Option<(Vec<u8>, bool)> {
-    if crate::reference() {
-        return None;
-    }
-    pixels::decode_rgba16(src)
+    optimized(|| pixels::decode_rgba16(src))
 }
 
 /// Fuse animated frame conversion with the copy into the shared raster.
 pub fn append_rgba8(src: &[u8], dst: &mut Vec<u8>) -> Option<bool> {
-    if crate::reference() {
-        return None;
-    }
-    pixels::append_rgba8(src, dst)
+    optimized(|| pixels::append_rgba8(src, dst))
 }
 
 /// Flip tightly packed readback rows when native dispatch is enabled.
@@ -182,8 +175,5 @@ pub fn copy_rect(
 
 /// Borrowed full-width rows stay in Servo. Copy only small strided crops.
 pub fn pack_rows(src: &[u8], row: usize, rows: usize, stride: usize) -> Option<Vec<u8>> {
-    if crate::reference() {
-        return None;
-    }
-    pixels::pack_rows(src, row, rows, stride)
+    optimized(|| pixels::pack_rows(src, row, rows, stride))
 }

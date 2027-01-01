@@ -45,3 +45,11 @@ test "escaping whitespace for the title does not consume the disk settings budge
     assert decode(body, mut words, mut text.view_of_mut()) == HEADER
     assert words[1] == 90008
 }
+
+test "malformed resize commands cannot borrow an earlier direction" {
+    let body = std.bytes.of_str(r#"{"seq":4,"commands":[["resize","nw"],["resize"],["resize",1],["resize","oops"],["resize","s"]]}"#)
+    let words = Vec.filled<u64>(HEADER + COMMAND * 5, 99)
+    let text = Vec.filled<u8>(body.len(), 0)
+    assert decode(body, mut words.view_of_mut(), mut text.view_of_mut()) == HEADER + COMMAND * 2
+    assert words[HEADER + 1] == 6 && words[HEADER + COMMAND + 1] == 2
+}

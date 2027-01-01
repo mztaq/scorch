@@ -29,14 +29,16 @@ priv fn scalar_output(name: str, field: str) -> bool {
 
 priv fn slice_export(name: str) -> bool {
     match name {
-        "ignite_launcher_open" | "ignite_launcher_close" |
+        "ignite_launcher_shell" | "ignite_launcher_save" | "ignite_launcher_dispatch" |
+        "ignite_desktop_navigation" | "ignite_desktop_resource" |
+        "ignite_launcher_desktop" | "ignite_launcher_open" | "ignite_launcher_close" |
         "ignite_launcher_control" | "ignite_launcher_prepare" | "ignite_launcher_submit" |
         "ignite_shell_packet" | "ignite_shell_reply" | "ignite_launcher_update" |
         "ignite_launcher_list" | "ignite_launcher_tick" | "ignite_launcher_incognito" |
         "ignite_launcher_private_root" | "ignite_launcher_release" | "ignite_launcher_record" |
         "ignite_launcher_output" | "ignite_launcher_ticket" |
         "ignite_launcher_restore" | "ignite_launcher_request" |
-        "ignite_window_layer" | "ignite_shell_url" | "ignite_settings_save" | "ignite_settings_load" |
+        "ignite_window_batch" | "ignite_window_layer" | "ignite_shell_url" | "ignite_settings_save" | "ignite_settings_load" |
         "ignite_transfer_event" | "ignite_launcher_snapshot" |
         "ignite_window_layout" | "ignite_window_event" | "ignite_window_move" |
         "ignite_desktop_command" | "ignite_desktop_external" | "ignite_desktop_block" | "ignite_desktop_domain" |
@@ -58,7 +60,7 @@ priv fn slice_export(name: str) -> bool {
 // Require the paired pointer and length emitted for a Blood slice. This
 // prevents an unrelated pointer and count from being turned into a safe
 // Rust method just because their types happen to match.
-priv fn slice_argument(pointer: str, length: str, param: str,
+priv fn slice_argument(text: bool, pointer: str, length: str, param: str,
                        mut args: Vec<str>, mut values: Vec<str>) fails { std.Malformed } {
     let words = std.text.split_whitespace(pointer)
     let label = words[words.len() - 1].clone()
@@ -70,8 +72,9 @@ priv fn slice_argument(pointer: str, length: str, param: str,
     if element != "u8" && element != "u16" && element != "u32" && element != "u64" {
         fail std.Malformed { at: 0 }
     }
+    if text && (words[0] != "const" || element != "u8") { fail std.Malformed { at: 0 } }
     if words[0] == "const" {
-        args.push("$param: &[$element]")
+        args.push(if text { "$param: &str" } else { "$param: &[$element]" })
         values.push("${param}.as_ptr()")
     } else {
         args.push("$param: &mut [$element]")
@@ -88,6 +91,9 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
     let fields = std.text.split_whitespace(parts[0])
     let name = fields[2].clone()
     let result = type_name(fields[1])?
+    // The input borrows a validated Rust string. Arbitrary decoder bytes
+    // and operating system paths must remain byte slices.
+    let text = name == "ignite_utf16" || std.text.starts_with(name, "ignite_desktop_")
     let parameters = std.text.split(parts[1], ",")
     let args = Vec.new<str>()
     let values = Vec.new<str>()
@@ -108,7 +114,7 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
             values.push(param.clone())
         } else if std.text.starts_with(ty, "*") {
             if i + 1 == parameters.len() { fail std.Malformed { at: 0 } }
-            slice_argument(parameters[i], parameters[i + 1], param, mut args, mut values)?
+            slice_argument(text, parameters[i], parameters[i + 1], param, mut args, mut values)?
             skip = true
         } else if ty == "u64" && name != "ignite_delay" && name != "ignite_shell_reply" && !policy_export(name) &&
                   (!std.text.starts_with(name, "ignite_launcher_") ||
@@ -130,9 +136,18 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
     } else if name == "ignite_png_rows" || name == "ignite_png_spans" {
         "#[cfg(ignite_native_x86)]\n"
     } else { "" }
-    let suffix = if result == "()" { "" } else { " -> $result" }
-    let visibility = if name == "ignite_png_rows" || name == "ignite_png_spans" || name == "ignite_png_size" { "pub(crate)" } else if std.text.starts_with(name, "ignite_launcher_") || name == "ignite_shell_url" { "pub" } else { "pub(super)" }
-    "${guard}${visibility} fn ${name}($formal)${suffix} {\n${IMPORT}unsafe extern \"C\" { $raw }\ncall(|| unsafe { ${name}($actual) })\n}\n"
+    let size = name == "ignite_count" || name == "ignite_prefix" || name == "ignite_utf16" || name == "ignite_workers"
+    if size && result != "u64" { fail std.Malformed { at: 0 } }
+    let suffix = if size { " -> usize" } else if result == "()" { "" } else { " -> $result" }
+    let cast = if size { " as usize" } else { "" }
+    let visibility = match name {
+        "ignite_png_rows" | "ignite_png_spans" | "ignite_png_size" |
+        "ignite_count" | "ignite_utf16" | "ignite_prefix" => "pub(crate)"
+        "ignite_shell_url" | "ignite_workers" | "ignite_delay" |
+        "ignite_desktop_block" | "ignite_desktop_domain" | "ignite_desktop_resource" => "pub"
+        _ => if std.text.starts_with(name, "ignite_launcher_") { "pub" } else { "pub(super)" }
+    }
+    "${guard}${visibility} fn ${name}($formal)${suffix} {\n${IMPORT}unsafe extern \"C\" { $raw }\ncall(|| unsafe { ${name}($actual) })$cast\n}\n"
 }
 
 // Keep the host's event discriminants and action bits in lockstep with
@@ -146,11 +161,12 @@ priv fn write_window_abi(mut out: std.bytes.Bytes) {
     out.push_str("#[repr(u8)]\n#[derive(Clone, Copy)]\npub enum Reply {\n")
     for event in ignite.reply.EVENTS { out.push_str("$event,\n") }
     out.push_str("}\n")
+    out.push_str("pub(super) const SAVE_OFFSET: usize = ${ignite.commands.SAVE.len()};\n")
     out.push_str("pub const MAX_URL: usize = ${ignite.commands.MAX_URL};\n")
     out.push_str("#[repr(u8)]\n#[derive(Clone, Copy, PartialEq, Eq)]\npub enum DesktopAction {\n")
     for action in ignite.commands.ACTIONS { out.push_str("${action.name},\n") }
     out.push_str("}\nimpl DesktopAction {\npub fn parse(verb: &str, has_id: bool) -> Self {\n")
-    out.push_str("Self::from_tag(ignite_desktop_command(verb.as_bytes(), has_id))\n}\npub(super) fn from_tag(tag: u8) -> Self {\nmatch tag {\n")
+    out.push_str("Self::from_tag(ignite_desktop_command(verb, has_id))\n}\npub(super) fn from_tag(tag: u8) -> Self {\nmatch tag {\n")
     for i in 1..ignite.commands.ACTIONS.len() {
         out.push_str("$i => Self::${ignite.commands.ACTIONS[i].name},\n")
     }

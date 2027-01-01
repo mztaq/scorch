@@ -13,12 +13,16 @@ pub mod policies;
 mod packet;
 #[path = "window.rs"]
 mod window;
+pub(crate) use ffi::{ignite_count as count, ignite_prefix as prefix, ignite_utf16 as utf16};
 pub use ffi::{
-    ignite_shell_url as build_shell_url, launcher, DesktopAction, Reply, Transfer, TransferEvent,
-    WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+    ignite_delay as frame_delay, ignite_desktop_block as desktop_block,
+    ignite_desktop_domain as matches_domain, ignite_desktop_resource as resource,
+    ignite_shell_url as build_shell_url, ignite_workers as render_workers, launcher, DesktopAction,
+    Reply, Transfer, TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD,
+    SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 pub use packet::{Packet, Tab};
-pub use window::Window;
+pub use window::{Navigation, Window};
 
 mod ffi {
     include!(concat!(env!("OUT_DIR"), "/ignite.rs"));
@@ -62,18 +66,6 @@ pub(crate) fn glyphs(
     (run != u64::MAX).then_some((run as i32, (run >> 32) as i32))
 }
 
-pub(crate) fn utf16(text: &str) -> usize {
-    ignite_utf16(text.as_bytes()) as usize
-}
-
-pub(crate) fn prefix(a: &[u8], b: &[u8]) -> usize {
-    ignite_prefix(a, b) as usize
-}
-
-pub(crate) fn count(data: &[u8], needle: u8) -> usize {
-    ignite_count(data, needle) as usize
-}
-
 #[cfg(not(any(ignite_native_x86, ignite_native_neon)))]
 pub(crate) fn histogram(data: &[u8]) -> [usize; 256] {
     let mut bins = [0u64; 256];
@@ -93,14 +85,6 @@ pub(crate) fn edges(a: &[u8], b: &[u8], stride: usize) -> Option<(usize, usize)>
     let mut left = 0;
     let right = ignite_edges(a, b, stride, &mut left) as usize;
     (right != 0).then_some((left as usize, right))
-}
-
-pub fn render_workers(limit: usize, cpus: usize) -> usize {
-    ignite_workers(limit, cpus) as usize
-}
-
-pub fn frame_delay(phase: u64, period: u64) -> u64 {
-    ignite_delay(phase, period)
 }
 
 pub fn prepare_palette(rgb: &[u8], alpha: &[u8], palette: &mut [u32]) -> bool {
@@ -163,12 +147,4 @@ impl FrameTrack {
         );
         Some(rect)
     }
-}
-
-pub fn desktop_block(top: &str, host: &str, path: &str, flags: u8) -> bool {
-    ignite_desktop_block(top.as_bytes(), host.as_bytes(), path.as_bytes(), flags)
-}
-
-pub fn matches_domain(host: &str, rule: &str) -> bool {
-    ignite_desktop_domain(host.as_bytes(), rule.as_bytes())
 }

@@ -36,6 +36,16 @@ and Intel macOS load a shared library built from the same Blood package. Existin
 Rust connects Servo's WebViews to the generated bindings. The desktop
 requires either the SDK or a [tested bundle](../../docs/desktop.md#building-without-the-blood-sdk). The assembly download helper is independent.
 
+- [Platform definitions](bindings/platforms.blood) generate the bundle ABI,
+  library names, CPU defaults and assembly inputs for each supported target.
+  Cargo reads the checked-in [matrix](platforms.txt) even without an SDK.
+  The packager verifies it before writing a bundle. After editing the
+  definitions, run `blood run --offline bindings.main -- --platforms ignite-native/platforms.txt`
+  from the `crates` directory.
+- [Resource planning](blood/priority.blood) propagates priority through the
+  dependency graph at generation time. The 64 rows in the generated tables
+  cover eight node types and every combination of parser, preload and
+  prefetch flags. Prefetches skip Recall.
 - [Window state](blood/window.blood) reconciles tabs in a single call and
   keeps a compact list of visible panes. Pointer moves borrow that list,
   apply the current display scale and return coordinates local to the target.
@@ -134,7 +144,8 @@ with the wrong SDK or an unsupported target fails at build time. The desktop wor
 Blood 0.0.28 supports shared libraries on Windows x64 and Intel macOS.
 Run the commands below from the repository root with the pinned SDK.
 Rebuild the bundle after changing Blood sources, bindings or UI assets.
-The build checks the target triple and rejects incomplete bundles.
+The build checks the target triple and ABI. Use a separate directory for each
+library type. Cargo rejects a bundle containing both static and shared versions.
 
 - On Windows, run `bash scripts/blood_shared.sh x86_64-pc-windows-msvc out/blood`
   in Git Bash with the native Windows SDK, Clang and the MSVC build tools.

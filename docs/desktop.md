@@ -23,7 +23,7 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-This checkout requires the `ignite-desktop-v7` ABI. Rebuild older bundles and
+This checkout requires the `ignite-desktop-v8` ABI. Rebuild older bundles and
 regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |
@@ -101,8 +101,12 @@ bar defaults to Ctrl+K. Theme, shortcuts, pinned tabs, optional screen time,
 session URLs and bookmarks are saved locally under the OS configuration
 directory in `scorch/desktop-v1.json`. [Blood settings](../crates/ignite-native/blood/settings.blood)
 accept JSON objects up to 512 KiB, reject symlinked files on read and replace
-the file atomically. The window mode always comes from the host. Saved URLs
-may contain sensitive query strings. Notes are temporary. Disable session restore to retain only pinned
+the file atomically. Blood binds the window mode and settings directory to one
+launcher handle. Linux uses an absolute XDG_CONFIG_HOME or falls back to
+`~/.config`. macOS uses `~/Library/Application Support`. Windows supplies the
+roaming configuration folder. Private windows skip saved settings and job
+recovery. If temporary storage is unavailable, the private window opens with
+downloads disabled. Saved URLs sometimes contain sensitive query strings. Notes are temporary. Disable session restore to retain only pinned
 tabs. The three profiles separate UI settings and tabs but **share Servo site
 data**. Clearing a site affects its cookies, local and session storage across
 regular profiles. Autofill and password storage remain unavailable.

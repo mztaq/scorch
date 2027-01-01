@@ -86,7 +86,23 @@ impl Graph {
 }
 
 pub fn priority(node: Node, parser_script: bool, preload: bool, prefetch: bool) -> Rank {
-    match ignite_native::decisions::priority(node as u64, parser_script, preload, prefetch) {
+    rank(ignite_native::decisions::priority(
+        node as u64,
+        parser_script,
+        preload,
+        prefetch,
+    ))
+}
+
+/// Resource key, promotion rank and whether this load supplies a hint.
+pub fn recall(node: Node, parser: bool, preload: bool, prefetch: bool) -> Option<(u8, Rank, bool)> {
+    let (kind, target, hint) =
+        ignite_native::decisions::recall(node as u64, parser, preload, prefetch)?;
+    Some((kind, rank(target.into()), hint))
+}
+
+fn rank(value: u64) -> Rank {
+    match value {
         0 => Rank::Critical,
         1 => Rank::High,
         2 => Rank::Normal,
@@ -145,6 +161,23 @@ mod tests {
         graph.promote(Node::Style, Rank::Normal);
         assert_eq!(graph.rank(Node::Style), Rank::Critical);
         assert_eq!(graph.rank(Node::Image), Rank::Background);
+    }
+
+    #[test]
+    fn only_eligible_resources_participate_in_recall() {
+        use Node::*;
+        for node in [Paint, Layout, Parser, Style, Font, Script, Image, Prefetch] {
+            for bits in 0..8 {
+                let (parser, preload, prefetch) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+                let expected = match node {
+                    Image if !prefetch => Some((0, Rank::High, preload)),
+                    Font if !prefetch => Some((1, Rank::Critical, preload)),
+                    Script if !prefetch => Some((2, Rank::Critical, parser)),
+                    _ => None,
+                };
+                assert_eq!(recall(node, parser, preload, prefetch), expected);
+            }
+        }
     }
 
     #[test]

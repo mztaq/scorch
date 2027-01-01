@@ -52,20 +52,20 @@ impl Packet {
         (self.words[1] != 0).then(|| self.field(self.words[1]).as_bytes())
     }
 
+    pub(super) fn rows(&self) -> &[u64] {
+        &self.words[HEADER..self.words[3] as usize]
+    }
+
     pub fn layout(&self) -> Option<impl ExactSizeIterator<Item = Tab<'_>>> {
         (self.words[2] != 0).then(|| {
-            self.words[HEADER..self.words[3] as usize]
-                .as_chunks::<TAB>()
-                .0
-                .iter()
-                .map(|r| Tab {
-                    id: r[0],
-                    revision: r[1],
-                    url: self.field(r[2]),
-                    policy: self.field(r[3]),
-                    filters: r[4] as u8,
-                    bounds: std::array::from_fn(|i| f32::from_bits(r[5 + i] as u32)),
-                })
+            self.rows().as_chunks::<TAB>().0.iter().map(|r| Tab {
+                id: r[0],
+                revision: r[1],
+                url: self.field(r[2]),
+                policy: self.field(r[3]),
+                filters: r[4] as u8,
+                bounds: std::array::from_fn(|i| f32::from_bits(r[5 + i] as u32)),
+            })
         })
     }
 

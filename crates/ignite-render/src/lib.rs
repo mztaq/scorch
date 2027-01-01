@@ -27,12 +27,7 @@ pub fn premultiply_rgba8(pixels: &mut [u8], scalar: impl FnOnce(&mut [u8]) -> bo
         return scalar(pixels);
     }
     let (blocks, tail) = pixels.as_chunks_mut::<32>();
-    static SCALAR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let reference = SCALAR.get_or_init(|| {
-        let mode = std::env::var("SCORCH_BENCH_RENDER").unwrap_or_default();
-        mode == "reference"
-    });
-    if !*reference {
+    if !reference() {
         if let Some(opaque) = ignite_native::premultiply_rgba8_blocks(blocks) {
             let backend = if ignite_native::neon_available() {
                 "neon"

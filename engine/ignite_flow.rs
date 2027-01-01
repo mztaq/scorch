@@ -8,7 +8,7 @@ use std::time::Instant;
 use http::Method;
 use ignite_network::{Config, EnqueueError, Gate, Outcome, Priority, RequestId, Scope};
 use net_traits::pub_domains::Site;
-use net_traits::request::{Destination, Request, RequestMode};
+use net_traits::request::{Request, RequestMode};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
@@ -30,12 +30,6 @@ pub fn classify(request: &Request) -> Option<(Scope, Priority)> {
     {
         return None;
     }
-    let priority = match request.destination {
-        Destination::Style => Priority::Critical,
-        Destination::Script | Destination::Font => Priority::High,
-        Destination::Image => Priority::Normal,
-        _ => return None,
-    };
     let Site::Tuple { scheme, host } = request.client.as_ref()?.network_partition_key.as_ref()? else {
         return None;
     };
@@ -43,12 +37,13 @@ pub fn classify(request: &Request) -> Option<(Scope, Priority)> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
+    let priority = crate::ignite_runtime::rank(request)?;
     Some((
         Scope {
             partition: format!("{scheme}://{host}"),
             origin: url.origin().ascii_serialization().to_string(),
         },
-        crate::ignite_runtime::priority(request, priority),
+        priority,
     ))
 }
 
@@ -97,24 +92,20 @@ impl FlowGate {
     }
 
     pub fn classify_for_load(&self, request: &Request) -> Option<(Scope, Priority)> {
-        use net_traits::request::{Initiator, ParserMetadata};
         let (scope, mut priority) = classify(request)?;
         if let Some(history) = &self.recall {
             let url = request.current_url();
-            if request.initiator == Initiator::Prefetch || !url.username().is_empty() ||
-                url.password().is_some() || request.headers.contains_key(http::header::AUTHORIZATION)
+            // Skip credentials before hashing any request data.
+            if !url.username().is_empty() || url.password().is_some() ||
+                request.headers.contains_key(http::header::AUTHORIZATION)
             {
                 return Some((scope, priority));
             }
-            let (kind, boost, hinted) = match request.destination {
-                Destination::Image => (0, Priority::High, request.preload_id.is_some()),
-                Destination::Font => (1, Priority::Critical, request.preload_id.is_some()),
-                Destination::Script => (2, Priority::Critical,
-                    request.parser_metadata == ParserMetadata::ParserInserted),
-                _ => return Some((scope, priority)),
+            let Some((kind, promoted, hinted)) = crate::ignite_runtime::recall(request) else {
+                return Some((scope, priority));
             };
             if history.lock().predict(&scope, kind, url.as_str(), hinted, self.now_ms()) {
-                priority = boost;
+                priority = promoted;
             }
         }
         Some((scope, priority))

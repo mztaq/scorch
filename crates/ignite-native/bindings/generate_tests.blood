@@ -134,3 +134,13 @@ test "Windows DLL imports cover scalar hooks and slice wrappers" {
     let attr = "#[cfg_attr(windows, link(name = \"ignite_blood\", kind = \"raw-dylib\"))]\nunsafe extern"
     assert std.text.split(output, attr).len() == 3
 }
+
+test "typed text exports reject mutable pointers and unexpected count widths" {
+    let text = generate("extern uint64_t ignite_utf16(const uint8_t *s_ptr, size_t s_len);")?
+    assert std.text.contains(text, "fn ignite_utf16(p0: &str) -> usize")
+    assert std.text.contains(text, "p0.as_ptr(), p0.len()")
+    assert (generate("extern uint64_t ignite_utf16(uint8_t *s_ptr, size_t s_len);") ?? "") == ""
+    assert (generate("extern bool ignite_count(const uint8_t *s_ptr, size_t s_len, uint8_t needle);") ?? "") == ""
+    let binary = generate("extern uint64_t ignite_count(const uint8_t *s_ptr, size_t s_len, uint8_t needle);")?
+    assert std.text.contains(binary, "fn ignite_count(p0: &[u8], p2: u8) -> usize")
+}

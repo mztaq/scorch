@@ -76,3 +76,23 @@ test "layers clip to the viewport before rounding at fractional monitor scale" {
     rect[8] = 0x7fc00000u32
     assert !layer(mut rect)
 }
+
+test "packet layout ignores invalid URLs and suppresses duplicates before committing panes" {
+    let state = [5u64, 5, 1, 1, 1]
+    let old = [5u64, 6]
+    let rows = [
+        5u64, 3, 1, 2, 7, 0, word(90.0f32), word(100.0f32), word(200.0f32),
+        6, 3, 1, 2, 7, 0, word(90.0f32), word(100.0f32), word(200.0f32),
+        6, 4, 1, 2, 7, 0, word(90.0f32), word(100.0f32), word(200.0f32),
+        6, 5, 1, 2, 7, 0, word(90.0f32), word(100.0f32), word(200.0f32)
+    ]
+    let panes = Vec.filled<u64>(20, 0)
+    let actions = [99u8, 99, 99, 99]
+    assert !batch(mut state, rows, [], mut actions, mut panes.view_of_mut(), mut old)
+    assert state[FOCUS] == 5 && actions[0] == 99
+    assert batch(mut state, rows, [2u64, 3, 2, 3, 2, 1, 2, 1], mut actions, mut panes.view_of_mut(), mut old)
+    assert actions[0] == 0 && actions[1] == 0 && actions[3] == 0
+    assert actions[2] == (KEEP | VISIBLE_TAB | TOGGLE | RELOAD)
+    assert old[0] == 5 && old[1] == 0 && state[FOCUS] == 0 && state[POINTER] == 0
+    assert state[VISIBLE] == 1 && panes[0] == 6
+}

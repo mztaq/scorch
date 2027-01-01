@@ -74,3 +74,37 @@ test "navigation and link offers exclude other protocols and embedded credential
     assert !external("file", "example.org", false)
     assert !external("javascript", "example.org", false)
 }
+
+// Only a canonical URL parsed by Servo reaches the ordinary navigation
+// branch. A save link is an offer, never a navigation or a download order.
+pub const SAVE: str = "about:blank#scorch-save="
+@export("ignite_desktop_navigation")
+pub fn navigation(raw: [u8], scheme: [u8], host: [u8], credentials: bool) -> u8 {
+    if std.bytes.starts_with(raw, SAVE) {
+        if raw.len > SAVE.len() && raw.len - SAVE.len() <= MAX_URL { return 2 }
+        return 0
+    }
+    if std.bytes.eq(raw, "about:blank") { return 1 }
+    if raw.len <= MAX_URL && external(scheme, host, credentials) { 1 } else { 0 }
+}
+
+pub const EDGES: [str; 8] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"]
+
+pub fn edge(arg: [u8]) -> u64 {
+    for i in 0..EDGES.len() {
+        if std.bytes.eq(arg, EDGES[i]) { return i + 1 }
+    }
+    0
+}
+
+test "save offers are isolated from navigation and resize edges are exact" {
+    assert navigation("about:blank", "about", "", false) == 1
+    assert navigation("about:blank#scorch-save=", "about", "", false) == 0
+    assert navigation("about:blank#scorch-save=https://a/", "about", "", false) == 2
+    assert navigation("about:blank#other", "about", "", false) == 0
+    assert navigation("https://a/", "https", "a", false) == 1
+    assert navigation("https://user@a/", "https", "a", true) == 0
+    assert navigation("file:///tmp/a", "file", "", false) == 0
+    assert edge("ss") == 0 && edge("N") == 0 && edge("") == 0
+    for i in 0..EDGES.len() { assert edge(std.bytes.of_str(EDGES[i])) == i + 1 }
+}

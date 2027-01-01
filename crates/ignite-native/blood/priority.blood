@@ -1,20 +1,101 @@
 // SPDX-License-Identifier: MPL-2.0
 namespace ignite.priority
 
-// Node order matches Ignite Graph. Lower values are more urgent in Flow.
-// The two page templates already include transitive promotions from paint
-// through layout to styles and the parser. Parser scripts inherit critical.
-priv const PAGE: [u64; 8] = [0, 0, 0, 0, 1, 1, 2, 3]
+// The generator evaluates the dependency graph for each resource and
+// metadata combination. No graph allocation is needed during a fetch.
+// Lower numbers are more urgent. A promotion can only lower the rank,
+// so cycles terminate after at most three changes per node.
+priv const PAINT: u64 = 0
+priv const LAYOUT: u64 = 1
+priv const PARSER: u64 = 2
+priv const STYLE: u64 = 3
 priv const FONT: u64 = 4
 priv const SCRIPT: u64 = 5
+priv const IMAGE: u64 = 6
+
+priv struct Graph {
+    dependencies: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    ranks: [u64; 8] = [3, 3, 3, 3, 3, 3, 3, 3]
+}
+
+priv fn promote(mut graph: Graph, node: u64, priority: u64) {
+    let pending = 1u64 << node
+    while pending != 0 {
+        for i in 0..8 {
+            let bit = 1u64 << i
+            if (pending & bit) == 0 { continue }
+            pending = pending ^ bit
+            if graph.ranks[i] > priority {
+                graph.ranks[i] = priority
+                pending = pending | graph.dependencies[i]
+            }
+        }
+    }
+}
+
+priv fn depends(mut graph: Graph, node: u64, dependency: u64) {
+    graph.dependencies[node] = graph.dependencies[node] | (1u64 << dependency)
+    let priority = graph.ranks[node]
+    promote(mut graph, dependency, priority)
+}
 
 @repr(C) @derive(Copy)
 pub struct Metadata { parser: bool, preload: bool, prefetch: bool }
 
 pub fn rank(node: u64, meta: Metadata) -> u64 {
-    if node >= PAGE.len() || meta.prefetch { return 3 }
-    if (meta.parser && node == SCRIPT) || (meta.preload && node == FONT) { return 0 }
-    if meta.preload { std.num.min(PAGE[node], 1) } else { PAGE[node] }
+    if node >= 8 || meta.prefetch { return 3 }
+    let graph = Graph {}
+    depends(mut graph, PAINT, LAYOUT)
+    depends(mut graph, LAYOUT, STYLE)
+    depends(mut graph, LAYOUT, PARSER)
+    if meta.parser { depends(mut graph, PARSER, SCRIPT) }
+    promote(mut graph, PAINT, 0)
+    promote(mut graph, FONT, 1)
+    promote(mut graph, SCRIPT, 1)
+    promote(mut graph, IMAGE, 2)
+    if meta.preload { promote(mut graph, node, if node == FONT { 0 } else { 1 }) }
+    graph.ranks[node]
+}
+
+// One-shot recall uses the same node order as the priority table. A
+// prefetch must never insert or consume a hint, even when preloaded.
+pub fn recall(node: u64, meta: Metadata) -> Option<(u64, u64, bool)> {
+    if meta.prefetch { return .None }
+    if node == IMAGE { return .Some((0, 1, meta.preload)) }
+    if node == FONT { return .Some((1, 0, meta.preload)) }
+    if node == SCRIPT { return .Some((2, 0, meta.parser)) }
+    .None
+}
+
+test "late dependencies and cycles preserve the most urgent consumer" {
+    let graph = Graph {}
+    promote(mut graph, PAINT, 0)
+    depends(mut graph, PAINT, LAYOUT)
+    depends(mut graph, LAYOUT, PAINT)
+    depends(mut graph, LAYOUT, STYLE)
+    promote(mut graph, STYLE, 2)
+    assert graph.ranks[STYLE] == 0 && graph.ranks[IMAGE] == 3
+    assert graph.ranks[PAINT] == 0 && graph.ranks[LAYOUT] == 0
+}
+
+test "recall observes only image and font preloads and parser scripts" {
+    for i in 0..8 {
+        let prefetch = Metadata { parser: true, preload: true, prefetch: true }
+        assert recall(i, prefetch) is .None
+        for parser in [false, true] {
+            for preload in [false, true] {
+                let meta = Metadata { parser, preload, prefetch: false }
+                if recall(i, meta) is .Some(info) {
+                    let (kind, promote_to, hinted) = info
+                    assert i == IMAGE || i == FONT || i == SCRIPT
+                    assert hinted == (if i == SCRIPT { parser } else { preload })
+                    assert (kind == 0 && promote_to == 1 && i == IMAGE) ||
+                        (kind == 1 && promote_to == 0 && i == FONT) ||
+                        (kind == 2 && promote_to == 0 && i == SCRIPT)
+                } else { assert i != IMAGE && i != FONT && i != SCRIPT }
+            }
+        }
+    }
 }
 
 // Recall stores only a caller-keyed fingerprint of (partition, origin, kind,

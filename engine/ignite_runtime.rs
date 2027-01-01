@@ -11,35 +11,55 @@ use net_traits::request::{Destination, Initiator, InternalRequest, ParserMetadat
 use scorch_shields::Guard;
 use servo_url::Host;
 
-pub fn priority(request: &Request, fallback: Priority) -> Priority {
+// Keep Servo's enum conversion here. The Blood tables define both the
+// default priority and the effect of parser, preload and prefetch metadata.
+fn resource(request: &Request) -> Option<Node> {
+    match request.destination {
+        Destination::Style => Some(Node::Style),
+        Destination::Font => Some(Node::Font),
+        Destination::Script => Some(Node::Script),
+        Destination::Image => Some(Node::Image),
+        _ => None,
+    }
+}
+
+fn priority(rank: Rank) -> Priority {
+    match rank {
+        Rank::Critical => Priority::Critical,
+        Rank::High => Priority::High,
+        Rank::Normal => Priority::Normal,
+        Rank::Background => Priority::Background,
+    }
+}
+
+pub fn rank(request: &Request) -> Option<Priority> {
+    let node = resource(request)?;
     static ENABLED: OnceLock<bool> = OnceLock::new();
     if !*ENABLED.get_or_init(|| flag("SCORCH_EXPERIMENTAL_GRAPH")) {
-        return fallback;
+        return Some(priority(ignite_graph::priority(node, false, false, false)));
     }
-    let node = match request.destination {
-        Destination::Style => Node::Style,
-        Destination::Font => Node::Font,
-        Destination::Script => Node::Script,
-        Destination::Image => Node::Image,
-        _ => return fallback,
-    };
     static PROOF: std::sync::Once = std::sync::Once::new();
     PROOF.call_once(|| {
         if flag("SCORCH_BENCH_POLICIES") {
             eprintln!("Scorch Graph: ranked resource");
         }
     });
-    match ignite_graph::priority(
+    Some(priority(ignite_graph::priority(
         node,
         request.parser_metadata == ParserMetadata::ParserInserted,
         request.preload_id.is_some(),
         request.initiator == Initiator::Prefetch,
-    ) {
-        Rank::Critical => Priority::Critical,
-        Rank::High => Priority::High,
-        Rank::Normal => Priority::Normal,
-        Rank::Background => Priority::Background,
-    }
+    )))
+}
+
+pub fn recall(request: &Request) -> Option<(u8, Priority, bool)> {
+    let (kind, rank, hinted) = ignite_graph::recall(
+        resource(request)?,
+        request.parser_metadata == ParserMetadata::ParserInserted,
+        request.preload_id.is_some(),
+        request.initiator == Initiator::Prefetch,
+    )?;
+    Some((kind, priority(rank), hinted))
 }
 
 fn flag(name: &str) -> bool {
@@ -59,8 +79,7 @@ pub fn blocked(request: &Request) -> bool {
     if request.method != Method::GET ||
         request.body.is_some() || request.is_internal_request == InternalRequest::Yes ||
         matches!(request.mode, RequestMode::Navigate | RequestMode::WebSocket { .. }) ||
-        !matches!(request.destination, Destination::Style | Destination::Image |
-            Destination::Script | Destination::Font)
+        resource(request).is_none()
     {
         return false;
     }

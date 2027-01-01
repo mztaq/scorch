@@ -27,18 +27,18 @@ priv fn number(bits: u64) -> f32 { std.f32.from_bits(bits.to_u32()) }
 // A layout row contains the validated tab ID, requested revision, previous
 // revision, old surface state (absent, hidden, visible), and four f32 words.
 // Match the embedder's logical coordinates, including the protected toolbar.
-priv fn pane(row: [u64], mut dst: [u64]) -> bool {
-    let x = number(row[4])
-    let y = number(row[5])
-    let w = number(row[6])
-    let h = number(row[7])
+priv fn pane(id: u64, bounds: [u64], mut dst: [u64]) -> bool {
+    let x = number(bounds[0])
+    let y = number(bounds[1])
+    let w = number(bounds[2])
+    let h = number(bounds[3])
     if !(y >= 86.0f32 && w > 1.0f32 && h > 1.0f32) { return false }
     if !std.f32.is_finite(x) || !std.f32.is_finite(x + w) || !std.f32.is_finite(y + h) {
         return false
     }
-    dst[0] = row[0]
-    dst[1] = row[4]
-    dst[2] = row[5]
+    dst[0] = id
+    dst[1] = bounds[0]
+    dst[2] = bounds[1]
     dst[3] = (x + w).to_bits().to_u64()
     dst[4] = (y + h).to_bits().to_u64()
     true
@@ -49,7 +49,25 @@ priv fn pane(row: [u64], mut dst: [u64]) -> bool {
 @export("ignite_window_layout")
 pub fn layout(mut state: [u64], rows: [u64], mut actions: [u8],
               mut panes: [u64], mut old: [u64]) -> bool {
-    if state.len() != 5 || rows.len() % ROW != 0 || actions.len() != rows.len() / ROW ||
+    reconcile(mut state, rows, [], mut actions, mut panes, mut old)
+}
+
+// The shell packet already contains the ID, revision and bounds. Servo
+// supplies two observations per tab (prior revision and surface state).
+// State 3 marks a rejected URL. It must not retain an old surface or win
+// over a later valid tab with the same ID.
+@export("ignite_window_batch")
+pub fn batch(mut state: [u64], rows: [u64], observations: [u64], mut actions: [u8],
+             mut panes: [u64], mut old: [u64]) -> bool {
+    if observations.len() % 2 != 0 || observations.len() / 2 != actions.len() { return false }
+    reconcile(mut state, rows, observations, mut actions, mut panes, mut old)
+}
+
+priv fn reconcile(mut state: [u64], rows: [u64], observations: [u64], mut actions: [u8],
+                  mut panes: [u64], mut old: [u64]) -> bool {
+    let packed = observations.len() != 0
+    let stride = if packed { ignite.packet.TAB } else { ROW }
+    if state.len() != 5 || rows.len() % stride != 0 || actions.len() != rows.len() / stride ||
        panes.len() / PANE < actions.len() { return false }
     let retained = Set.new<u64>()
     let count = 0u64
@@ -57,11 +75,14 @@ pub fn layout(mut state: [u64], rows: [u64], mut actions: [u8],
     let hovered = false
     for i in 0..actions.len() {
         actions[i] = 0
-        let row = rows[i * ROW..i * ROW + ROW]
+        let row = rows[i * stride..i * stride + stride]
+        let prior = if packed { observations[i * 2] } else { row[2] }
+        let surface = if packed { observations[i * 2 + 1] } else { row[3] }
+        if surface > 2 { continue }
         let id = row[0]
         if id == 0 || retained.contains(id) { continue }
-        let showing = pane(row, mut panes[count * PANE..count * PANE + PANE])
-        if !showing && row[3] == 0 { continue }
+        let showing = pane(id, row[stride - 4..stride], mut panes[count * PANE..count * PANE + PANE])
+        if !showing && surface == 0 { continue }
         retained.insert(id)
         let action = KEEP
         if showing {
@@ -70,8 +91,8 @@ pub fn layout(mut state: [u64], rows: [u64], mut actions: [u8],
             hovered = hovered || state[POINTER] == id
             action = action | VISIBLE_TAB
         }
-        if showing != (row[3] == 2) { action = action | TOGGLE }
-        if row[3] != 0 && row[1] != row[2] { action = action | RELOAD }
+        if showing != (surface == 2) { action = action | TOGGLE }
+        if surface != 0 && row[1] != prior { action = action | RELOAD }
         actions[i] = action
     }
     for i in 0..old.len() {

@@ -31,13 +31,21 @@ impl Drop for Launcher {
 
 impl Launcher {
     pub(super) fn new(private: bool) -> Self {
-        let config = dirs::config_dir();
-        let id = plan::open(private, config.as_deref().map_or(&[], bytes));
+        #[cfg(windows)]
+        let native = dirs::config_dir;
+        #[cfg(not(windows))]
+        let native = dirs::home_dir;
+        let base = (!private).then(native).flatten();
+        let id = plan::desktop(private, base.as_deref().map_or(&[], bytes));
         Self { id, buffer: vec![0; 4096], thread: std::marker::PhantomData }
     }
 
-    pub(super) fn incognito(&mut self) -> ResultMsg<()> {
-        plan::incognito(self.id).then_some(()).ok_or("Could not open an Incognito window")
+    pub(super) fn shell(&self) -> Option<Url> {
+        Url::parse(&scorch_ui::window_url(self.id)?).ok()
+    }
+
+    pub(super) fn save(&self, settings: &[u8]) -> bool {
+        plan::save(self.id, settings)
     }
 
     pub(super) fn reap_windows(&mut self) {
@@ -57,12 +65,10 @@ impl Launcher {
         }
     }
 
-    pub(super) fn control(&mut self, op: Action, id: u64) -> ResultMsg<()> {
-        result(plan::control(self.id, op as u8, id))
-    }
-
-    pub(super) fn launch(&mut self, url: Option<Url>) -> ResultMsg<()> {
-        let step = plan::prepare(self.id, url.is_some());
+    pub(super) fn dispatch(&mut self, op: Action, id: u64, url: Option<Url>) -> ResultMsg<()> {
+        let response = plan::dispatch(self.id, op as u8, id, url.is_some());
+        if response & plan::PICK == 0 { return result(response); }
+        let step = response & !plan::PICK;
         let picker = plan::picker(step)?;
         let mut dialog = rfd::FileDialog::new();
         if let Some(folder) = dirs::download_dir() { dialog = dialog.set_directory(folder); }

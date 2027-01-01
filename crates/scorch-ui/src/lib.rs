@@ -10,11 +10,12 @@ mod shell;
 pub use filter::Filter;
 #[cfg(ignite_blood)]
 pub use ignite_native::portable::{
-    launcher, matches_domain, DesktopAction, Packet, Reply, Tab, Transfer, TransferEvent, Window,
-    WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+    launcher, matches_domain, DesktopAction, Navigation, Packet, Reply, Tab, Transfer,
+    TransferEvent, Window, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT,
+    TOGGLE, VISIBLE_TAB,
 };
 #[cfg(ignite_blood)]
-pub use shell::shell_url;
+pub use shell::{shell_url, window_url};
 
 #[cfg(test)]
 mod tests {
@@ -166,7 +167,14 @@ mod desktop_bridge {
         assert!(!Window::save_settings(name, false, b"{"));
         assert!(Window::save_settings(name, false, b"{}"));
         let input = r#"{"private\u0057indow":true,"name":"বাংলা","nested":[1,{"x":true}]}"#;
-        assert!(Window::save_settings(name, false, input.as_bytes()));
+        let regular = launcher::open(false, root.as_os_str().as_encoded_bytes());
+        assert!(launcher::save(regular, input.as_bytes()));
+        let initial = window_url(regular).unwrap();
+        assert_eq!(
+            Some(initial),
+            shell_url(&Window::load_settings(name, false))
+        );
+        assert!(launcher::close(regular));
         assert_eq!(
             Window::load_settings(name, false),
             r#"{"privateWindow":false,"name":"বাংলা","nested":[1,{"x":true}]}"#
@@ -229,6 +237,15 @@ mod desktop_bridge {
         let private = plan::open(true, root);
         assert_ne!(manager, 0);
         assert_ne!(private, 0);
+        let download = DesktopAction::Download as u8;
+        assert_eq!(
+            plan::dispatch(manager, download, 0, true),
+            plan::PICK | plan::START
+        );
+        assert_eq!(plan::dispatch(manager, download, 0, false) & plan::PICK, 0);
+        assert!(plan::save(private, b"{}"));
+        assert!(!base.join("scorch/desktop-v1.json").exists());
+        assert!(!plan::save(manager, b"[]"));
         let mut short = [42; 1];
         let n = plan::list(manager, &mut short) as usize;
         assert_eq!(short, [42]);
@@ -341,7 +358,7 @@ mod packets {
             (Continue, 0, ""),
             (ClearSite, 5, "example.org"),
             (Download, 0, "https://a/b"),
-            (Resize, 0, "sw")
+            (Resize, 8, "sw")
         ]));
     }
 

@@ -161,6 +161,8 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
         let output = std.bytes.Bytes.new()
         if args[0] == "--tables" {
             write_policy_tables(mut output)?
+        } else if args[0] == "--platforms" {
+            write_platforms(mut output)?
         } else {
             let header = std.sys.Fs.read_text(args[0])?
             output.push_str(generate(header)?)

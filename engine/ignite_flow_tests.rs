@@ -11,7 +11,10 @@ use tokio::time::timeout;
 
 #[test]
 fn ignite_flow_backend_matches_build() {
-    let requested = std::env::var_os("SCORCH_BLOOD").is_some_and(|value| value == "1");
+    let requested = std::env::var_os("SCORCH_BLOOD").map_or_else(
+        || std::env::var_os("SCORCH_BLOOD_BUNDLE").is_some(),
+        |value| value == "1",
+    );
     assert_eq!(ignite_network::USES_BLOOD, requested);
 }
 

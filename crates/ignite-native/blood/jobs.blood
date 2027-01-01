@@ -13,6 +13,8 @@ priv struct Job {
 priv struct Manager {
     jobs: Vec<Job>
     root: str
+    settings: str
+    private_window: bool
     private_root: u64
     children: Vec<u64>
 }
@@ -33,13 +35,18 @@ priv const BAD_PATH: u8 = 12
 priv const DUPLICATE: u8 = 13
 priv const RECORD_FAILED: u8 = 14
 
-pub const ERRORS: [str; 15] = [
+priv const BAD_URL: u8 = 15
+priv const PRIVATE_FAILED: u8 = 16
+pub const PICK: u8 = 128
+
+pub const ERRORS: [str; 17] = [
     "", "Download session unavailable", "Unknown download", "Unknown download control",
     "Four transfers already running", "Already running", "No saved checkpoint yet",
     "Cannot verify download record", "Folder unavailable", "Could not save pause state",
     "Could not verify the partial files. Kept them.", "Could not start the Scorch download helper",
     "Choose a new filename or a valid .scorch checkpoint", "Use the controls on the existing download",
-    "Cannot create a download record"
+    "Cannot create a download record", "Enter an HTTP or HTTPS link",
+    "Could not open an Incognito window"
 ]
 
 priv fn unpack(buf: [u8]) -> str {
@@ -95,22 +102,31 @@ priv fn duplicate(jobs: [Job], dest: [u8]) -> bool needs { std.sys.Fs } {
     false
 }
 
+@export("ignite_launcher_desktop")
+pub fn desktop(private_window: bool, native: [u8]) -> u64 {
+    if private_window { return open(true, "") }
+    let xdg = provide { std.sys.SystemEnv } {
+        if std.os.target() is .Linux { std.sys.Env.var("XDG_CONFIG_HOME") ?? "" } else { "" }
+    }
+    let base = ignite.settings.config(std.os.target(), native, xdg)
+    open(false, std.bytes.of_str(base))
+}
+
 @export("ignite_launcher_open")
 pub fn open(private_window: bool, directory: [u8]) -> u64 {
+    let settings = ignite.settings.directory(directory, private_window)
     let token = 0u64
     let root = if private_window {
         let buf = Vec.filled<u8>(ignite.transfer.DEST_SIZE, 0)
         token = ignite.session.private_root(mut buf.view_of_mut())
-        if token == 0 { return 0 }
-        unpack(buf.view_of())
-    } else if directory.len == 0 || !std.path.OsPath.from_bytes(directory).is_absolute() ||
-              std.bytes.find_byte(directory, 0, directory.len, 0) < directory.len { "" }
-    else {
-        let base = std.bytes.to_str(directory) ?? { return 0 }
-        let app = std.path.join_in(std.path.host_flavor(), base, "scorch")
-        std.path.join_in(std.path.host_flavor(), app, "jobs")
+        // Lack of scratch space disables transfers without changing privacy mode.
+        if token == 0 { "" } else { unpack(buf.view_of()) }
+    } else if settings.len() == 0 { "" }
+    else { std.path.join_in(std.path.host_flavor(), settings, "jobs") }
+    let data = Manager {
+        jobs: Vec.new<Job>(), root: move root, settings: move settings,
+        private_window: private_window, private_root: token, children: Vec.new<u64>()
     }
-    let data = Manager { jobs: Vec.new<Job>(), root: move root, private_root: token, children: Vec.new<u64>() }
     let .Ok(id) = std.hot.try_box_new(move data) else {
         if token != 0 { let _ = ignite.session.release(token) }
         return 0
@@ -147,6 +163,49 @@ pub fn open(private_window: bool, directory: [u8]) -> u64 {
         }
     }
     id
+}
+
+// A window binds its storage mode at creation. A packet cannot select a
+// directory or switch a private session back to persistent storage.
+@export("ignite_launcher_save")
+pub fn save(handle: u64, data: [u8]) -> bool {
+    std.hot.try_with_box_mut<Manager, bool>(handle, { mut state =>
+        if state.private_window { return true }
+        ignite.settings.save(std.bytes.of_str(state.settings), false, data)
+    }) ?? false
+}
+
+@export("ignite_launcher_shell")
+pub fn shell(handle: u64, head: [u8], tail: [u8], mut out: [u8]) -> u64 {
+    let (buf, n) = std.hot.try_with_box_mut<Manager, (Vec<u8>, u64)>(handle, { mut state =>
+        let private_window = state.private_window
+        let capacity = if private_window { 64u64 } else { ignite.settings.LIMIT + 64 }
+        let buf = Vec.filled<u8>(capacity, 0)
+        let n = ignite.settings.load(std.bytes.of_str(state.settings), private_window, mut buf.view_of_mut())
+        (move buf, n)
+    }) ?? { return 0 }
+    ignite.shell.url(head, tail, buf.view_of()[0..n], mut out)
+}
+
+// Only Download and Resume may request a native dialog. Controls, status
+// queries and incognito launches finish here, without re-entering the host.
+@export("ignite_launcher_dispatch")
+pub fn dispatch(handle: u64, action: u8, id: u64, validated_link: bool) -> u8 {
+    if action.to_u64() >= ignite.commands.ACTIONS.len() { return BAD_ACTION }
+    let verb = ignite.commands.ACTIONS[action.to_u64()].verb
+    match verb {
+        "incognito" => if incognito(handle) { OK } else { PRIVATE_FAILED }
+        "downloadStatus" => OK
+        "download" | "resumeDownload" => {
+            let download = verb == "download"
+            if download && !validated_link { return BAD_URL }
+            let step = prepare(handle, download)
+            if step == ignite.launcher.START || step == ignite.launcher.RESUME { PICK | step }
+            else { picker_error(step) }
+        }
+        "continueDownload" | "pauseDownload" | "cancelDownload" | "openFolder" => control(handle, action, id)
+        _ => BAD_ACTION
+    }
 }
 
 @export("ignite_launcher_close")
@@ -314,4 +373,19 @@ test "closed or unavailable managers cannot control transfers or start workers" 
     assert !close(handle)
     assert !tick(handle)
     assert control(handle, 0, 0) == UNAVAILABLE
+}
+
+test "only a valid action and a parsed external link may request a save picker" {
+    let h = open(false, "")
+    assert h != 0
+    assert dispatch(h, 255, 0, true) == BAD_ACTION
+    assert dispatch(h, ignite.commands.classify("reload", true), 1, true) == BAD_ACTION
+    assert dispatch(h, ignite.commands.classify("download", false), 0, false) == BAD_URL
+    assert dispatch(h, ignite.commands.classify("download", false), 0, true) == UNAVAILABLE
+    assert dispatch(h, ignite.commands.classify("downloadStatus", false), 0, false) == OK
+    assert !save(h, "{}")
+    assert close(h)
+    assert !save(h, "{}")
+    let buf = [7u8, 9]
+    assert shell(h, "h", "t", mut buf) == 0 && buf[0] == 7 && buf[1] == 9
 }
