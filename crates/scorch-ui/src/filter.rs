@@ -4,8 +4,8 @@
 pub struct Filter(u8);
 
 impl Filter {
-    pub fn new(ads: bool, trackers: bool, saver: bool) -> Self {
-        Self(u8::from(ads) | u8::from(trackers) << 1 | u8::from(saver) << 2)
+    pub fn from_flags(flags: u8) -> Self {
+        Self(flags)
     }
     pub fn enabled(self) -> bool {
         self.0 != 0

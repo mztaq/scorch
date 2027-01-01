@@ -9,12 +9,15 @@ pub use pixels::{decode_indexed, rgb_capacity};
 #[path = "policies.rs"]
 pub mod policies;
 
+#[path = "packet.rs"]
+mod packet;
 #[path = "window.rs"]
 mod window;
 pub use ffi::{
-    ignite_shell_url as build_shell_url, launcher, DesktopAction, Transfer, TransferEvent,
+    ignite_shell_url as build_shell_url, launcher, DesktopAction, Reply, Transfer, TransferEvent,
     WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
+pub use packet::{Packet, Tab};
 pub use window::Window;
 
 mod ffi {

@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.reply
+
+// Each host event has a fixed shape. Text, including site-controlled titles,
+// always passes through the JSON writer. Never interpolate it as source.
+pub const EVENTS: [str; 9] = [
+    "Ack", "Focus", "StorageError", "Notice", "DownloadLink", "Cleared", "Shortcut", "Page", "Policy"
+]
+
+priv fn send(data: [u8], mut out: [u8]) -> u64 {
+    if data.len > out.len { return data.len }
+    std.slice.copy_bytes(mut out[0..data.len], data)
+}
+
+// Truncate at a UTF-8 scalar boundary. The host has already obtained the
+// title from Servo, so avoid copying a potentially long string first.
+priv fn title(data: [u8]) -> str {
+    let end = 0u64
+    let count = 0u64
+    while end < data.len && end < 560 {
+        if (data[end] & 192) != 128 {
+            if count == 140 { break }
+            count += 1
+        }
+        end += 1
+    }
+    std.bytes.to_str(data[0..end]) ?? ""
+}
+
+@export("ignite_shell_reply")
+pub fn reply(tag: u8, id: u64, value: [u8], label: [u8], history: u8, mut out: [u8]) -> u64 {
+    if tag.to_u64() >= EVENTS.len() { return 0 }
+    let text = std.bytes.to_str(value) ?? { return 0 }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    match EVENTS[tag.to_u64()] {
+        "Ack" => w.field_u64("ack", id)
+        "Focus" => w.field_u64("focus", id)
+        "StorageError" => w.field_bool("storageError", true)
+        "Notice" => w.field_str("notice", text)
+        "DownloadLink" => w.field_str("downloadLink", text)
+        "Cleared" => w.field_str("cleared", text)
+        "Shortcut" => w.field_str("shortcut", text)
+        "Page" => {
+            w.field_u64("id", id)
+            w.field_str("url", text)
+            w.field_str("title", title(label))
+            w.field_bool("back", (history & 1) != 0)
+            w.field_bool("next", (history & 2) != 0)
+        }
+        // The content adapter passes this quoted string to JSON.parse.
+        "Policy" => return send(std.bytes.of_str(std.json.encode(text)), mut out)
+        _ => return 0
+    }
+    w.end_object()
+    let data = w.finish_bytes()
+    send(data.view_of(), mut out)
+}
+
+test "site titles stop after 140 scalars without splitting multibyte characters" {
+    let prefix = std.text.repeat("😺", 139)
+    assert title(std.bytes.of_str("${prefix}খx")) == "${prefix}খ"
+    assert title(std.bytes.of_str("${prefix}😺x")) == "${prefix}😺"
+    assert title("simple") == "simple"
+}
+
+test "reply rejects unknown event tags and leaves short output untouched" {
+    let buf = [17u8, 19]
+    assert reply(255, 0, "", "", 0, mut buf) == 0
+    assert reply(0, 12, "", "", 0, mut buf) == 10
+    assert buf[0] == 17 && buf[1] == 19
+}

@@ -270,26 +270,38 @@ pub fn tick(handle: u64) -> bool {
 // No path, ticket content or URL leaves the manager.
 @export("ignite_launcher_list")
 pub fn list(handle: u64, mut out: [u8]) -> u64 {
-    provide { std.sys.SystemFs, std.sys.SystemProcess } {
-        let bytes = std.hot.try_with_box_mut<Manager, std.bytes.Bytes>(handle, { mut data =>
-            let w = std.json.Writer.new()
-            w.begin_array()
-            let jobs = data.jobs.view_of_mut()
-            for i in 0..jobs.len {
-                let _ = collect(mut jobs[i], false)
-                let path = std.path.OsPath.from_bytes(std.bytes.of_str(jobs[i].output))
-                let leaf = path.file_name() ?? { continue }
-                let name = std.bytes.to_str(leaf) ?? { continue }
-                let state = ignite.launcher.checked_ticket(std.bytes.of_str(jobs[i].folder), ignite.launcher.INSPECT)
-                let registered = state == ignite.launcher.RUNNING || state == ignite.launcher.PAUSED
-                let _ = ignite.transfer.write_item(mut w, jobs[i].display, i, name, registered)
-            }
-            w.end_array()
-            w.finish_bytes()
-        }) ?? { return 0 }
-        if bytes.len() > out.len { return bytes.len() }
-        std.slice.copy_bytes(mut out[0..bytes.len()], bytes.view_of())
-    }
+    provide { std.sys.SystemFs, std.sys.SystemProcess } { snapshot(handle, false, mut out) }
+}
+
+@export("ignite_launcher_update")
+pub fn update_message(handle: u64, mut out: [u8]) -> u64 {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } { snapshot(handle, true, mut out) }
+}
+
+priv fn snapshot(handle: u64, envelope: bool, mut out: [u8]) -> u64 needs { std.sys.Fs, std.sys.Process } {
+    let bytes = std.hot.try_with_box_mut<Manager, std.bytes.Bytes>(handle, { mut data =>
+        let w = std.json.Writer.new()
+        if envelope {
+            w.begin_object()
+            w.key("transfers")
+        }
+        w.begin_array()
+        let jobs = data.jobs.view_of_mut()
+        for i in 0..jobs.len {
+            let _ = collect(mut jobs[i], false)
+            let path = std.path.OsPath.from_bytes(std.bytes.of_str(jobs[i].output))
+            let leaf = path.file_name() ?? { continue }
+            let name = std.bytes.to_str(leaf) ?? { continue }
+            let state = ignite.launcher.checked_ticket(std.bytes.of_str(jobs[i].folder), ignite.launcher.INSPECT)
+            let registered = state == ignite.launcher.RUNNING || state == ignite.launcher.PAUSED
+            let _ = ignite.transfer.write_item(mut w, jobs[i].display, i, name, registered)
+        }
+        w.end_array()
+        if envelope { w.end_object() }
+        w.finish_bytes()
+    }) ?? { return 0 }
+    if bytes.len() > out.len { return bytes.len() }
+    std.slice.copy_bytes(mut out[0..bytes.len()], bytes.view_of())
 }
 
 test "closed or unavailable managers cannot control transfers or start workers" {

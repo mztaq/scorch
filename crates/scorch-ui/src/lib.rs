@@ -10,8 +10,8 @@ mod shell;
 pub use filter::Filter;
 #[cfg(ignite_blood)]
 pub use ignite_native::portable::{
-    launcher, matches_domain, DesktopAction, Transfer, TransferEvent, Window, WindowEvent,
-    MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+    launcher, matches_domain, DesktopAction, Packet, Reply, Tab, Transfer, TransferEvent, Window,
+    WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 #[cfg(ignite_blood)]
 pub use shell::shell_url;
@@ -71,7 +71,7 @@ mod parity {
     #[test]
     fn desktop_filter_flags_reach_the_correct_blood_rules() {
         for bits in 0..8 {
-            let f = Filter::new(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+            let f = Filter::from_flags(bits);
             assert_eq!(f.enabled(), bits != 0);
             assert_eq!(
                 f.blocks("example.test", "doubleclick.net", "/"),
@@ -238,6 +238,12 @@ mod desktop_bridge {
         assert_eq!(text.matches("\"state\":\"Paused\"").count(), 1);
         assert!(text.contains("\"name\":\"file.bin\""));
         assert!(!text.contains("job-"));
+        let mut event = vec![0; n + 32];
+        let len = plan::update(manager, &mut event) as usize;
+        assert_eq!(
+            std::str::from_utf8(&event[..len]).unwrap(),
+            format!(r#"{{"transfers":{text}}}"#)
+        );
         assert_eq!(plan::list(private, &mut list), 2);
         assert_eq!(&list[..2], b"[]");
         assert!(matches!(
@@ -308,6 +314,94 @@ mod desktop_bridge {
         assert_eq!(
             Window::layer([-5., 1., 2., 10.], [0., 0., 10., 5.], 1.25),
             Some(([0., 1., 2., 5.], 3, 5))
+        );
+    }
+}
+
+#[cfg(all(test, ignite_blood))]
+mod packets {
+    use super::*;
+
+    #[test]
+    fn shell_batch_preserves_escaped_fields_and_routes_actions() {
+        let msg = Packet::decode(r#"Scorch/{"seq":12,"settings":{"name":"a\u0020b"},"layout":[null,{"id":0},{"id":5,"rev":8,"url":"https:\/\/example.org\/a\u0020b","box":[-1.25,90,600,420],"policy":{"ads":true,"trackers":"true","dataSaver":true,"keywords":["\ud83d\ude3a"]}},{"id":6,"url":"https://example.net","box":null}],"commands":[["unknown"],["reload"],["continueDownload",0],["clearSite",5,"example.org"],["download","https://a/\u0062"],["resize","sw"]]}"#).unwrap();
+        assert_eq!(msg.sequence(), 12);
+        assert_eq!(msg.settings().unwrap(), br#"{"name":"a\u0020b"}"#);
+        let mut tabs = msg.layout().unwrap();
+        assert_eq!(tabs.len(), 2);
+        let t = tabs.next().unwrap();
+        assert_eq!((t.id, t.revision, t.url), (5, 8, "https://example.org/a b"));
+        assert_eq!(t.bounds, [-1.25, 90., 600., 420.]);
+        assert_eq!(t.filters, 5);
+        assert!(t.policy.contains(r#""keywords":["\ud83d\ude3a"]"#));
+        let hidden = tabs.next().unwrap();
+        assert_eq!((hidden.bounds, hidden.filters), ([0.; 4], 0));
+        use DesktopAction::*;
+        assert!(msg.commands().eq([
+            (Continue, 0, ""),
+            (ClearSite, 5, "example.org"),
+            (Download, 0, "https://a/b"),
+            (Resize, 0, "sw")
+        ]));
+    }
+
+    #[test]
+    fn packet_limits_and_large_metadata_retry() {
+        for title in [
+            "",
+            "{}",
+            r#"{"seq":1}"#,
+            "Scorch/{}",
+            "Scorch/null",
+            "Scorch/{",
+        ] {
+            assert!(Packet::decode(title).is_none());
+        }
+        let huge = format!(
+            r#"Scorch/{{"seq":1,"settings":{{"x":"{}"}}}}"#,
+            "a".repeat(SETTINGS_LIMIT * 3)
+        );
+        assert!(Packet::decode(&huge).is_none());
+        let rows = (1..=160)
+            .map(|id| {
+                format!(r#"{{"id":{id},"url":"https://example.org/{id}","policy":{{"ads":true}}}}"#)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let msg = Packet::decode(&format!(
+            r#"Scorch/{{"seq":2,"layout":[{rows}],"commands":[["reload",160]]}}"#
+        ))
+        .unwrap();
+        let tabs = msg.layout().unwrap();
+        assert_eq!(tabs.len(), 160);
+        assert_eq!(tabs.last().unwrap().url, "https://example.org/160");
+        assert!(msg.commands().eq([(DesktopAction::Reload, 160, "")]));
+        let msg = Packet::decode(r#"Scorch/{"seq":3,"commands":[["downloadStatus"]]}"#).unwrap();
+        assert!(msg.layout().is_none() && msg.settings().is_none());
+    }
+
+    #[test]
+    fn blood_escapes_site_data_and_preserves_the_host_protocol() {
+        assert_eq!(Reply::Ack.encode(12, "", "", 0), r#"{"ack":12}"#);
+        assert_eq!(Reply::Focus.encode(9, "", "", 0), r#"{"focus":9}"#);
+        assert_eq!(
+            Reply::StorageError.encode(0, "", "", 0),
+            r#"{"storageError":true}"#
+        );
+        let title = "\"\\\n);alert(1)//😺";
+        assert_eq!(
+            Reply::Page.encode(5, "https://a/", title, 2),
+            r#"{"id":5,"url":"https://a/","title":"\"\\\n);alert(1)//😺","back":false,"next":true}"#
+        );
+        let policy = r#"{"value":"\""}"#;
+        assert_eq!(
+            Reply::Policy.encode(0, policy, "", 0),
+            r#""{\"value\":\"\\\"\"}""#
+        );
+        let long = "\"".repeat(1024);
+        assert_eq!(
+            Reply::Notice.encode(0, &long, "", 0),
+            format!("{{\"notice\":\"{}\"}}", "\\\"".repeat(1024))
         );
     }
 }

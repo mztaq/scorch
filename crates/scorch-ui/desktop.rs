@@ -8,8 +8,7 @@ use std::sync::Arc;
 use dpi::PhysicalSize;
 use egui::{PaintCallback, Rect};
 use egui_glow::CallbackFn;
-use scorch_ui::{DesktopAction as Action, Filter, SETTINGS_LIMIT, Window, WindowEvent, matches_domain};
-use serde_json::{Value, json};
+use scorch_ui::{DesktopAction as Action, Filter, Packet, Reply, Tab, Window, WindowEvent, matches_domain};
 use servo::{LoadStatus, NavigationRequest, OffscreenRenderingContext, RenderingContext,
             WebView, WebViewBuilder, WebViewDelegate};
 use url::Url;
@@ -35,10 +34,6 @@ fn settings_dir() -> String {
         .unwrap_or_default()
 }
 
-fn save(value: &Value, private: bool) -> Option<()> {
-    Window::save_settings(&settings_dir(), private, &serde_json::to_vec(value).ok()?).then_some(())
-}
-
 fn shell_url(private: bool) -> Option<Url> {
     let saved = Window::load_settings(&settings_dir(), private);
     Url::parse(&scorch_ui::shell_url(&saved)?).ok()
@@ -53,7 +48,7 @@ fn external(s: &str) -> Option<Url> {
 
 struct Inbox {
     window: Weak<ServoShellWindow>,
-    messages: RefCell<Vec<Value>>,
+    messages: RefCell<Vec<Packet>>,
     download_link: RefCell<Option<Url>>,
     hovered: Cell<Option<servo::WebViewId>>,
 }
@@ -95,10 +90,7 @@ impl WebViewDelegate for ShellDelegate {
         self.0.cursor(&view, cursor);
     }
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
-        let Some(title) = title else { return };
-        let Some(body) = title.strip_prefix("Scorch/") else { return };
-        if body.len() > SETTINGS_LIMIT * 3 { return; }
-        if let Ok(message) = serde_json::from_str::<Value>(body) {
+        if let Some(message) = title.as_deref().and_then(Packet::decode) {
             self.0.messages.borrow_mut().push(message);
             self.0.redraw();
         }
@@ -184,7 +176,7 @@ struct Page {
     events: Rc<PageDelegate>,
     rect: Option<Rect>,
     revision: u64,
-    policy: Value,
+    policy: String,
 }
 
 pub(crate) struct Desktop {
@@ -227,7 +219,7 @@ impl Desktop {
         window.set_needs_repaint();
     }
 
-    fn emit(&self, value: Value) {
+    fn emit(&self, value: &str) {
         self.chrome.evaluate_javascript(format!("window.scorchReceive({value})"), |_| {});
     }
 
@@ -235,13 +227,15 @@ impl Desktop {
         if let Ok(mut launcher) = self.launcher.try_borrow_mut() { launcher.reap_windows(); }
         let messages = std::mem::take(&mut *self.inbox.messages.borrow_mut());
         for msg in messages {
-            if !self.private && let Some(config) = msg.get("settings") && save(config, self.private).is_none() {
-                self.emit(json!({"storageError":true}));
+            if !self.private && let Some(config) = msg.settings() &&
+                !Window::save_settings(&settings_dir(), self.private, config)
+            {
+                self.emit(&Reply::StorageError.encode(0, "", "", 0));
             }
-            if let Some(layout) = msg["layout"].as_array() {
-                if msg["seq"] == 1 {
+            if let Some(layout) = msg.layout() {
+                if msg.sequence() == 1 {
                     trace_startup("received initial layout");
-                    if self.private && layout.is_empty() {
+                    if self.private && layout.len() == 0 {
                         trace_startup("private shell ready");
                     }
                     head.winit_window().set_title(if self.private { "Scorch · Incognito" } else { "Scorch" });
@@ -250,114 +244,111 @@ impl Desktop {
                 }
                 self.sync(head, state, layout);
             }
-            if let Some(commands) = msg["commands"].as_array() {
-                for cmd in commands {
-                    let win = head.winit_window();
-                    let id = cmd[1].as_u64();
-                    let action = Action::parse(cmd[0].as_str().unwrap_or_default(), id.is_some());
-                    match action {
-                        Action::Ignore => continue,
-                        Action::Minimize => win.set_minimized(true),
-                        Action::Maximize => win.set_maximized(!win.is_maximized()),
-                        Action::Drag => {
-                            self.input.event(WindowEvent::Release);
-                            let _ = win.drag_window();
+            for (action, id, argument) in msg.commands() {
+                let win = head.winit_window();
+                match action {
+                    Action::Ignore => continue,
+                    Action::Minimize => win.set_minimized(true),
+                    Action::Maximize => win.set_maximized(!win.is_maximized()),
+                    Action::Drag => {
+                        self.input.event(WindowEvent::Release);
+                        let _ = win.drag_window();
+                    }
+                    Action::Resize => {
+                        if win.is_maximized() { continue; }
+                        let direction = match argument {
+                            "n" => ResizeDirection::North,
+                            "s" => ResizeDirection::South,
+                            "e" => ResizeDirection::East,
+                            "w" => ResizeDirection::West,
+                            "ne" => ResizeDirection::NorthEast,
+                            "nw" => ResizeDirection::NorthWest,
+                            "se" => ResizeDirection::SouthEast,
+                            "sw" => ResizeDirection::SouthWest,
+                            _ => continue,
+                        };
+                        self.input.event(WindowEvent::Release);
+                        let _ = win.drag_resize_window(direction);
+                    }
+                    Action::Incognito => {
+                        if let Err(message) = self.launcher.borrow_mut().incognito() {
+                            self.emit(&Reply::Notice.encode(0, message, "", 0));
                         }
-                        Action::Resize => {
-                            if win.is_maximized() { continue; }
-                            let direction = match cmd[1].as_str() {
-                                Some("n") => ResizeDirection::North,
-                                Some("s") => ResizeDirection::South,
-                                Some("e") => ResizeDirection::East,
-                                Some("w") => ResizeDirection::West,
-                                Some("ne") => ResizeDirection::NorthEast,
-                                Some("nw") => ResizeDirection::NorthWest,
-                                Some("se") => ResizeDirection::SouthEast,
-                                Some("sw") => ResizeDirection::SouthWest,
-                                _ => continue,
-                            };
-                            self.input.event(WindowEvent::Release);
-                            let _ = win.drag_resize_window(direction);
+                    }
+                    Action::Download | Action::Resume | Action::Pause | Action::Continue |
+                    Action::Cancel | Action::Folder | Action::Status => {
+                        let mut launcher = self.launcher.borrow_mut();
+                        let result = match action {
+                            Action::Download => external(argument)
+                                .ok_or("Enter an HTTP or HTTPS link")
+                                .and_then(|url| launcher.launch(Some(url))),
+                            Action::Resume => launcher.launch(None),
+                            Action::Status => Ok(()),
+                            _ => launcher.control(action, id),
+                        };
+                        if let Err(message) = result {
+                            self.emit(&Reply::Notice.encode(0, message, "", 0));
                         }
-                        Action::Incognito => {
-                            if self.launcher.borrow_mut().incognito().is_err() {
-                                self.emit(json!({"notice":"Could not open an Incognito window"}));
-                            }
-                        }
-                        Action::Download | Action::Resume | Action::Pause | Action::Continue |
-                        Action::Cancel | Action::Folder | Action::Status => {
-                            let mut launcher = self.launcher.borrow_mut();
-                            let result = match action {
-                                Action::Download => cmd[1].as_str().and_then(external)
-                                    .ok_or("Enter an HTTP or HTTPS link")
-                                    .and_then(|url| launcher.launch(Some(url))),
-                                Action::Resume => launcher.launch(None),
-                                Action::Status => Ok(()),
-                                _ => launcher.control(action, id),
-                            };
-                            if let Err(message) = result {
-                                self.emit(json!({"notice":message}));
-                            }
-                            self.emit(json!({"transfers":launcher.snapshot()}));
-                        }
-                        Action::Close => {
-                            if let Some(window) = self.inbox.window.upgrade() { window.schedule_close(); }
-                        }
-                        Action::Back | Action::Forward | Action::Reload | Action::Print | Action::ClearSite => {
-                            let pages = self.pages.borrow();
-                            let Some(page) = pages.get(&id.unwrap_or(0)) else { continue };
-                            match action {
-                                Action::Back => { page.view.go_back(1); }
-                                Action::Forward => { page.view.go_forward(1); }
-                                Action::Reload => page.view.reload(),
-                                Action::Print => page.view.evaluate_javascript(
-                                    "if (typeof window.print === 'function') window.print()", |_| {}),
-                                Action::ClearSite => {
-                                    // Resolve against the actual committed page, never a web-supplied list.
-                                    if let Some(url) = page.view.url() && let Some(host) = url.host_str() &&
-                                        Some(host) == cmd[2].as_str()
-                                    {
-                                        let manager = state.servo().site_data_manager();
-                                        let kinds = servo::StorageType::all();
-                                        for site in manager.site_data(kinds) {
-                                            let name = site.name();
-                                            if matches_domain(host, &name) {
-                                                manager.clear_site_data(&[&name], kinds);
-                                            }
+                        self.emit(launcher.snapshot());
+                    }
+                    Action::Close => {
+                        if let Some(window) = self.inbox.window.upgrade() { window.schedule_close(); }
+                    }
+                    Action::Back | Action::Forward | Action::Reload | Action::Print | Action::ClearSite => {
+                        let pages = self.pages.borrow();
+                        let Some(page) = pages.get(&id) else { continue };
+                        match action {
+                            Action::Back => { page.view.go_back(1); }
+                            Action::Forward => { page.view.go_forward(1); }
+                            Action::Reload => page.view.reload(),
+                            Action::Print => page.view.evaluate_javascript(
+                                "if (typeof window.print === 'function') window.print()", |_| {}),
+                            Action::ClearSite => {
+                                // Resolve against the actual committed page, never a web-supplied list.
+                                if let Some(url) = page.view.url() && let Some(host) = url.host_str() &&
+                                    host == argument
+                                {
+                                    let manager = state.servo().site_data_manager();
+                                    let kinds = servo::StorageType::all();
+                                    for site in manager.site_data(kinds) {
+                                        let name = site.name();
+                                        if matches_domain(host, &name) {
+                                            manager.clear_site_data(&[&name], kinds);
                                         }
-                                        self.emit(json!({"cleared":host}));
                                     }
+                                    self.emit(&Reply::Cleared.encode(0, host, "", 0));
                                 }
-                                _ => {}
                             }
+                            _ => {}
                         }
                     }
                 }
             }
-            self.emit(json!({"ack":msg["seq"]}));
+            self.emit(&Reply::Ack.encode(msg.sequence(), "", "", 0));
             head.winit_window().request_redraw();
         }
         if let Some(url) = self.inbox.download_link.take() {
             self.route(WindowEvent::Shell);
-            self.emit(json!({"downloadLink":url.as_str()}));
+            self.emit(&Reply::DownloadLink.encode(0, url.as_str(), "", 0));
         }
         for (id, page) in self.pages.borrow().iter() {
             if page.events.changed.replace(false) {
-                let url = page.view.url().map(|u| u.to_string()).unwrap_or_default();
-                let title: String = page.view.page_title().unwrap_or_default().chars().take(140).collect();
-                if external(&url).is_some() {
-                    self.emit(json!({"id":id,"url":url,"title":title,
-                                     "back":page.view.can_go_back(),"next":page.view.can_go_forward()}));
+                if let Some(url) = page.view.url().and_then(|u| external(u.as_str())) {
+                    let history = u8::from(page.view.can_go_back()) | u8::from(page.view.can_go_forward()) << 1;
+                    let title = page.view.page_title().unwrap_or_default();
+                    self.emit(&Reply::Page.encode(*id, url.as_str(), &title, history));
                 }
             }
             if page.events.loaded.replace(false) {
                 page.view.evaluate_javascript(
-                    format!("({})({})", include_str!("desktop/content.js"), page.policy), |_| {});
+                    format!("({})(JSON.parse({}))", include_str!("desktop/content.js"),
+                            Reply::Policy.encode(0, &page.policy, "", 0)), |_| {});
             }
         }
     }
 
-    fn sync(&self, head: &HeadedWindow, state: &RunningAppState, layout: &[Value]) {
+    fn sync<'a>(&self, head: &HeadedWindow, state: &RunningAppState,
+                layout: impl ExactSizeIterator<Item = Tab<'a>>) {
         let mut pages = self.pages.borrow_mut();
         // Servo validates URLs and owns the surfaces. Blood reconciles the
         // entire layout once and returns action bits plus the IDs to remove.
@@ -365,11 +356,8 @@ impl Desktop {
         let mut rows = Vec::with_capacity(layout.len());
         let mut inputs = Vec::with_capacity(layout.len());
         for item in layout {
-            let Some(id) = item["id"].as_u64().filter(|id| *id > 0) else { continue };
-            let Some(url) = item["url"].as_str().and_then(external) else { continue };
-            let rev = item["rev"].as_u64().unwrap_or_default();
-            let num = |i: usize| item["box"][i].as_f64().unwrap_or_default() as f32;
-            let bounds = [num(0), num(1), num(2), num(3)];
+            let Some(url) = external(item.url) else { continue };
+            let Tab { id, revision: rev, bounds, .. } = item;
             let [x,y,w,h] = bounds.map(|n| u64::from(n.to_bits()));
             let (previous, surface) = pages.get(&id).map_or((0, 0), |page|
                 (page.revision, 1 + u64::from(page.rect.is_some())));
@@ -404,7 +392,7 @@ impl Desktop {
                     .delegate(events.clone()).hidpi_scale_factor(head.hidpi_scale_factor())
                     .url(url.clone()).build();
                 view.set_focused(false);
-                Page { view, surface, events, rect: None, revision: rev, policy: Value::Null }
+                Page { view, surface, events, rect: None, revision: rev, policy: String::new() }
             });
             if action & scorch_ui::RELOAD != 0 {
                 page.view.load(url);
@@ -414,13 +402,10 @@ impl Desktop {
                 if rect.is_some() { page.view.show(); } else { page.view.hide(); }
             }
             page.rect = rect;
-            if page.policy != item["policy"] {
-                page.events.filter.set(Filter::new(
-                    item["policy"]["ads"] == true,
-                    item["policy"]["trackers"] == true,
-                    item["policy"]["dataSaver"] == true,
-                ));
-                page.policy = item["policy"].clone();
+            let policy = if item.policy.is_empty() { "{}" } else { item.policy };
+            if page.policy != policy {
+                page.events.filter.set(Filter::from_flags(item.filters));
+                policy.clone_into(&mut page.policy);
                 page.events.loaded.set(true);
             }
         }
@@ -438,7 +423,7 @@ impl Desktop {
         if old != id {
             self.view(old).set_focused(false);
             self.view(id).set_focused(self.input.active());
-            if id != 0 { self.emit(json!({"focus":id})); }
+            if id != 0 { self.emit(&Reply::Focus.encode(id, "", "", 0)); }
         }
     }
 
@@ -452,7 +437,7 @@ impl Desktop {
 
     pub(crate) fn shortcut(&self, code: &str) {
         self.route(WindowEvent::Shell);
-        self.emit(json!({"shortcut":code}));
+        self.emit(&Reply::Shortcut.encode(0, code, "", 0));
     }
 
     pub(crate) fn pointer_target(&self, press: Option<bool>) -> WebView {

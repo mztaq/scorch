@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Servo dialog and JSON adapter. Blood owns the per-window job list.
+//! Servo dialog adapter. Blood owns the per-window job list.
 use std::path::Path;
 
 use scorch_ui::{launcher as plan, DesktopAction as Action};
-use serde_json::Value;
 use url::Url;
 
 type ResultMsg<T> = Result<T, &'static str>;
@@ -45,18 +44,21 @@ impl Launcher {
         plan::tick(self.id);
     }
 
-    pub(super) fn snapshot(&mut self) -> Value {
-        let mut n = plan::list(self.id, &mut self.buffer) as usize;
-        if n > self.buffer.len() {
-            self.buffer.resize(n + 1024, 0);
-            n = plan::list(self.id, &mut self.buffer) as usize;
+    // Blood writes the complete message, including JSON escaping of filenames.
+    pub(super) fn snapshot(&mut self) -> &str {
+        loop {
+            let n = plan::update(self.id, &mut self.buffer) as usize;
+            if n > self.buffer.len() {
+                self.buffer.resize(n + 1024, 0);
+                continue;
+            }
+            if n == 0 { return r#"{"transfers":[]}"#; }
+            return std::str::from_utf8(&self.buffer[..n]).expect("Blood transfer UTF-8");
         }
-        self.buffer.get(..n).and_then(|data| serde_json::from_slice(data).ok())
-            .unwrap_or_else(|| Value::Array(Vec::new()))
     }
 
-    pub(super) fn control(&mut self, op: Action, id: Option<u64>) -> ResultMsg<()> {
-        result(plan::control(self.id, op as u8, id.ok_or("Unknown download")?))
+    pub(super) fn control(&mut self, op: Action, id: u64) -> ResultMsg<()> {
+        result(plan::control(self.id, op as u8, id))
     }
 
     pub(super) fn launch(&mut self, url: Option<Url>) -> ResultMsg<()> {

@@ -32,6 +32,10 @@ pub const ACTIONS: [Action; 19] = [
 
 @export("ignite_desktop_command")
 pub fn command(verb: [u8], has_id: bool) -> u8 {
+    classify(verb, has_id)
+}
+
+pub fn classify(verb: [u8], has_id: bool) -> u8 {
     if verb.len == 0 || verb.len > 16 { return 0 }
     for i in 1..ACTIONS.len() {
         if std.bytes.eq(verb, ACTIONS[i].verb) {

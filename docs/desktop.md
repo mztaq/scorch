@@ -23,7 +23,7 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-This checkout requires the `ignite-desktop-v5` ABI. Rebuild older bundles and
+This checkout requires the `ignite-desktop-v6` ABI. Rebuild older bundles and
 regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |
@@ -71,6 +71,15 @@ visible layer and computes physical pixels at the current monitor scale.
 [Shell commands](../crates/ignite-native/blood/commands.blood) map to typed
 host actions. Blood checks required IDs and applies the HTTP(S) link policy to
 URLs parsed by Servo. Servo owns WebViews, native events and graphics surfaces.
+
+The [packet decoder](../crates/ignite-native/blood/packet.blood) reads the
+isolated shell's JSON batches in Blood. Each batch needs a positive integer
+sequence. A missing layout keeps the current tabs. An empty layout retires
+them. Malformed command IDs never target download zero. The Rust adapter owns
+the buffers and lends typed rows to the Servo event loop. Blood writes
+[replies](../crates/ignite-native/blood/reply.blood) and complete transfer
+updates directly. The host passes those messages to the shell without a
+second JSON conversion.
 
 The pinned shell loads `crates/scorch-ui/desktop.rs` directly. It embeds the
 approved layout, Manrope fonts, icons, Ember Lake artwork and Scorch Rush.
