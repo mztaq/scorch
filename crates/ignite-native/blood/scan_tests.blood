@@ -16,7 +16,10 @@ test "HTML delimiters across two SIMD groups and a partial tail" {
 
 test "CSS rejects encoding declarations and every high byte including the last lane" {
     let sheet = Vec.filled<u8>(257, 32u8)
-    assert !css_ascii(sheet[0..127])
+    assert css_candidate(sheet[0..127]) == 0
+    assert css_ascii(sheet[0..127])
+    assert css_ascii("a{}") && !css_ascii("@charset")
+    assert !css_ascii("é")
     assert css_ascii(sheet[0..128])
     for b in 128..256 {
         for pos in [0u64, 15, 16, 31, 32, 127, 128, 255, 256] {
@@ -73,7 +76,8 @@ test "simple glyph runs reject invalid lengths, complex entries and origins" {
     let words = Vec.filled<u32>(16385, 0x80010042u32)
     let dst = Vec.filled<u32>(16384 * 3, 0u32)
     assert glyphs(words, mut dst, 0, 0) == std.u64.MAX
-    assert glyphs(words[0..31], mut dst, 0, 0) == std.u64.MAX
+    assert glyphs(words[0..0], mut dst, 0, 0) == std.u64.MAX
+    assert glyphs(words[0..31], mut dst, 0, 0) == 4294967296 + 31
     assert glyphs(words[0..32], mut dst[0..95], 0, 0) == std.u64.MAX
     assert glyphs(words[0..32], mut dst, -536870913, 0) == std.u64.MAX
     let packed = glyphs(words[0..16384], mut dst, -60, 77)

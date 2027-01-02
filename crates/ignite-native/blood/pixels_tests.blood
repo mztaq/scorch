@@ -2,6 +2,10 @@
 namespace ignite.pixels
 
 test "conversion plans reject fractional pixels and overflowing allocations" {
+    assert portable_size(0, 0) == 0 && portable_size(1, 0) == 0
+    assert portable_size(1, 1) == 4 && portable_size(3, 2) == 0
+    assert portable_size(3, 3) == 4 && portable_size(4, 4) == 4
+    assert portable_size(std.u64.MAX, 1) == 0 && portable_size(5, 5) == 0
     assert expand_size(0, 0, false) == 0
     assert expand_size(320, 5, true) == 0
     assert expand_size(193, 3, false) == 0

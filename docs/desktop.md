@@ -23,7 +23,7 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-This checkout requires the `ignite-desktop-v12` ABI. Rebuild older bundles and
+This checkout requires the `ignite-desktop-v13` ABI. Rebuild older bundles and
 regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |
@@ -147,8 +147,18 @@ destination and defines the options for the native save and resume dialogs.
 Windows known folders, macOS home paths and Linux XDG configuration.
 On Linux the download directory comes from a quoted XDG_DOWNLOAD_DIR
 entry. If lookup fails, the picker uses its default location. Private windows
-skip settings lookup. Servo displays the picker and holds one thread-bound handle
-per window. Blood routes shell commands, validates resize requests and
+skip settings lookup. Servo forwards a validated URL and holds one thread-bound
+handle per window.
+
+Blood opens the save or checkpoint picker on the desktop thread. Windows
+uses the Unicode common dialogs. macOS uses AppKit save and open panels.
+Linux loads GTK 3 at runtime and uses KDialog or Zenity if GTK is unavailable.
+A cancelled dialog leaves the job list untouched. Blood checks the chosen
+path, active transfer limit and window handle again after the dialog closes.
+An existing destination is never overwritten. The Windows transfer helper
+still requires an ASCII destination.
+
+Blood routes shell commands, validates resize requests and
 requires an exact committed host match before site data is cleared.
 The [Blood job list](../crates/ignite-native/blood/jobs.blood) scans the
 regular window's job directory on startup, ignores malformed entries and

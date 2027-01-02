@@ -37,16 +37,17 @@ priv const RECORD_FAILED: u8 = 14
 
 priv const BAD_URL: u8 = 15
 priv const PRIVATE_FAILED: u8 = 16
+priv const DIALOG_FAILED: u8 = 17
 pub const PICK: u8 = 128
 
-pub const ERRORS: [str; 17] = [
+pub const ERRORS: [str; 18] = [
     "", "Download session unavailable", "Unknown download", "Unknown download control",
     "Four transfers already running", "Already running", "No saved checkpoint yet",
     "Cannot verify download record", "Folder unavailable", "Could not save pause state",
     "Could not verify the partial files. Kept them.", "Could not start the Scorch download helper",
     "Choose a new filename or a valid .scorch checkpoint", "Use the controls on the existing download",
     "Cannot create a download record", "Enter an HTTP or HTTPS link",
-    "Could not open an Incognito window"
+    "Could not open an Incognito window", "Native file dialog unavailable"
 ]
 
 priv fn unpack(buf: [u8]) -> str {
@@ -387,4 +388,36 @@ test "only a valid action and a parsed external link may request a save picker" 
     assert !save(h, "{}")
     let buf = [7u8, 9]
     assert shell(h, "h", "t", mut buf) == 0 && buf[0] == 7 && buf[1] == 9
+}
+
+// A modal panel runs a nested event loop. No reference to a window or
+// mutable job list may cross it. Submit rechecks the handle and capacity.
+@export("ignite_launcher_interact")
+pub fn interact(handle: u64, action: u8, id: u64, url: [u8]) -> u8 {
+    let response = dispatch(handle, action, id, url.len > 0)
+    if (response & PICK) == 0 { return response }
+    let step = response - PICK
+    let .Some(p) = ignite.launcher.picker(step) else { return BAD_ACTION }
+    let dir = provide { std.sys.SystemFs, std.sys.SystemEnv, ignite.settings.KnownFolders } {
+        ignite.settings.system_dir(true)
+    }
+    let selection = provide { std.Unsafe, std.sys.SystemFs, std.sys.SystemProcess, ignite.dialog.Native, ignite.dialog.Cocoa,
+                              ignite.dialog.CommonDialog, ignite.settings.KnownFolders } {
+        match std.os.target() {
+            .Windows => ignite.dialog.windows(p, dir)
+            .MacOs => ignite.dialog.mac(p, dir)
+            .Linux => ignite.dialog.gtk(p, dir)
+            _ => ignite.dialog.Selection.Failed
+        }
+    }
+    match selection {
+        .Cancelled => OK
+        .Failed => DIALOG_FAILED
+        .Selected(path) => submit(handle, step, std.bytes.of_str(path), url)
+    }
+}
+
+test "invalid actions and stale handles never enter a dialog" {
+    assert submit(0, ignite.launcher.START, "/tmp/unused", "") == UNAVAILABLE
+    assert interact(0, 255, 0, "") == BAD_ACTION
 }

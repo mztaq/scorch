@@ -10,7 +10,7 @@ Original handwritten x86-64 assembly and AArch64 Advanced SIMD kernels, accessed
 | Apple Silicon macOS | NEON | NEON | NEON |
 | Other targets / cross-builds | Rust | Rust | Upstream/Rust |
 
-Standalone Ignite Native defaults to Rust. Ignite Core enables native-asm by default. It also selects integer assembly for the 256-bin histogram. Disable Ignite Core default features for the portable policy. Linux and macOS require an assembler driver (cc) and ar. Windows requires clang and llvm-lib. Set LLVM_PATH or override IGNITE_CC and IGNITE_AR. No whole-program AVX compiler flags. SSE2 is baseline on x86-64; AVX2 and AVX-512 require runtime CPU and OS checks. Apple Silicon uses its baseline NEON instruction set with feature detection. The scan kernels are stackless, use caller-saved registers and bound each read to the slice; the Windows x64 path uses the Microsoft ABI and only volatile vector registers, while Mach-O exports underscore-prefixed symbols.
+Standalone builds select Blood when a bundle is configured or the pinned SDK is on PATH for native Linux GNU or Apple Silicon. Set `SCORCH_BLOOD=0` for the independent Rust comparison. Standalone hosts without either runtime retain that comparison path. Ignite Core enables native-asm by default. It also selects integer assembly for the 256-bin histogram. Disable Ignite Core default features for the portable policy. Linux and macOS require an assembler driver (cc) and ar. Windows requires clang and llvm-lib. Set LLVM_PATH or override IGNITE_CC and IGNITE_AR. No whole-program AVX compiler flags. SSE2 is baseline on x86-64; AVX2 and AVX-512 require runtime CPU and OS checks. Apple Silicon uses its baseline NEON instruction set with feature detection. The scan kernels are stackless, use caller-saved registers and bound each read to the slice; the Windows x64 path uses the Microsoft ABI and only volatile vector registers, while Mach-O exports underscore-prefixed symbols.
 
 ```sh
 cargo test -p ignite-native
@@ -18,9 +18,9 @@ cargo test -p ignite-native --all-features --release
 cargo run -p ignite-native --all-features --release --example compare
 ```
 
-The provisional x86 count policy uses SSE2 below 64 bytes, AVX2 for longer buffers, and AVX-512 for 4096 bytes or more if supported (AVX-512F, AVX-512BW and POPCNT). AVX2 or NEON handles prefix comparisons from 64 bytes, with baseline assembly or Rust fallback. Prefix comparisons are not constant-time. AVX-512 prefix and UTF-16 kernels remain explicit-only. NEON uses bounded 16-byte vector loads and a four-vector 64-byte count block. Thresholds are not universal tuning; benchmark on each machine.
+The provisional x86 count policy uses SSE2 below 64 bytes, AVX2 for longer buffers, and AVX-512 for 4096 bytes or more if supported (AVX-512F, AVX-512BW and POPCNT). AVX2 or NEON handles prefix comparisons from 64 bytes, with baseline assembly or the selected portable fallback. Prefix comparisons are not constant-time. AVX-512 prefix and UTF-16 kernels remain explicit-only. NEON uses bounded 16-byte vector loads and a four-vector 64-byte count block. Thresholds are not universal tuning; benchmark on each machine.
 
-The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings from 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, then the Blood implementation when enabled. Other targets retain the upstream implementation. The safe FFI wrapper accepts only valid Rust strings for this operation. The Servo fetch adapter selects Flow at build time. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
+The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings. Blood counts short strings. Assembly dispatch starts at 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, then the Blood implementation when enabled. Other targets retain the upstream implementation. The safe FFI wrapper accepts only valid Rust strings for this operation. The Servo fetch adapter selects Flow at build time. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
 
 Pull requests test Rust fallback and native assembly on Linux, Windows and Intel macOS. Linux also assembles the Apple Silicon kernels into ARM64 Mach-O objects. This checks assembly syntax and object format only.
 
@@ -80,7 +80,9 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   manages recovery and sends a single JSON array for each UI update.
   [Process](blood/process.blood) starts the assembly helper and reads its output
   on a Blood thread. [Session](blood/session.blood) manages temporary directories
-  and Incognito processes. Servo presents native dialogs. The assembly helper
+  and Incognito processes. Blood runs the [Linux](blood/dialog.blood),
+  [Windows](blood/dialog_windows.blood) and [macOS](blood/dialog_macos.blood)
+  save and resume panels. The assembly helper
   validates checkpoints and transfers file data.
 - [Fetch eligibility](blood/priority.blood) produces a shared decision table
   for scheduling and request filtering. Servo keeps its partition and URL
@@ -99,13 +101,15 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   the running host and checks them before calling assembly. To regenerate
   the table, run `blood run --offline bindings.main -- --tables ignite-native/src/decisions.in`
   from the `crates` directory.
-- Blood checks CSS encoding declarations and validates ASCII sheets on
-  portable builds. Servo decodes non-ASCII input. Blood also handles PNG
+- Blood checks CSS encoding declarations and validates short ASCII sheets
+  and sheets on portable builds. Servo decodes non-ASCII input. Blood also handles PNG
   palette premultiplication, render worker limits and frame delay calculation.
 - Portable HTML scans check 16 lanes for the five space characters and
   the closing angle bracket. UTF-16 counting classifies 32 UTF-8 bytes
   per block. Both kernels finish partial blocks without reading padding.
-- With no supported assembly implementation, Blood positions simple glyphs
+- Blood handles one to 31 simple glyphs and expands complete images below
+  assembly thresholds. It rejects partial pixels before modifying output.
+  With no supported assembly implementation, Blood positions simple glyphs
   and calculates animated frame bounds in one call per comparison. Complex
   runs still fall back to Servo.
 - Blood tracks up to eight transitions per animated texture. It checks

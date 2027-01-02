@@ -102,6 +102,10 @@ fn main() {
             println!("cargo:rustc-link-search=native={}", out.display());
             println!("cargo:rustc-link-lib=static=ignite_blood");
         }
+        // The Blood static archive delegates the toolkit loader to the final link.
+        if target.ends_with("-linux-gnu") {
+            println!("cargo:rustc-link-lib=dl");
+        }
         println!("cargo:rustc-cfg=ignite_blood");
     }
     if !native || sources.is_empty() || env::var_os("CARGO_FEATURE_NATIVE_ASM").is_none() {

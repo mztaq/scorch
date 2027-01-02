@@ -73,14 +73,14 @@ pub fn glyph_run(
     y: f32,
 ) -> Option<(i32, i32)> {
     // Even 16384 maximum advances stay within Servo's saturating Au range.
-    if !(32..=16384).contains(&words.len())
+    if !(1..=16384).contains(&words.len())
         || x.unsigned_abs() > 1 << 29
         || slots.len() < words.len()
     {
         return None;
     }
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    if crate::pixels::supported() {
+    if words.len() >= 32 && crate::pixels::supported() {
         let origin = (u64::from(y.to_bits()) << 32) | u64::from(x as u32);
         let run = ffi::glyphs(words, slots, origin);
         return (run != u64::MAX).then_some((run as i32, (run >> 32) as i32));
@@ -118,7 +118,7 @@ pub fn html_end(data: &[u8]) -> Option<usize> {
 /// The loader separately checks the transport encoding.
 pub fn ascii_css(data: &[u8]) -> Option<&str> {
     #[cfg(ignite_blood)]
-    if !crate::pixels::supported() {
+    if data.len() < 128 || !crate::pixels::supported() {
         return crate::portable::ascii_css(data);
     }
     if !crate::portable::css_candidate(data) {

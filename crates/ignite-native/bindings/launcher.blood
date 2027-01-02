@@ -21,28 +21,10 @@ priv fn launch_constants(mut out: std.bytes.Bytes) {
         let (name, code) = item
         out.push_str("pub const $name: u8 = $code;\n")
     }
-    out.push_str(r#"pub enum Picker {
-    Save(&'static str, &'static str),
-    Open(&'static str, &'static str, &'static str),
-}
-pub fn picker(step: u8) -> Result<Picker, &'static str> {
-    match step {
-"#)
-    for step in [ignite.launcher.START, ignite.launcher.RESUME] {
-        let .Some(p) = ignite.launcher.picker(step) else { assert false; continue }
-        if p.filename.len() > 0 {
-            out.push_str("$step => Ok(Picker::Save(\"${p.title}\", \"${p.filename}\")),\n")
-        } else {
-            out.push_str("$step => Ok(Picker::Open(\"${p.title}\", \"${p.label}\", \"${p.extension}\")),\n")
-        }
-    }
-    let full = ignite.jobs.picker_error(ignite.launcher.LIMIT)
-    let unavailable = ignite.jobs.picker_error(ignite.launcher.UNKNOWN)
-    out.push_str("LIMIT => Err(ERRORS[$full]),\n_ => Err(ERRORS[$unavailable]),\n}\n}\n")
     out.push_str("pub const ERRORS: &[&str] = &[\n")
     for message in ignite.jobs.ERRORS { out.push_str("\"$message\",\n") }
     out.push_str("];\n")
-    for name in ["download_dir", "desktop", "shell", "save", "dispatch", "snapshot", "output", "ticket", "restore", "request",
+    for name in ["interact", "desktop", "shell", "save", "dispatch", "snapshot", "output", "ticket", "restore", "request",
                  "private_root", "release", "record", "open", "close", "tick", "incognito",
                  "prepare", "submit", "list", "update", "control"] {
         out.push_str("pub use super::ignite_launcher_${name} as $name;\n")

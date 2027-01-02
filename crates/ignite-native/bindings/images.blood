@@ -29,7 +29,7 @@ priv fn scalar_output(name: str, field: str) -> bool {
 
 priv fn slice_export(name: str) -> bool {
     match name {
-        "ignite_png_probe" | "ignite_shell_length" | "ignite_launcher_download_dir" | "ignite_desktop_resize" | "ignite_desktop_clear" |
+        "ignite_png_probe" | "ignite_shell_length" | "ignite_launcher_interact" | "ignite_desktop_resize" | "ignite_desktop_clear" |
         "ignite_launcher_shell" | "ignite_launcher_save" | "ignite_launcher_dispatch" |
         "ignite_desktop_navigation" | "ignite_desktop_resource" |
         "ignite_launcher_desktop" | "ignite_launcher_open" | "ignite_launcher_close" |
@@ -52,7 +52,7 @@ priv fn slice_export(name: str) -> bool {
         "ignite_palette" | "ignite_workers" | "ignite_delay" |
         "ignite_flip_stride" | "ignite_copy_plan" | "ignite_rgb_size" |
         "ignite_copy_rect" | "ignite_double" | "ignite_duplicate" |
-        "ignite_expand16" | "ignite_expand8" | "ignite_expand_size" |
+        "ignite_portable_size" | "ignite_expand16" | "ignite_expand8" | "ignite_expand_size" |
         "ignite_fill" | "ignite_flip_rows" | "ignite_half" | "ignite_opaque" |
         "ignite_pack_size" | "ignite_png_decode" | "ignite_png_indexed" | "ignite_png_restore" |
         "ignite_png_rows" | "ignite_png_spans" | "ignite_png_plan" | "ignite_rgb_buffer" | "ignite_png_size" | "ignite_rgb_in_place" | "ignite_scale_size" |
@@ -139,6 +139,8 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
     let raw = std.text.strip_prefix(declaration, "pub(super) ") ?? ""
     let guard = if name == "ignite_histogram" {
         "#[cfg(not(any(ignite_native_x86, ignite_native_neon)))]\n"
+    } else if name == "ignite_expand_size" {
+        "#[cfg(any(ignite_native_x86, ignite_native_neon))]\n"
     } else if name == "ignite_png_rows" || name == "ignite_png_spans" {
         "#[cfg(ignite_native_x86)]\n"
     } else { "" }
@@ -147,7 +149,7 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
         "ignite_svg_size" | "ignite_pack_size" | "ignite_scale_size" => true
         _ => false
     }
-    let size = name == "ignite_reference_count" || name == "ignite_reference_prefix" ||
+    let size = name == "ignite_portable_size" || name == "ignite_reference_count" || name == "ignite_reference_prefix" ||
                name == "ignite_reference_utf16" || (geometry && name != "ignite_copy_plan") || name == "ignite_count" ||
                name == "ignite_prefix" || name == "ignite_utf16" || name == "ignite_workers"
     if size && result != "u64" { fail std.Malformed { at: 0 } }

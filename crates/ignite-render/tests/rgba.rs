@@ -423,7 +423,7 @@ fn rgb_expansion_matches_every_channel_and_tail() {
         for count in (0..=300).chain([2047, 2048, 2049, 65535, 65536, 65552]) {
             let rgb = &data[offset..offset + count * 3];
             let output = expand_rgb(rgb);
-            if !native || count < 64 {
+            if !native || count == 0 || (count < 64 && !cfg!(ignite_blood)) {
                 assert!(output.is_none());
                 continue;
             }
@@ -484,10 +484,10 @@ fn all_sixteen_bit_values_and_decoded_layouts() {
     let words: Vec<_> = (0..=u16::MAX).map(|i| i.wrapping_mul(523)).collect();
     let narrow = |&x: &u16| ((u32::from(x) + 128) / 257) as u8;
     let bytes: Vec<_> = words.iter().map(narrow).collect();
-    for n in (63..=80).chain([words.len() / 4]) {
+    for n in (1..=80).chain([words.len() / 4]) {
         let check = |source, channels| {
             let output = expand(source);
-            if !native || n < 64 {
+            if !native || (n < 64 && !cfg!(ignite_blood)) {
                 assert!(output.is_none());
                 return;
             }
@@ -729,4 +729,23 @@ fn container_routes_and_vector_coverage_reach_blood() {
     assert!(svg_coverage(path, 203, 7));
     path[7] = 31.5;
     assert!(!svg_coverage(path, 203, 7));
+}
+
+#[cfg(ignite_blood)]
+#[test]
+fn blood_decodes_single_pixels_without_a_vector_block() {
+    use ignite_native::pixels::{append_rgba8, decode_luma, decode_rgba16};
+    let (la, opaque) = decode_luma(Decoded::La8(&[255, 128])).unwrap();
+    assert_eq!(la, [128, 128, 128, 128]);
+    assert!(!opaque);
+    let (rgba, opaque) = decode_rgba16(&[65535, 0, 257, 65535]).unwrap();
+    assert_eq!(rgba, [255, 0, 1, 255]);
+    assert!(opaque);
+    let mut data = vec![99];
+    assert_eq!(append_rgba8(&[255, 0, 0, 64], &mut data), Some(false));
+    assert_eq!(data, [99, 64, 0, 0, 64]);
+    for bad in [&[][..], &[255, 0, 0]] {
+        assert_eq!(append_rgba8(bad, &mut data), None);
+        assert_eq!(data, [99, 64, 0, 0, 64]);
+    }
 }

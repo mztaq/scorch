@@ -80,15 +80,6 @@ pub fn system_dir(download: bool) -> str needs { std.sys.Fs, std.sys.Env, KnownF
     unix_dir(download)
 }
 
-@export("ignite_launcher_download_dir")
-pub fn download_dir(mut out: [u8]) -> u64 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, KnownFolders } {
-        let path = system_dir(true)
-        if path.len() > out.len { return path.len() }
-        std.slice.copy_bytes(mut out[0..path.len()], std.bytes.of_str(path))
-    }
-}
-
 test "XDG download locations decode only quoted paths and a leading home" {
     if !(std.os.target() is .Linux) { return }
     let home = "/home/user"

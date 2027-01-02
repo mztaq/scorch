@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Servo dialog adapter. Blood owns the per-window job list.
-use std::path::Path;
-
+//! Servo forwards validated URLs. Blood owns dialogs and the per-window job list.
 use scorch_ui::{launcher as plan, DesktopAction as Action};
 use url::Url;
 
 type ResultMsg<T> = Result<T, &'static str>;
-
-fn bytes(path: &Path) -> &[u8] {
-    path.as_os_str().as_encoded_bytes()
-}
 
 fn result(code: u8) -> ResultMsg<()> {
     if code == 0 { return Ok(()); }
@@ -63,18 +57,7 @@ impl Launcher {
     }
 
     pub(super) fn dispatch(&mut self, op: Action, id: u64, url: Option<Url>) -> ResultMsg<()> {
-        let response = plan::dispatch(self.id, op as u8, id, url.is_some());
-        if response & plan::PICK == 0 { return result(response); }
-        let step = response & !plan::PICK;
-        let picker = plan::picker(step)?;
-        let mut dialog = rfd::FileDialog::new();
-        if let Some(folder) = scorch_ui::download_directory() { dialog = dialog.set_directory(folder); }
-        let selected = match picker {
-            plan::Picker::Save(title, name) => dialog.set_title(title).set_file_name(name).save_file(),
-            plan::Picker::Open(title, label, ext) => dialog.set_title(title).add_filter(label, &[ext]).pick_file(),
-        };
-        let Some(selected) = selected else { return Ok(()) };
         let link = url.as_ref().map_or("", Url::as_str);
-        result(plan::submit(self.id, step, bytes(&selected), link.as_bytes()))
+        result(plan::interact(self.id, op as u8, id, link.as_bytes()))
     }
 }

@@ -19,6 +19,7 @@ pub fn png_available() -> bool {
 }
 
 /// Tightly packed channels after the decoder has applied orientation.
+#[derive(Clone, Copy)]
 pub enum Decoded<'a> {
     L8(&'a [u8]),
     La8(&'a [u8]),
@@ -475,6 +476,26 @@ pub fn indexed_png(input: &[u8], width: usize, depth: usize, palette: &[u32]) ->
     None
 }
 
+// A decoder that returns None has written no bytes. Retry in Blood, whose
+// validation accepts complete images below the assembly size threshold.
+macro_rules! decode {
+    ($kernel:ident($($arg:ident),+), $portable:expr $(,)?) => {{
+        #[cfg(any(ignite_native_neon, ignite_native_x86))]
+        if supported() {
+            if let Some(result) = ffi::$kernel($($arg),+) {
+                return Some(result);
+            }
+        }
+        #[cfg(ignite_blood)]
+        { $portable }
+        #[cfg(not(ignite_blood))]
+        {
+            let _ = ($($arg),+);
+            None
+        }
+    }};
+}
+
 // Route each operation once. If a native kernel rejects its input, keep
 // its result. Only select Blood when the host lacks the instruction set.
 // With both backends disabled, false / None asks the decoder to handle it.
@@ -534,7 +555,7 @@ pub fn swap(blocks: &mut [[u8; 32]]) -> bool {
 
 /// Convert to straight RGBA8, or defer to the decoder.
 pub fn expand(input: Decoded<'_>) -> Option<Vec<u8>> {
-    dispatch!(
+    decode!(
         expand(input),
         blood::expand(input, false).map(|(out, _)| out)
     )
@@ -555,7 +576,7 @@ pub(crate) fn premultiply(blocks: &mut [[u8; 32]]) -> Option<bool> {
 
 /// Expand and premultiply LA8/LA16, returning the opacity of the entire image.
 pub fn decode_luma(input: Decoded<'_>) -> Option<(Vec<u8>, bool)> {
-    dispatch!(
+    decode!(
         decode_luma(input),
         match input {
             Decoded::La8(_) | Decoded::La16(_) => blood::expand(input, true),
@@ -587,12 +608,12 @@ fn scale(src: &[u8], width: usize, height: usize, half: bool) -> Option<Vec<u8>>
 
 /// Append premultiplied pixels. On fallback the destination is unchanged.
 pub fn append_rgba8(src: &[u8], dst: &mut Vec<u8>) -> Option<bool> {
-    dispatch!(append_rgba8(src, dst), blood::append(src, dst))
+    decode!(append_rgba8(src, dst), blood::append(src, dst))
 }
 
 /// Round to RGBA8 before applying alpha, matching the two-pass conversion.
 pub fn decode_rgba16(src: &[u16]) -> Option<(Vec<u8>, bool)> {
-    dispatch!(
+    decode!(
         decode_rgba16(src),
         blood::expand(Decoded::Rgba16(src), true)
     )

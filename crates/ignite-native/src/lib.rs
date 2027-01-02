@@ -354,8 +354,9 @@ pub fn utf16_len_with(backend: Backend, text: &str) -> Option<usize> {
 /// Optional text acceleration; None preserves the caller's original implementation.
 /// AVX2 on x86 or NEON on ARM64; AVX-512 remains explicit until measured.
 /// The process-local benchmark switch forces the original upstream scalar path.
-/// Read it only once, and only when a long enough text buffer is encountered.
+/// Short input uses Blood without entering the assembly backend.
 pub fn utf16_len_accelerated(text: &str) -> Option<usize> {
+    #[cfg(not(ignite_blood))]
     if text.len() < decisions::VECTOR_MIN {
         return None;
     }
@@ -399,5 +400,10 @@ pub fn utf16_len_accelerated(text: &str) -> Option<usize> {
             }
         }
     }
-    Some((*kernel)?(text))
+    let kernel = (*kernel)?;
+    #[cfg(ignite_blood)]
+    if text.len() < decisions::VECTOR_MIN {
+        return Some(portable::utf16(text));
+    }
+    Some(kernel(text))
 }

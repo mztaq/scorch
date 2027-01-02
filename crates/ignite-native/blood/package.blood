@@ -3,5 +3,11 @@ Package {
     src: "."
     deps: [Dep { name: "shell_codec" }]
     caps: [.Fs, .Process, .Env, .Scheduler, .Random]
-    ffi: Ffi { symbols: ["ignite_*", "SHGetKnownFolderPath", "CoTaskMemFree", "WideCharToMultiByte"], windows: Link { libs: ["shell32", "ole32", "kernel32"] } }
+    ffi: Ffi {
+        symbols: ["ignite_*", "SHGetKnownFolderPath", "CoTaskMemFree", "WideCharToMultiByte",
+                  "GetOpenFileNameW", "GetSaveFileNameW", "CommDlgExtendedError",
+                  "SysAllocStringLen", "SysFreeString", "GetActiveWindow",
+                  "dlopen", "dlsym", "dlclose", "@indirect"]
+        windows: Link { libs: ["shell32", "ole32", "kernel32", "oleaut32", "comdlg32", "user32"] }
+    }
 }

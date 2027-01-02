@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.dialog
+
+pub extern service CommonDialog {
+    fn allocate(@ptr units: [u16], count: u32) -> u64 = "SysAllocStringLen"
+    fn free(ptr: u64) = "SysFreeString"
+    fn owner() -> u64 = "GetActiveWindow"
+    fn save(@ptr mut params: [u64]) -> i32 = "GetSaveFileNameW"
+    fn open(@ptr mut params: [u64]) -> i32 = "GetOpenFileNameW"
+    fn error() -> u32 = "CommDlgExtendedError"
+}
+
+// Use pinned UTF-16 buffers throughout the modal call. The BSTR byte
+// length is irrelevant to the dialog, which uses NUL-terminated strings.
+priv fn wide(text: str) -> u64 needs { CommonDialog } {
+    let units = std.sys.utf8_to_utf16_nul(text)
+    CommonDialog.allocate(units, units.len().to_u32())
+}
+
+priv fn parameters(save: bool, owner: u64, filter: u64, file: u64, dir: u64, title: u64) -> Vec<u64> {
+    // OPENFILENAMEW, Win64. Flags preserve the working directory, avoid
+    // test files and recent entries, and require a real path.
+    let params = Vec.filled<u64>(19, 0u64)
+    params[0] = 152
+    params[1] = owner
+    params[3] = filter
+    params[5] = 1u64 << 32
+    params[6] = file
+    params[7] = 32768
+    params[10] = dir
+    params[11] = title
+    params[12] = 0x0209080c | if save { 2u64 } else { 0x1000u64 }
+    params
+}
+
+pub fn windows(p: ignite.launcher.Picker, dir: str) -> Selection needs { CommonDialog, ignite.settings.KnownFolders } {
+    let save = p.filename.len() != 0
+    let units = std.sys.utf8_to_utf16_nul(p.filename)
+    if units.len() > 32768 { return .Failed }
+    let storage = Vec.filled<u16>(32768, 0u16)
+    for i in 0..units.len() { storage[i] = units[i] }
+    let file = CommonDialog.allocate(storage, 32768)
+    if file == 0 { return .Failed }
+    defer CommonDialog.free(file)
+    let title = wide(p.title)
+    if title == 0 { return .Failed }
+    defer CommonDialog.free(title)
+    let folder = if dir.len() == 0 { 0u64 } else { wide(dir) }
+    defer CommonDialog.free(folder)
+    let filter = if save { 0u64 } else { wide("${p.label}\x00*.${p.extension}\x00") }
+    if !save && filter == 0 { return .Failed }
+    defer CommonDialog.free(filter)
+    let params = parameters(save, CommonDialog.owner(), filter, file, folder, title)
+    let ok = if save { CommonDialog.save(mut params.view_of_mut()) }
+             else { CommonDialog.open(mut params.view_of_mut()) }
+    if ok == 0 {
+        if CommonDialog.error() == 0 { return .Cancelled }
+        return .Failed
+    }
+    let buf = Vec.filled<u8>(ignite.transfer.DEST_SIZE + 8, 0u8)
+    let n = ignite.settings.KnownFolders.convert(65001, 128, file, -1, mut buf.view_of_mut(),
+                                                (ignite.transfer.DEST_SIZE + 8).to_i32(), 0, 0)
+    if n <= 1 { return .Failed }
+    let path = std.bytes.to_str(buf.view_of()[0..n.to_u64() - 1]) ?? { return .Failed }
+    .Selected(path)
+}
+
+test "Win64 open requires an existing file and save requests confirmation" {
+    let save = parameters(true, 1, 0, 2, 3, 4)
+    let open = parameters(false, 1, 5, 2, 3, 4)
+    assert save.len() * 8 == save[0] && save[7] == 32768
+    assert save[3] == 0 && open[3] == 5 && open[6] == 2
+    assert (save[12] & 0x1002) == 2 && (open[12] & 0x1002) == 0x1000
+    assert (open[12] & 8) != 0 && (save[12] & 8) != 0
+}

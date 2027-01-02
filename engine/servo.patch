@@ -3558,7 +3558,7 @@ diff --git a/components/layout/display_list/mod.rs b/components/layout/display_l
 +        return None;
 +    }
 +    let (words, white) = ShapedTextSlice::scorch_run(slices)?;
-+    if !(32..=16384).contains(&words.len()) {
++    if !(1..=16384).contains(&words.len()) {
 +        return None;
 +    }
 +    debug_assert!(glyphs.is_empty());

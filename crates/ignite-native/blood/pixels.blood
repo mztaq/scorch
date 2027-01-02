@@ -159,6 +159,16 @@ pub fn fill(mut pixels: [u8], color: u32) -> bool {
     true
 }
 
+// A complete short image is valid for Blood even when it cannot fill a
+// vector. Never pass this size directly to an assembly entry point.
+@export("ignite_portable_size")
+pub fn portable_size(count: u64, channels: u64) -> u64 {
+    if channels == 0 || channels > 4 || count % channels != 0 { return 0 }
+    let pixels = count / channels
+    if pixels > std.u64.MAX / 4 { return 0 }
+    pixels * 4
+}
+
 // Enforce the decoder's dispatch thresholds before the host allocates.
 @export("ignite_expand_size")
 pub fn expand_size(count: u64, channels: u64, multiply: bool) -> u64 {

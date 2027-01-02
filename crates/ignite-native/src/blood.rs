@@ -38,10 +38,11 @@ pub use packet::{read_text, Packet, Tab};
 pub use window::{Navigation, Window};
 
 pub(crate) mod geometry {
+    #[cfg(any(ignite_native_x86, ignite_native_neon))]
+    pub(crate) use super::ffi::ignite_expand_size as expand;
     pub(crate) use super::ffi::{
-        ignite_copy_plan as copy, ignite_expand_size as expand, ignite_flip_stride as flip,
-        ignite_pack_size as pack, ignite_rgb_size as rgb, ignite_scale_size as scale,
-        ignite_svg_size as svg,
+        ignite_copy_plan as copy, ignite_flip_stride as flip, ignite_pack_size as pack,
+        ignite_rgb_size as rgb, ignite_scale_size as scale, ignite_svg_size as svg,
     };
 }
 

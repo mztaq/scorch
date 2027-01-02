@@ -17,12 +17,6 @@ pub use ignite_native::portable::{
 #[cfg(ignite_blood)]
 pub use shell::{shell_url, window_url};
 
-/// The picker borrows a path resolved by the platform implementation in Blood.
-#[cfg(ignite_blood)]
-pub fn download_directory() -> Option<String> {
-    ignite_native::portable::read_text(512, launcher::download_dir)
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -277,18 +271,12 @@ mod desktop_bridge {
         );
         assert_eq!(plan::list(private, &mut list), 2);
         assert_eq!(&list[..2], b"[]");
-        assert!(matches!(
-            plan::picker(plan::prepare(manager, false)),
-            Ok(plan::Picker::Open(_, _, "scorch"))
-        ));
-        assert!(matches!(
-            plan::picker(plan::prepare(manager, true)),
-            Ok(plan::Picker::Save(_, "download.bin"))
-        ));
-        assert!(matches!(
-            plan::picker(plan::LIMIT),
-            Err("Four transfers already running")
-        ));
+        assert_eq!(plan::prepare(manager, false), plan::RESUME);
+        assert_eq!(plan::prepare(manager, true), plan::START);
+        assert_eq!(
+            plan::ERRORS[plan::interact(manager, download, 0, b"") as usize],
+            "Enter an HTTP or HTTPS link"
+        );
         let duplicate = plan::submit(manager, plan::START, path, b"");
         assert_eq!(
             plan::ERRORS[duplicate as usize],

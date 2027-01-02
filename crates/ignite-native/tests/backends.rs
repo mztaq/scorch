@@ -166,7 +166,15 @@ fn utf16_lengths_match_standard_library() {
             }
         }
     }
-    assert_eq!(utf16_len_accelerated("short"), None);
+    for text in ["", "short", "é界😀"] {
+        let blood = cfg!(ignite_blood)
+            && std::env::var_os("SCORCH_BENCH_TEXT_BACKEND").as_deref()
+                != Some(std::ffi::OsStr::new("scalar"));
+        assert_eq!(
+            utf16_len_accelerated(text),
+            blood.then(|| text.encode_utf16().count())
+        );
+    }
 }
 
 #[test]
@@ -222,4 +230,24 @@ fn blood_dispatch_and_thread_lifetime() {
             });
         }
     });
+}
+
+#[cfg(ignite_blood)]
+#[test]
+fn short_text_uses_blood_and_preserves_complex_fallbacks() {
+    use ignite_native::scan::{ascii_css, glyph_run};
+    use std::mem::MaybeUninit;
+    let mut slots = [MaybeUninit::uninit(); 31];
+    let words = [0x8001_0042; 31];
+    for n in 1..=31 {
+        assert_eq!(
+            glyph_run(&words[..n], &mut slots, -60, 0.0),
+            Some((n as i32 - 60, 1))
+        );
+    }
+    assert_eq!(glyph_run(&[0], &mut slots, 0, 0.0), None);
+    assert_eq!(glyph_run(&[], &mut slots, 0, 0.0), None);
+    assert_eq!(ascii_css(b"a{}"), Some("a{}"));
+    assert_eq!(ascii_css(b"@ChArSeT"), None);
+    assert_eq!(ascii_css(&[0xef, 0xbb, 0xbf]), None);
 }

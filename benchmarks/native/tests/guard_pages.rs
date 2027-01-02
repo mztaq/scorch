@@ -279,7 +279,10 @@ fn document_scans_and_animation() {
                     assert_eq!(native::scan::html_end(data), Some(0));
                     data.fill(32);
                 }
-                assert_eq!(native::scan::ascii_css(b).is_some(), n >= 128);
+                assert_eq!(
+                    native::scan::ascii_css(b).is_some(),
+                    n >= 128 || native::Backend::Blood.available()
+                );
                 #[cfg(feature = "native-asm")]
                 if native::pixels::supported() {
                     // SAFETY: CPU checked above. Search needs 16 bytes, ASCII 32.

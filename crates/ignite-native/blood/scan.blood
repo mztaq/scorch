@@ -47,7 +47,8 @@ pub fn css_candidate(data: [u8]) -> u64 {
 // decoder. The SDK scans long runs with vector high-bit masks.
 @export("ignite_css_ascii")
 pub fn css_ascii(data: [u8]) -> bool {
-    plain_sheet(data) && std.bytes.is_ascii(data)
+    (data.len() < 8 || !std.bytes.eq_ignore_ascii_case(data, 0, 8, "@charset")) &&
+        std.bytes.is_ascii(data)
 }
 
 // Input is valid UTF-8. Start with one unit per byte. Remove continuation

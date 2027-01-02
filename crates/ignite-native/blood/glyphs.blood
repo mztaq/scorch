@@ -7,7 +7,7 @@ namespace ignite
 // above them. The caller discards any partial output on a complex entry.
 @export("ignite_glyphs")
 pub fn glyphs(words: [u32], mut dst: [u32], x: i32, y_bits: u32) -> u64 {
-    if words.len() < 32 || words.len() > 16384 || dst.len() / 3 < words.len() ||
+    if words.len() == 0 || words.len() > 16384 || dst.len() / 3 < words.len() ||
        x < -536870912 || x > 536870912 { return std.u64.MAX }
     let pen = x
     let largest = 0u32

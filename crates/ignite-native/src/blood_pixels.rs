@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host storage and slice bindings for the portable image kernels.
 #![deny(unsafe_code)]
-use super::{ffi::*, geometry};
+use super::ffi::*;
 use crate::pixels::{Decoded, Transform};
 
 fn buffer(n: usize) -> Option<Vec<u8>> {
@@ -30,7 +30,7 @@ fn convert<T>(
     multiply: bool,
     kernel: Expand<T>,
 ) -> Option<(Vec<u8>, bool)> {
-    let mut out = buffer(geometry::expand(src.len(), channels, multiply))?;
+    let mut out = buffer(ignite_portable_size(src.len(), channels))?;
     let status = kernel(src, channels, multiply, &mut out);
     Some((out, opacity(status)?))
 }
@@ -49,7 +49,7 @@ pub(crate) fn expand(input: Decoded<'_>, multiply: bool) -> Option<(Vec<u8>, boo
 }
 
 pub(crate) fn append(src: &[u8], dst: &mut Vec<u8>) -> Option<bool> {
-    if geometry::expand(src.len(), 4, true) == 0 {
+    if ignite_portable_size(src.len(), 4) == 0 {
         return None;
     }
     let base = dst.len();
