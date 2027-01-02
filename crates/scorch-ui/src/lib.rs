@@ -11,8 +11,8 @@ pub use filter::Filter;
 #[cfg(ignite_blood)]
 pub use ignite_native::portable::{
     allow_clear, launcher, matches_domain, resize_edge, ByteBuffer, DesktopAction, HostAction,
-    Navigation, Packet, Reply, Tab, Transfer, TransferEvent, Window, WindowEvent, MAX_ACTIVE,
-    MAX_RESTORED, MAX_URL, POLICY, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+    Navigation, Packet, Reply, Tab, Transfer, TransferEvent, Window, WindowEvent, WordBuffer,
+    MAX_ACTIVE, MAX_RESTORED, MAX_URL, POLICY, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 #[cfg(ignite_blood)]
 pub use shell::{shell_url, window_url};

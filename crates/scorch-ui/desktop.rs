@@ -332,11 +332,11 @@ impl Desktop {
         let mut pages = self.pages.borrow_mut();
         // Servo validates URLs and owns the surfaces. Blood reconciles the
         // entire layout once and returns action bits plus the IDs to remove.
-        let mut retired = vec![0; pages.len()];
-        let mut actions = Vec::with_capacity(layout.len());
-        let inputs: Vec<_> = layout.map(|item| {
+        let Some(mut retired) = scorch_ui::WordBuffer::new(pages.len()) else { return };
+        let Some(mut actions) = scorch_ui::ByteBuffer::new(layout.len()) else { return };
+        let inputs: Vec<_> = layout.zip(actions.iter_mut()).map(|(item, accepted)| {
             let url = external(item.url);
-            actions.push(u8::from(url.is_some()));
+            *accepted = u8::from(url.is_some());
             (item.id, item.filters, url)
         }).collect();
         let focus = self.input.focus();
@@ -350,8 +350,8 @@ impl Desktop {
             self.inbox.hovered.set(None);
             head.set_cursor(servo::Cursor::Default);
         }
-        for id in retired { if id != 0 { pages.remove(&id); } }
-        for ((id, filters, url), action) in inputs.into_iter().zip(actions) {
+        for &id in retired.iter() { if id != 0 { pages.remove(&id); } }
+        for ((id, filters, url), action) in inputs.into_iter().zip(actions.iter().copied()) {
             if action == 0 { continue; }
             let Some(url) = url else { continue };
             let page = pages.entry(id).or_insert_with(|| {

@@ -14,7 +14,8 @@ pub mod policies;
 #[path = "storage.rs"]
 mod storage;
 pub type ByteBuffer = storage::Buffer<u8>;
-type Words = storage::Buffer<u64>;
+pub type WordBuffer = storage::Buffer<u64>;
+use WordBuffer as Words;
 
 #[path = "packet.rs"]
 mod packet;
