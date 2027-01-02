@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace shell_assets
+
+// Split trusted templates before inserting assets. Never rescan inserted
+// JavaScript, font bytes or a future window's settings for placeholders.
+priv fn split(text: str, slot: str) -> (str, str) fails { std.Malformed } {
+    let parts = std.text.split(text, slot)
+    if parts.len() != 2 { fail std.Malformed { at: 0 } }
+    (parts[0].clone(), parts[1].clone())
+}
+
+priv struct Sources { html: str, css: str, regular: str, bold: str, script: str, host: str }
+
+priv fn assets(src: Sources) -> (str, str) fails { std.Malformed } {
+    let (before, after) = split(src.html, "@settings@")?
+    let (head, body) = split(before, "@style@")?
+    let (start, end) = split(after, "@shell@")?
+    let (a, rest) = split(src.css, "@manrope-regular@")?
+    let (b, c) = split(rest, "@manrope-bold@")?
+    let prefix = "${head}${a}${src.regular}${b}${src.bold}${c}${body}"
+    let suffix = "${start}${src.script}\n${src.host}${end}"
+    (move prefix, move suffix)
+}
+
+pub fn pack(dir: str, before_path: str, after_path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let src = Sources {
+        html: std.sys.Fs.read_text("${dir}/shell.html")?
+        css: std.sys.Fs.read_text("${dir}/style.css")?
+        regular: std.sys.Fs.read_text("${dir}/manrope-regular.b64")?
+        bold: std.sys.Fs.read_text("${dir}/manrope-bold.b64")?
+        script: std.sys.Fs.read_text("${dir}/shell.js")?
+        host: std.sys.Fs.read_text("${dir}/host.js")?
+    }
+    let (before, after) = assets(src)?
+    // Verify both fragments against the original whole-template expansion
+    // for the real desktop assets before publishing a precompiled bundle.
+    let css = std.text.replace(std.text.replace(src.css, "@manrope-regular@", src.regular), "@manrope-bold@", src.bold)
+    let template = std.text.replace(std.text.replace(src.html, "@style@", css), "@shell@", "${src.script}\n${src.host}")
+    if template != "${before}@settings@${after}" { fail std.Malformed { at: 0 } }
+    let prefix = shell_codec.encode(before)
+    let suffix = shell_codec.encode(after)
+    std.sys.Fs.write(before_path, prefix.into_vec())?
+    std.sys.Fs.write(after_path, suffix.into_vec())?
+}

@@ -2,53 +2,17 @@
 //! Ignite Guard: local, label-boundary matching of canonical DNS names.
 //! Only the engine decides which requests are eligible third-party subresources.
 
-#[cfg(not(ignite_blood))]
-use std::collections::HashSet;
-
-const STARTER: &str = "doubleclick.net,googlesyndication.com,google-analytics.com,adnxs.com";
+use ignite_native::decisions::GUARD_STARTER as STARTER;
 
 #[derive(Debug)]
 pub struct Guard {
-    #[cfg(ignite_blood)]
     rules: ignite_native::portable::policies::Rules,
-    #[cfg(not(ignite_blood))]
-    blocked: HashSet<String>,
-    #[cfg(not(ignite_blood))]
-    exceptions: HashSet<String>,
-}
-
-#[cfg(not(ignite_blood))]
-fn domains(list: &str) -> HashSet<String> {
-    list.split(',')
-        .map(|s| s.trim().trim_end_matches('.').to_ascii_lowercase())
-        .filter(|s| {
-            s.len() <= 253
-                && s.contains('.')
-                && s.split('.').all(|label| {
-                    !label.is_empty()
-                        && label.len() <= 63
-                        && !label.starts_with('-')
-                        && !label.ends_with('-')
-                        && label
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                })
-        })
-        .collect()
 }
 
 impl Guard {
     pub fn new(blocked: &str, exceptions: &str) -> Self {
-        #[cfg(ignite_blood)]
-        {
-            Self {
-                rules: ignite_native::portable::policies::Rules::new(blocked, exceptions),
-            }
-        }
-        #[cfg(not(ignite_blood))]
         Self {
-            blocked: domains(blocked),
-            exceptions: domains(exceptions),
+            rules: ignite_native::portable::policies::Rules::new(blocked, exceptions),
         }
     }
 
@@ -69,27 +33,7 @@ impl Guard {
 
     /// Inputs are ASCII, normalized by Servo. Exceptions refer to the top site.
     pub fn blocks(&self, site: &str, target: &str) -> bool {
-        #[cfg(ignite_blood)]
-        {
-            self.rules.blocks(site, target)
-        }
-        #[cfg(not(ignite_blood))]
-        {
-            let site = site.trim_end_matches('.');
-            let mut host = target.trim_end_matches('.');
-            if self.exceptions.contains(site) || host == site {
-                return false;
-            }
-            loop {
-                if self.blocked.contains(host) {
-                    return true;
-                }
-                match host.split_once('.') {
-                    Some((_, suffix)) => host = suffix,
-                    None => return false,
-                }
-            }
-        }
+        self.rules.blocks(site, target)
     }
 }
 

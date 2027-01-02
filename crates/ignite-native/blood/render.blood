@@ -16,25 +16,44 @@ pub fn delay(phase: u64, period: u64) -> u64 {
 
 // Output uses RGBA byte order. Missing alpha entries are opaque.
 @export("ignite_palette")
-pub fn palette(rgb: [u8], alpha: [u8], mut rgba: [u8]) -> u64 {
+pub fn palette(rgb: [u8], alpha: [u8], mut rgba: [u32]) -> u64 {
     let colors = rgb.len() / 3
     assert rgb.len() % 3 == 0 && colors <= 256 && alpha.len() <= colors
-    assert rgba.len() == colors * 4
+    assert rgba.len() == colors
     let opaque = 1u64
     for i in 0..colors {
         let a = if i < alpha.len() { alpha[i] } else { 255u8 }
         if a != 255 { opaque = 0 }
+        let pixel = a.to_u32() << 24
         for c in 0..3 {
             let value = rgb[i * 3 + c].to_u32() * a.to_u32()
-            rgba[i * 4 + c] = ((value + 127) / 255).to_u8()
+            pixel = pixel | (((value + 127) / 255) << (8 * c.to_u32()))
         }
-        rgba[i * 4 + 3] = a
+        rgba[i] = pixel
     }
     opaque
 }
 
-// Horizontal half-open byte bounds across one or more rows. The caller
-// supplies equally sized frames and a nonzero stride dividing their size.
+// An equal 32-byte suffix needs one comparison. In a mismatching chunk,
+// the highest set lane is the last changed byte in memory order.
+priv fn last_change(old: [u8], new: [u8], lower: u64) -> u64 {
+    let end = old.len()
+    while end - lower >= 32 {
+        let a = std.simd.u8x32.load(old, end - 32)
+        let b = std.simd.u8x32.load(new, end - 32)
+        let bits = (a != b).bitmask()
+        if bits != 0 { return end - bits.leading_zeros().to_u64() }
+        end -= 32
+    }
+    while end > lower {
+        if old[end - 1] != new[end - 1] { return end }
+        end -= 1
+    }
+    lower
+}
+
+// Ignore the interior of the rectangle established by previous rows.
+// On equal rows the first scan also proves the overlapping suffix equal.
 @export("ignite_edges")
 pub fn edges(old: [u8], new: [u8], stride: u64, mut left: u64) -> u64 {
     assert old.len() == new.len() && stride > 0 && old.len() % stride == 0
@@ -42,20 +61,44 @@ pub fn edges(old: [u8], new: [u8], stride: u64, mut left: u64) -> u64 {
     let right = 0u64
     for row in 0..(old.len() / stride) {
         let base = row * stride
-        for x in 0..left {
-            if old[base + x] != new[base + x] {
-                left = x
-                break
-            }
+        let a = old[base..base + stride]
+        let b = new[base..base + stride]
+        let first = std.bytes.common_prefix_len(a[0..left], b[0..left])
+        if first < left {
+            left = first
+            if first >= right { right = first + 1 }
         }
-        for j in 0..(stride - right) {
-            let x = stride - 1 - j
-            if old[base + x] != new[base + x] {
-                right = x + 1
-                break
-            }
+        if first < stride && right < stride {
+            right = last_change(a, b, right)
         }
         if left == 0 && right == stride { break }
     }
     right
+}
+
+// Convert byte damage to a half-open RGBA pixel rectangle in one host
+// call. Skip all equal rows outside the first and last changed bytes.
+@export("ignite_damage")
+pub fn damage(old: [u8], new: [u8], stride: u64, mut rect: [u32]) -> bool {
+    assert rect.len() == 4 && old.len() == new.len() && old.len() <= 4194304
+    assert stride > 0 && stride % 4 == 0 && old.len() % stride == 0
+    let start = std.bytes.common_prefix_len(old, new)
+    if start == old.len() { return false }
+    let end = last_change(old, new, start + 1)
+    let top = start / stride
+    let bottom = (end - 1) / stride + 1
+    let left = start % stride
+    let right = end - (bottom - 1) * stride
+    // The two outer changes already span the full width if they touch
+    // opposite edge pixels. Otherwise check the intervening rows too.
+    if bottom > top + 1 && (left >= 4 || right <= stride - 4) {
+        let lo = top * stride
+        let hi = bottom * stride
+        right = edges(old[lo..hi], new[lo..hi], stride, mut left)
+    }
+    rect[0] = (left / 4).to_u32()
+    rect[1] = top.to_u32()
+    rect[2] = ((right + 3) / 4).to_u32()
+    rect[3] = bottom.to_u32()
+    true
 }

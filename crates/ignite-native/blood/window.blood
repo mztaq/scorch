@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.window
+
+// One private state buffer per window. Zero always denotes the shell.
+// No pointer, URL or reference to a WebView is retained by the runtime.
+priv const FOCUS: u64 = 0
+priv const POINTER: u64 = 1
+priv const ACTIVE: u64 = 2
+priv const CAPTURE: u64 = 3
+priv const VISIBLE: u64 = 4
+
+priv const KEEP: u8 = 1
+pub const VISIBLE_TAB: u8 = 2
+pub const TOGGLE: u8 = 4
+pub const RELOAD: u8 = 8
+
+pub const SHELL: u8 = 0
+pub const ACTIVATE: u8 = 1
+pub const BLUR: u8 = 2
+pub const PRESS: u8 = 3
+pub const RELEASE: u8 = 4
+
+priv fn number(bits: u64) -> f32 { std.f32.from_bits(bits.to_u32()) }
+
+// Keep the toolbar outside the content area.
+priv fn pane(id: u64, bounds: [u64], mut dst: [u64]) -> bool {
+    let x = number(bounds[0])
+    let y = number(bounds[1])
+    let w = number(bounds[2])
+    let h = number(bounds[3])
+    if !(y >= 86.0f32 && w > 1.0f32 && h > 1.0f32) { return false }
+    if !std.f32.is_finite(x) || !std.f32.is_finite(x + w) || !std.f32.is_finite(y + h) {
+        return false
+    }
+    dst[0] = id
+    dst[1] = bounds[0]
+    dst[2] = bounds[1]
+    dst[3] = (x + w).to_bits().to_u64()
+    dst[4] = (y + h).to_bits().to_u64()
+    true
+}
+
+// Pointer capture survives leaving a pane, but not blur, window dragging
+// or hiding the captured tab. Keyboard shortcuts return focus to the shell.
+@export("ignite_window_event")
+pub fn event(mut state: [u64], kind: u8) -> bool {
+    if state.len() != 5 { return false }
+    match kind {
+        SHELL => { state[FOCUS] = 0 }
+        ACTIVATE => { state[ACTIVE] = 1 }
+        BLUR => { state[ACTIVE] = 0; state[CAPTURE] = 0 }
+        PRESS => { state[CAPTURE] = 1; state[FOCUS] = state[POINTER] }
+        RELEASE => { state[CAPTURE] = 0 }
+        _ => return false
+    }
+    true
+}
+
+// Use logical f32 positions for egui hit tests and physical f64 coordinates
+// for the event handed back to Servo. No heap allocation on pointer moves.
+@export("ignite_window_move")
+pub fn motion(handle: u64, mut state: [u64], mut point: [u64]) -> bool {
+    if state.len != 5 || point.len != 3 { return false }
+    let .Some(result) = std.hot.try_with_box<Scene, (bool, u64, u64, u64)>(handle, { scene =>
+        let local = [state[0], state[1], state[2], state[3], state[4]]
+        let xy = [point[0], point[1], point[2]]
+        let ok = locate(mut local, scene.panes.view_of(), mut xy)
+        (ok, local[POINTER], xy[0], xy[1])
+    }) else { return false }
+    state[POINTER] = result.1
+    point[0] = result.2
+    point[1] = result.3
+    result.0
+}
+
+priv fn locate(mut state: [u64], panes: [[u64; 5]], mut point: [u64]) -> bool {
+    if state.len() != 5 || point.len() != 3 || state[VISIBLE] > panes.len() { return false }
+    let scale = std.f64.from_bits(point[2])
+    if !std.f64.is_finite(scale) || scale <= 0.0 { return false }
+    let x = std.f64.from_bits(point[0])
+    let y = std.f64.from_bits(point[1])
+    let px = (x / scale).to_f32()
+    let py = (y / scale).to_f32()
+    let locked = state[CAPTURE] != 0
+    for i in 0..state[VISIBLE] {
+        let rect = panes[i]
+        let id = rect[0]
+        let left = number(rect[1])
+        let top = number(rect[2])
+        if locked {
+            if id != state[POINTER] { continue }
+        } else if !(px >= left && py >= top && px <= number(rect[3]) &&
+                    py <= number(rect[4])) { continue }
+        state[POINTER] = id
+        point[0] = (x - left.to_f64() * scale).to_bits()
+        point[1] = (y - top.to_f64() * scale).to_bits()
+        return true
+    }
+    state[POINTER] = 0
+    true
+}
+
+// Input is a view rectangle, viewport and monitor scale, in f32 bits.
+// Return the clipped edges and physical pixel dimensions for Servo.
+priv fn layer(mut words: [u32]) -> bool {
+    if words.len != 9 { return false }
+    for i in 0..9 {
+        if !std.f32.is_finite(std.f32.from_bits(words[i])) { return false }
+    }
+    let scale = std.f32.from_bits(words[8])
+    if scale <= 0.0f32 { return false }
+    for axis in 0..2 {
+        let lo = std.f32.max(std.f32.from_bits(words[axis]), std.f32.from_bits(words[axis + 4]))
+        let hi = std.f32.min(std.f32.from_bits(words[axis + 2]), std.f32.from_bits(words[axis + 6]))
+        if hi <= lo { return false }
+        let pixels = std.f32.round((hi - lo) * scale)
+        if pixels >= 4294967296.0f32 { return false }
+        words[axis] = lo.to_bits()
+        words[axis + 2] = hi.to_bits()
+        words[axis + 4] = std.f32.max(1.0f32, pixels).to_u32()
+    }
+    true
+}

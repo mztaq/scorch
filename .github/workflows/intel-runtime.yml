@@ -1,0 +1,26 @@
+name: Intel macOS Blood runtime
+on: workflow_call
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Build x64 runtime on the supported Apple Silicon SDK
+        shell: bash
+        run: |
+          set -eo pipefail
+          bash scripts/blood_shared.sh x86_64-apple-darwin "$RUNNER_TEMP/intel"
+          lipo "$RUNNER_TEMP/intel/libignite_blood.dylib" -verify_arch x86_64
+          cp "$RUNNER_TEMP/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$RUNNER_TEMP/intel/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intel-blood
+          path: ${{ runner.temp }}/intel/
+          if-no-files-found: error
+          retention-days: 2

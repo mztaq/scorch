@@ -11,8 +11,11 @@ use tokio::time::timeout;
 
 #[test]
 fn ignite_flow_backend_matches_build() {
-    let requested = std::env::var_os("SCORCH_BLOOD").is_some_and(|value| value == "1");
-    assert_eq!(ignite_network::USES_BLOOD, requested);
+    let mut gate = ignite_network::Gate::new(FlowGate::profile_config(false)).unwrap();
+    let ticket = gate.try_admit(scope("https://origin.example")).unwrap();
+    assert_eq!(gate.counts(), (1, 0));
+    gate.release(ticket, Some(Outcome::Success), 1);
+    assert_eq!(gate.counts(), (0, 0));
 }
 
 // Poll exactly once without enabling extra futures crate features.
@@ -234,6 +237,18 @@ fn ignite_flow_runtime_guard_graph_and_missing_partitions() {
     use net_traits::request::{Initiator, ParserMetadata, RequestMode};
     let mut request = resource("https://shop.test", "https://a.ads.test/script");
     assert!(blocked(&request));
+    request.keep_alive = true;
+    assert!(classify(&request).is_none());
+    assert!(blocked(&request));
+    request.keep_alive = false;
+    request.synchronous = true;
+    assert!(classify(&request).is_none());
+    assert!(blocked(&request));
+    request.synchronous = false;
+    request.method = http::Method::POST;
+    assert!(classify(&request).is_none());
+    assert!(!blocked(&request));
+    request.method = http::Method::GET;
     let same = resource("https://ads.test", "https://a.ads.test/script");
     assert!(!blocked(&same));
     let exception = resource("https://news.test", "https://ads.test/script");

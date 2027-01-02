@@ -11,6 +11,14 @@ test "C pointer qualifiers and slice lengths survive generation" {
         "pub(super) fn blood_thread_enter() -> i32;\n"
 }
 
+test "image plans expose native lengths and a boolean copy decision" {
+    let header = r#"extern uint64_t ignite_rgb_size(uint64_t length, uint64_t capacity);
+extern bool ignite_copy_plan(uint64_t src, uint64_t dst, uint64_t row, uint64_t rows, uint64_t ss, uint64_t ds);"#
+    let output = generate(header)?
+    assert std.text.contains(output, "pub(crate) fn ignite_rgb_size(p0: usize, p1: usize) -> usize {")
+    assert std.text.contains(output, "pub(crate) fn ignite_copy_plan(p0: usize, p1: usize, p2: usize, p3: usize, p4: usize, p5: usize) -> bool {")
+}
+
 test "scheduler record keeps header order and public count names" {
     let header = r#"typedef struct ignite_flow_Limits {
     uint64_t active;
@@ -45,6 +53,7 @@ extern void ignite_histogram(uint64_t *bins_ptr, size_t bins_len);"#
     assert !std.text.contains(output, "blood_last_trap_msg")
     assert !std.text.contains(output, "blood_cdylib")
     assert std.text.contains(output, "cfg(not(any(ignite_native_x86, ignite_native_neon)))")
+    assert std.text.contains(output, "fn ignite_histogram(p0: &mut [u64]) {")
     assert std.text.contains(output, "p0: *mut u64")
 }
 
@@ -53,6 +62,7 @@ test "unsupported declarations fail instead of producing a guessed ABI" {
         "extern bool ignite_sample(const uint8_t **src);",
         "extern bool ignite_sample(uint8_t *src[3]);",
         "extern char ignite_sample(void);",
+        "extern bool ignite_unknown(uint64_t id);",
         "extern void ignite_sample(void x);",
         "extern void ignite_sample(int32_t id, ...);",
         "extern void ignite_sample(uint8_t *a) extra;",
@@ -71,7 +81,7 @@ test "image bridge pairs slices and routes the call through trap checking" {
     let header = "extern bool ignite_half(const uint8_t *src_ptr, size_t src_len, uint8_t *dst_ptr, size_t dst_len, uint64_t width);"
     let output = generate(header)?
     assert std.text.contains(output, "fn ignite_half(p0: &[u8], p2: &mut [u8], p4: usize) -> bool")
-    assert std.text.contains(output, "super::call(|| unsafe")
+    assert std.text.contains(output, "call(|| unsafe")
     assert std.text.contains(output, "p0.as_ptr(), p0.len(), p2.as_mut_ptr(), p2.len(), p4 as u64")
 }
 
@@ -86,4 +96,65 @@ test "unpaired or mismatched C pointer arguments are never exposed as slices" {
         let output = generate(raw) ?? ""
         assert output == ""
     }
+}
+
+test "fixed tables preserve partition isolation and private cache limits" {
+    let code = std.bytes.Bytes.new()
+    write_policy_tables(mut code)?
+    let output = code.to_str()?
+    assert std.text.contains(output, "const STORE: [[bool; 2]; 2] = [[true, true], [false, true]];")
+    assert std.text.contains(output, "const URL_DISK: [bool; 2] = [true, false];")
+    assert std.text.contains(output, "(1024, 8, 8388608)")
+    assert std.text.contains(output, "(256, 8, 2097152)")
+    assert std.text.contains(output, "(32, 1024, 1, 16, 24, 500)")
+    assert std.text.contains(output, "(32, 1024, 1, 4, 6, 500)")
+}
+
+test "scalar edge output is distinct from size-paired slices" {
+    let raw = "extern uint64_t ignite_edges(const uint8_t *old_ptr, size_t old_len, uint64_t stride, uint64_t *left);"
+    let output = generate(raw)?
+    assert std.text.contains(output, "fn ignite_edges(p0: &[u8], p2: usize, p3: &mut u64) -> u64")
+    let bad = generate("extern uint64_t ignite_edges(uint64_t *other);") ?? ""
+    assert bad == ""
+}
+
+test "policy bridge keeps IDs and clocks wide and pairs borrowed names" {
+    let raw = "extern uint64_t ignite_flow_limit(uint64_t handle, const uint8_t *origin_ptr, size_t origin_len, uint64_t *limit);"
+    let code = generate(raw)?
+    assert std.text.contains(code, "fn ignite_flow_limit(p0: u64, p1: &[u8], p3: &mut u64) -> u64")
+    let gate = generate("extern uint64_t ignite_gate_poll(uint64_t handle, uint64_t now, uint64_t id);")?
+    assert std.text.contains(gate, "fn ignite_gate_poll(p0: u64, p1: u64, p2: u64)")
+    let body = generate("extern bool ignite_memory_admits(uint64_t max_body, const ignite_retention_Body *body);")?
+    assert std.text.contains(body, "fn ignite_memory_admits(p0: u64, p1: &Body) -> bool")
+    for bad in [
+        "extern uint64_t ignite_flow_submit(uint64_t *active);",
+        "extern uint64_t ignite_flow_limit(const uint64_t *limit);",
+        "extern bool ignite_memory_admits(ignite_retention_Body *body);",
+        "extern bool ignite_guard_blocks(const uint8_t *site_ptr, size_t target_len);"
+    ] {
+        assert (generate(bad) ?? "") == ""
+    }
+}
+
+test "Windows DLL imports cover scalar hooks and slice wrappers" {
+    let header = "extern int32_t blood_thread_enter(void);\nextern uint64_t ignite_utf16(const uint8_t *s_ptr, size_t s_len);"
+    let output = generate(header)?
+    let attr = "#[cfg_attr(windows, link(name = \"ignite_blood\", kind = \"raw-dylib\"))]\nunsafe extern"
+    assert std.text.split(output, attr).len() == 3
+}
+
+test "typed text exports reject mutable pointers and unexpected count widths" {
+    let text = generate("extern uint64_t ignite_utf16(const uint8_t *s_ptr, size_t s_len);")?
+    assert std.text.contains(text, "fn ignite_utf16(p0: &str) -> usize")
+    assert std.text.contains(text, "p0.as_ptr(), p0.len()")
+    assert (generate("extern uint64_t ignite_utf16(uint8_t *s_ptr, size_t s_len);") ?? "") == ""
+    assert (generate("extern bool ignite_count(const uint8_t *s_ptr, size_t s_len, uint8_t needle);") ?? "") == ""
+    let binary = generate("extern uint64_t ignite_count(const uint8_t *s_ptr, size_t s_len, uint8_t needle);")?
+    assert std.text.contains(binary, "fn ignite_count(p0: &[u8], p2: u8) -> usize")
+}
+
+test "the window constructor takes no arguments and uses the checked runtime wrapper" {
+    let code = generate("extern uint64_t ignite_window_new(void);")?
+    assert std.text.contains(code, "pub(super) fn ignite_window_new() -> u64")
+    assert std.text.contains(code, "call(|| unsafe { ignite_window_new() })")
 }

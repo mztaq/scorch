@@ -60,3 +60,49 @@ test "incomplete blocks retain scalar rounding and reject truncated lanes" {
         assert transform(mut data[0..4 * n - 1], 1, 0) == 0
     }
 }
+
+test "mixed vector and tail conversions match per-channel rounding" (seed: u64, mut tape: std.Tape) {
+    let n = tape.pick(123) + 1
+    let padding = tape.pick(16) + 1
+    let end = padding + n * 4
+    let src = Vec.filled<u8>(n * 4, 0u8)
+    for i in 0..src.len() { src[i] = tape.pick(256).to_u8() }
+    let dst = Vec.filled<u8>(end + 1, 173u8)
+    let copied = Vec.filled<u8>(n * 4, 0u8)
+    let copied_status = expand8(src, 4, true, mut copied)
+    for mode in [0u8, 1] {
+        for flags in [0u8, 1, 2, 3] {
+            for i in 0..src.len() { dst[padding + i] = src[i] }
+            let status = transform(mut dst[padding..end], mode, flags)
+            let all_opaque = true
+            for i in 0..n {
+                let off = 4 * i
+                let a = src[off + 3]
+                let alpha = if flags >= 2 { 255u8 } else { a }
+                if alpha != 255 { all_opaque = false }
+                assert dst[padding + off + 3] == alpha
+                assert copied[off + 3] == a
+                for c in 0..3 {
+                    let raw = src[off + c]
+                    let premul = ((raw.to_u64() * a.to_u64() + 127) / 255).to_u8()
+                    assert copied[off + c] == premul
+                    let lane = if flags % 2 == 1 { 2 - c } else { c }
+                    assert dst[padding + off + lane] == (if mode == 1 { premul } else { raw })
+                }
+            }
+            assert status == (if all_opaque { 2u64 } else { 1u64 })
+            assert opaque(dst[padding..end]) == all_opaque
+            if mode == 1 && flags == 0 { assert status == copied_status }
+            assert dst[padding - 1] == 173 && dst[end] == 173
+        }
+    }
+}
+
+test "RGB allocation rejects impossible products before byte scaling" {
+    assert rgb_buffer(0, 1) == 0
+    assert rgb_buffer(9, 7) == 0
+    assert rgb_buffer(8, 8) == 256
+    assert rgb_buffer(4096, 4096) == 67108864
+    assert rgb_buffer(4097, 4096) == 0
+    assert rgb_buffer(std.u32.MAX, std.u32.MAX) == 0
+}

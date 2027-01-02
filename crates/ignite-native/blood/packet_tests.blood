@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.packet
+
+test "a malformed packet or missing sequence cannot dispatch commands" {
+    let words = Vec.filled<u64>(32, 9)
+    let text = Vec.filled<u8>(128, 7)
+    for body in ["", "null", "[]", "{}", "{\"seq\":0}", "{\"seq\":-1}", "{\"seq\":1.5}",
+                 "{\"seq\":1}[]", "{\"seq\":1,\"commands\":[[\"end\"]]"] {
+        assert decode(std.bytes.of_str(body), mut words.view_of_mut(), mut text.view_of_mut()) == 0
+        assert words[0] == 9 && text[0] == 7
+    }
+}
+
+test "packet sizing never partially writes fields and omitting layout preserves tabs" {
+    let body = std.bytes.of_str(r#"{"seq":5,"commands":[["pauseDownload",0],["clearSite",42,"example.org"]]}"#)
+    let words = Vec.filled<u64>(HEADER + COMMAND * 2, 7)
+    let text = Vec.filled<u8>(body.len(), 9)
+    let short = [7u64, 7, 7, 7]
+    assert decode(body, mut short, mut text.view_of_mut()) == words.len()
+    assert short[0] == 7 && text[0] == 9
+    let tiny = [9u8]
+    assert decode(body, mut words.view_of_mut(), mut tiny) == 0
+    assert decode(body, mut words.view_of_mut(), mut text.view_of_mut()) == words.len()
+    assert words[0] == 5 && words[2] == 0 && words[3] == HEADER
+    assert words[HEADER + 1] == 0 && words[HEADER + COMMAND + 1] == 42
+    assert std.bytes.eq(text.view_of()[0..11], "example.org")
+    assert decode("{\"seq\":6,\"layout\":[]}", mut words.view_of_mut(), mut text.view_of_mut()) == HEADER
+    assert words[2] == 1 && words[3] == HEADER
+}
+
+test "missing or malformed numeric identifiers never become transfer zero" {
+    let body = std.bytes.of_str(r#"{"seq":1,"commands":[["pauseDownload"],["pauseDownload",null],["pauseDownload",false],["pauseDownload","0"],["pauseDownload",-1],["pauseDownload",0.5],["pauseDownload",18446744073709551616],["unknown"],{},[],["pauseDownload",0]]}"#)
+    let words = Vec.filled<u64>(64, 0)
+    let text = Vec.filled<u8>(body.len(), 0)
+    assert decode(body, mut words.view_of_mut(), mut text.view_of_mut()) == HEADER + COMMAND
+    assert words[HEADER] == ignite.commands.classify("pauseDownload", true).to_u64()
+    assert words[HEADER + 1] == 0
+}
+
+test "escaping whitespace for the title does not consume the disk settings budget" {
+    let spaces = std.text.repeat("\\u0020", 90000)
+    let body = std.bytes.of_str("{\"seq\":7,\"settings\":{\"x\":\"$spaces\"}}")
+    let words = [0u64, 0, 0, 0]
+    let text = Vec.filled<u8>(body.len(), 0)
+    assert decode(body, mut words, mut text.view_of_mut()) == HEADER
+    assert words[1] == 90008
+}
+
+test "malformed resize commands cannot borrow an earlier direction" {
+    let body = std.bytes.of_str(r#"{"seq":4,"commands":[["resize","nw"],["resize"],["resize",1],["resize","oops"],["resize","s"]]}"#)
+    let words = Vec.filled<u64>(HEADER + COMMAND * 5, 99)
+    let text = Vec.filled<u8>(body.len(), 0)
+    assert decode(body, mut words.view_of_mut(), mut text.view_of_mut()) == HEADER + COMMAND * 2
+    assert words[HEADER + 1] == 6 && words[HEADER + COMMAND + 1] == 2
+}

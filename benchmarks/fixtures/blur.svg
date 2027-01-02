@@ -1,5 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="280">
-<defs><filter id="soft" x="0%" y="0%" width="100%" height="100%">
-<feGaussianBlur stdDeviation="6"/></filter></defs>
-<g filter="url(#soft)"><rect width="512" height="280" fill="#124071"/>
-<circle cx="246" cy="129" r="113" fill="#ff9831"/></g></svg>

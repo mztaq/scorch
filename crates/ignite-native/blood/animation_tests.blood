@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.animation
+
+test "first frame, repeated offset, reverse hit and committed empty bounds" {
+    let state = Vec.filled<u32>(8, 0u32)
+    let history = Vec.filled<u32>(0, 0u32)
+    let out = Vec.filled<u32>(4, 0u32)
+    assert probe(mut state, history, 128, 4, 4, 0, mut out) == FIRST
+    assert probe(mut state, history, 128, 4, 4, 64, mut out) == SCAN
+    assert out[0] == 0 && out[1] == 64 && out[2] == 64 && out[3] == 16
+    record(mut state, mut history, 64, [0u32, 0, 0, 0])
+    for i in 0..200 {
+        let offset = ((i % 2) * 64).to_i32()
+        assert probe(mut state, history, 128, 4, 4, offset, mut out) == CACHED
+        for word in out { assert word == 0 }
+    }
+    assert probe(mut state, history, 128, 4, 4, 64, mut out) == CACHED
+}
+
+test "invalid geometry requests reset before any range is returned" {
+    let state = Vec.filled<u32>(8, 0u32)
+    let out = Vec.filled<u32>(4, 0u32)
+    assert probe(mut state, [], 4194304, 1024, 1024, 0, mut out) == FIRST
+    assert probe(mut state, [], 4194304, 1024, 1024, 1, mut out) == RESET
+    assert probe(mut state, [], std.u64.MAX, 1024, 1025, 0, mut out) == RESET
+    assert probe(mut state, [], std.u64.MAX, 2147483647, 2147483647, 0, mut out) == RESET
+    assert probe(mut state, [], 64, 4, 4, -1, mut out) == RESET
+    assert probe(mut state, [], 64, -1, 4, 0, mut out) == RESET
+    assert probe(mut state, [], 64, 4, 0, 0, mut out) == RESET
+    state[0] = 65
+    assert probe(mut state, [], 64, 4, 4, 0, mut out) == RESET
+}
+
+// Reference stores keys in insertion order, including the newest pair.
+// A cache hit must neither evict nor promote an entry.
+test "frame ring matches an eight-entry FIFO through seeks and wraparound" (seed: u64, mut tape: std.Tape) {
+    let state = Vec.filled<u32>(8, 0u32)
+    let history = Vec.filled<u32>(42, 0u32)
+    let used = 0u64
+    let out = Vec.filled<u32>(4, 0u32)
+    let keys = Vec.filled<u64>(8, 0u64)
+    let prev = 0u64
+    assert probe(mut state, [], 4096, 8, 8, 0, mut out) == FIRST
+    for i in 0..256 {
+        let next = tape.pick(16)
+        let key = std.num.min(prev, next) * 16 + std.num.max(prev, next)
+        let found = prev == next
+        for k in keys { if k == key { found = true } }
+        let action = probe(mut state, history[0..used], 4096, 8, 8, (next * 256).to_i32(), mut out)
+        if found {
+            assert action == CACHED
+            if prev == next { assert out[2] == 0 }
+            else { assert out[2] == key.to_u32() }
+        } else {
+            assert action == (if keys[0] != 0 && used < 42 { GROW } else { SCAN })
+            assert out[0].to_u64() == prev * 256 && out[1].to_u64() == next * 256
+            assert out[2] == 256 && out[3] == 32
+            if action == GROW { used += 6 }
+            record(mut state, mut history[0..used], out[1], [0u32, 0, key.to_u32(), 1])
+            for j in 0..7 { keys[7 - j] = keys[6 - j] }
+            keys[0] = key
+        }
+        prev = next
+    }
+}

@@ -43,3 +43,52 @@ priv fn associate_blocks(mut data: [u8]) -> u64 {
     }
     status
 }
+
+// Frame append reads from the decoder and writes directly into an
+// independent raster. Copying an opaque block needs no channel scaling.
+priv fn copy_associated(src: [u8], mut dst: [u8]) -> u64 {
+    let mask = std.simd.u32x4.splat(0xff000000)
+    let status = OPAQUE
+    let end = src.len() - src.len() % 16
+    for i in 0..(end / 16) {
+        let at = i * 16
+        let pixels = std.simd.u32x4.load(src, at)
+        if std.simd.boolx4.all((pixels & mask) == mask) {
+            std.simd.u32x4.store(pixels, mut dst, at)
+        } else {
+            std.simd.u32x4.store(scale_four(pixels), mut dst, at)
+            status = TRANSLUCENT
+        }
+    }
+    for i in (end / 4)..(src.len() / 4) {
+        let at = i * 4
+        let a = src[at + 3]
+        if a != 255 { status = TRANSLUCENT }
+        emit(mut dst, at, src[at], src[at + 1], src[at + 2], a, true)
+    }
+    status
+}
+
+@inline(always)
+priv fn swap_four(v: simd<u32, 4>) -> simd<u32, 4> {
+    let keep = std.simd.u32x4.splat(0xff00ff00)
+    let red = std.simd.u32x4.splat(255)
+    (v & keep) | ((v & red) << 16) | ((v >> 16) & red)
+}
+
+// The scalar path handles division for unassociation. All remaining
+// operations preserve, associate or force alpha in four-pixel groups.
+priv fn convert_blocks(mut data: [u8], multiply: bool, swap: bool, solid: bool) -> u64 {
+    let mask = std.simd.u32x4.splat(0xff000000)
+    let coverage = mask
+    for i in 0..(data.len() / 16) {
+        let at = i * 16
+        let v = std.simd.u32x4.load(data, at)
+        if multiply { v = scale_four(v) }
+        if swap { v = swap_four(v) }
+        if solid { v = v | mask }
+        coverage = coverage & v
+        std.simd.u32x4.store(v, mut data, at)
+    }
+    if std.simd.boolx4.all(coverage == mask) { OPAQUE } else { TRANSLUCENT }
+}

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace bindings
+
+// Use direct argv throughout. Cargo enters in crates/, as does the bundle
+// launcher. Pin the target CPU even when the machine building it has AVX2.
+priv fn compiler_env(cpu: str) -> Vec<str> needs { std.sys.Env } {
+    let entries = Vec.new<str>()
+    for pair in std.sys.Env.vars() {
+        let (key, value) = pair
+        if !std.text.eq_ignore_ascii_case(key, "BLOOD_CPU") &&
+           !std.text.starts_with(key, "BLOOD_PROFILE_") {
+            entries.push("${key}=${value}")
+        }
+    }
+    entries.push("BLOOD_CPU=$cpu")
+    entries
+}
+
+priv fn library(target: str, kind: str) -> (str, str, str, str) fails { std.Malformed } {
+    let fields = std.text.split_whitespace(platform_row(target)?)
+    let archive = fields[3].clone()
+    let shared = fields[4].clone()
+    if kind == "static" || (kind == "auto" && shared == "-") {
+        if archive == "-" { fail std.Malformed { at: 3 } }
+        return (fields[1].clone(), "staticlib", move archive, move shared)
+    }
+    if (kind != "auto" && kind != "shared") || shared == "-" { fail std.Malformed { at: 4 } }
+    (fields[1].clone(), "cdylib", move shared, move archive)
+}
+
+@derive(Copy)
+priv enum Output { Standalone, Compile, Bundle }
+
+priv fn build(target: str, dir: str, kind: str, mode: Output)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let (cpu, emit, lib, other) = library(target, kind)?
+    let version = std.sys.command("blood")
+    std.sys.arg(mut version, "--version")
+    let info = std.sys.Process.run(version)?
+    if !std.text.starts_with(info.stdout, "blood 0.0.28 ") { fail std.Malformed { at: 28 } }
+    let matrix = std.bytes.Bytes.new()
+    write_platforms(mut matrix)?
+    let current = std.sys.Fs.read_text("ignite-native/platforms.txt")?
+    if std.text.replace(current, "\r\n", "\n") != matrix.to_str()? { fail std.Malformed { at: 1 } }
+
+    let bundle = mode is .Bundle
+    let standalone = mode is .Standalone
+    std.sys.Fs.make_dir_all(dir)?
+    if standalone {
+        for marker in ["ignite.rs", "target.txt", "abi.txt", "before.txt", "after.txt"] {
+            if std.sys.Fs.exists("$dir/$marker")? { fail std.Malformed { at: 2 } }
+        }
+    }
+    if bundle || standalone {
+        if other != "-" && std.sys.Fs.exists("$dir/$other")? { fail std.Malformed { at: 2 } }
+    }
+    if bundle {
+        // Invalidate any previous completion markers before starting work.
+        for marker in ["target.txt", "abi.txt"] {
+            if std.sys.Fs.exists("$dir/$marker")? { std.sys.Fs.remove("$dir/$marker")? }
+        }
+    }
+    let cmd = std.sys.command("blood")
+    for arg in ["build", "ignite", "--offline", "--release", "--opt", "3",
+                "--target", target.clone(), "--emit", emit, "--emit-header", "$dir/ignite.h",
+                "-o", "$dir/$lib"] {
+        std.sys.arg(mut cmd, arg)
+    }
+    cmd.env = .Some(compiler_env(cpu))
+    cmd.stderr = .Inherit
+    let _ = std.sys.Process.run(cmd)?
+    let header = std.sys.Fs.read_text("$dir/ignite.h")?
+    if standalone {
+        let meta = std.sys.Fs.stat("$dir/$lib")?
+        if !(meta.kind is .File) || meta.len == 0 || header == "" { fail std.Malformed { at: 5 } }
+        return
+    }
+    let code = std.bytes.Bytes.new()
+    rust_abi(header, mut code)?
+    std.sys.Fs.write("$dir/ignite.rs", code.into_vec())?
+    if !bundle { return }
+    shell_assets.pack("scorch-ui/desktop", "$dir/before.txt", "$dir/after.txt")?
+    for file in [lib, "ignite.rs", "before.txt", "after.txt"] {
+        let meta = std.sys.Fs.stat("$dir/$file")?
+        if !(meta.kind is .File) || meta.len == 0 { fail std.Malformed { at: 5 } }
+    }
+    std.sys.Fs.write("$dir/abi.txt", std.bytes.of_str("$ABI\n"))?
+    std.sys.Fs.write("$dir/target.txt", std.bytes.of_str("$target\n"))?
+}
+
+test "target selection accepts only supported linkage and matching output names" {
+    let (_, emit, name, other) = library("x86_64-unknown-linux-gnu", "auto")?
+    assert emit == "cdylib" && name == "libignite_blood.so" && other == "libignite_blood.a"
+    let (_, mode, arm, _) = library("aarch64-apple-darwin", "auto")?
+    assert mode == "staticlib" && arm == "libignite_blood.a"
+    let (_, win, dll, _) = library("x86_64-pc-windows-msvc", "auto")?
+    assert win == "cdylib" && dll == "ignite_blood.dll"
+    let (_, _, bad, _) = library("x86_64-pc-windows-msvc", "static") ?? ("", "", "", "")
+    assert bad == ""
+}

@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.desktop
+
+// Independent string reference for the byte-oriented production filter.
+priv fn reference_domain(host: str, rule: str) -> bool {
+    host == rule || std.text.ends_with(host, ".$rule")
+}
+
+priv fn reference(top: str, raw: str, path: str, flags: u8) -> bool {
+    let host = raw.clone()
+    while std.text.ends_with(host, ".") { host = std.text.strip_suffix(host, ".") ?? "" }
+    for item in [(1u8, "doubleclick.net"), (1, "googlesyndication.com"), (1, "adnxs.com"),
+                 (2, "google-analytics.com"), (2, "connect.facebook.net")] {
+        let (bit, rule) = item
+        if (flags & bit) != 0 && reference_domain(host, rule) && !reference_domain(top, rule) { return true }
+    }
+    if (flags & 4) == 0 { return false }
+    let parts = std.text.split(path, ".")
+    if parts.len() < 2 { return false }
+    for ext in ["mp4", "webm", "m4v", "mov"] {
+        if std.text.eq_ignore_ascii_case(parts[parts.len() - 1], ext) { return true }
+    }
+    false
+}
+
+test "all filter flag combinations agree with the independent domain and path reference" {
+    let domains = ["", "example.test", "doubleclick.net", "a.adnxs.com", "img.googlesyndication.com.",
+        "google-analytics.com", "connect.facebook.net", "notdoubleclick.net", "a.b.doubleclick.net", "adnxs.com.evil"]
+    for bits in 0..8 {
+        let flags = bits.to_u8()
+        for top in domains {
+            for host in domains {
+                for path in ["", "/f.m4v", "/s.mp4", "/a.WEBM", "/f.Mov", "/a.mov/js", "/🙂"] {
+                    assert block(std.bytes.of_str(top), std.bytes.of_str(host), std.bytes.of_str(path), flags) ==
+                        reference(top, host, path, flags)
+                }
+            }
+        }
+    }
+}

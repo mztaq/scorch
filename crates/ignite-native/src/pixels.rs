@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded native conversions. Scaling takes dimensions, other kernels take block counts.
-#[cfg(ignite_blood)]
+use crate::portable::geometry;
 use crate::portable::pixels as blood;
 
 /// Assembly only. The scanner and guard-page tests use this as an ISA check.
@@ -8,16 +8,8 @@ pub fn supported() -> bool {
     crate::avx2_available() || crate::neon_available()
 }
 
-/// Pixel conversions are also available in portable Blood builds.
-pub fn available() -> bool {
-    supported() || cfg!(ignite_blood)
-}
-
-pub fn png_available() -> bool {
-    crate::avx2_available() || cfg!(ignite_blood)
-}
-
 /// Tightly packed channels after the decoder has applied orientation.
+#[derive(Clone, Copy)]
 pub enum Decoded<'a> {
     L8(&'a [u8]),
     La8(&'a [u8]),
@@ -40,6 +32,7 @@ pub enum Transform {
 #[cfg(any(ignite_native_neon, ignite_native_x86))]
 #[allow(unsafe_code)]
 mod ffi {
+    use super::geometry;
     use super::{Decoded, Transform};
 
     unsafe extern "C" {
@@ -139,34 +132,51 @@ mod ffi {
         true
     }
 
-    // SAFETY: kernel must read 16 * channels elements of T and initialize
-    // exactly 64 bytes per block. CPU support must have been checked.
-    unsafe fn convert<T>(
+    // SAFETY: the chosen leaf must consume exactly CHANNELS values per
+    // pixel, write four bytes per pixel and support the current CPU.
+    unsafe fn run<T, const CHANNELS: usize, const BLOCK: usize>(
         src: &[T],
-        channels: usize,
+        dst: &mut Vec<u8>,
+        multiply: bool,
+        kernel: impl Fn(*const T, *mut u8, usize) -> bool,
+    ) -> Option<bool> {
+        let len = geometry::expand(src.len(), CHANNELS, multiply);
+        if len == 0 {
+            return None;
+        }
+        let end = dst.len().checked_add(len)?;
+        dst.try_reserve(len).ok()?;
+        let pixels = len / 4;
+        debug_assert_eq!(pixels * CHANNELS, src.len());
+        debug_assert!(pixels >= BLOCK && len.is_multiple_of(4));
+        // SAFETY: the plan accepts only complete pixels, at least one
+        // vector. The last vector ends at the final pixel and rewrites
+        // only identical output. Never read from the uninitialized suffix.
+        unsafe {
+            let out = dst.as_mut_ptr().add(dst.len());
+            let mut opaque = kernel(src.as_ptr(), out, pixels / BLOCK);
+            if !pixels.is_multiple_of(BLOCK) {
+                let last = pixels - BLOCK;
+                opaque &= kernel(src.as_ptr().add(last * CHANNELS), out.add(last * 4), 1);
+            }
+            dst.set_len(end);
+            Some(opaque)
+        }
+    }
+
+    unsafe fn convert<T, const CHANNELS: usize>(
+        src: &[T],
         kernel: unsafe extern "C" fn(*const T, *mut u8, usize),
     ) -> Option<Vec<u8>> {
-        let pixels = src.len() / channels;
-        if pixels < 64 || !src.len().is_multiple_of(channels) {
-            return None;
-        }
-        let len = pixels.checked_mul(4)?;
-        if len > isize::MAX as usize {
-            return None;
-        }
-        let mut out = Vec::with_capacity(len);
-        // SAFETY: input and output are disjoint. A partial final group is
-        // covered by the last 16 pixels, overlapping only identical writes.
-        // No load or store crosses a slice boundary, even at a page edge.
+        let mut dst = Vec::new();
+        // SAFETY: all straight expansion leaves process 16 pixels.
         unsafe {
-            kernel(src.as_ptr(), out.as_mut_ptr(), pixels / 16);
-            if !pixels.is_multiple_of(16) {
-                let last = src.as_ptr().add((pixels - 16) * channels);
-                kernel(last, out.as_mut_ptr().add(len - 64), 1);
-            }
-            out.set_len(len);
+            run::<_, CHANNELS, 16>(src, &mut dst, false, |s, d, n| {
+                kernel(s, d, n);
+                true
+            })?;
         }
-        Some(out)
+        Some(dst)
     }
 
     #[cfg(ignite_native_x86)]
@@ -201,27 +211,25 @@ mod ffi {
             1 => scorch_png_index1,
             2 => scorch_png_index2,
             4 => scorch_png_index4,
-            8 if palette.len() <= 24 => scorch_png_small,
+            8 if palette.len() <= crate::decisions::SMALL_PALETTE => scorch_png_small,
             8 => scorch_png_index8,
             _ => return None,
         };
-        if width < 8 || palette.is_empty() || palette.len() > 1 << depth {
+        let len = super::blood::indexed_size(input.len(), width, depth, palette.len()) as usize;
+        if len == 0 {
+            return None;
+        }
+        let mut out = vec![0; len];
+        let width = super::blood::spans(input, width, depth, palette, &mut out) as usize;
+        if width < 8 {
             return None;
         }
         let stride = width.checked_mul(depth)?.div_ceil(8);
-        if input.is_empty() || !input.len().is_multiple_of(stride) {
-            return None;
-        }
         let row = width.checked_mul(4)?;
-        let len = row.checked_mul(input.len() / stride)?;
-        if len > 32 * 1024 * 1024 {
-            return None;
-        }
         let mut table = [0u32; 256];
         table[..palette.len()].copy_from_slice(palette);
-        let mut out = vec![0; len];
         let blocks = width / 8;
-        let mask = u8::MAX >> (8 - depth);
+
         for (src, dst) in input.chunks_exact(stride).zip(out.chunks_exact_mut(row)) {
             // SAFETY: AVX2 checked by the caller. Each group reads depth
             // bytes and writes 32. Indices are zero-extended bytes into a
@@ -230,22 +238,13 @@ mod ffi {
             if max as usize >= palette.len() {
                 return None;
             }
-            for x in blocks * 8..width {
-                let bit = x * depth;
-                let shift = 8 - depth - bit % 8;
-                let index = (src[bit / 8] >> shift) & mask;
-                let color = palette.get(usize::from(index))?;
-                dst[x * 4..x * 4 + 4].copy_from_slice(&color.to_le_bytes());
-            }
+            // Blood already filled the partial groups in one call per image.
         }
         Some(out)
     }
 
-    pub(super) fn rgb_in_place(data: &mut Vec<u8>) -> bool {
-        let pixels = data.len() / 3;
-        if !data.len().is_multiple_of(3) || pixels < 64 || pixels > data.capacity() / 4 {
-            return false;
-        }
+    pub(super) fn rgb_in_place(data: &mut Vec<u8>, len: usize) -> bool {
+        let pixels = len / 4;
         // SAFETY: dispatch checked the ISA. Only the first 3*n bytes are read.
         // The backwards kernel initializes all 4*n bytes in this allocation.
         unsafe {
@@ -256,86 +255,37 @@ mod ffi {
     }
 
     pub(super) fn expand(input: Decoded<'_>) -> Option<Vec<u8>> {
-        if !super::supported() {
-            return None;
-        }
         // SAFETY: the variant fixes both the component type and the number
         // of channels each assembly entry consumes per pixel.
         unsafe {
             match input {
-                Decoded::L8(s) => convert(s, 1, scorch_expand_l8),
-                Decoded::La8(s) => convert(s, 2, scorch_expand_la8),
-                Decoded::Rgb8(s) => convert(s, 3, scorch_expand_rgb),
-                Decoded::L16(s) => convert(s, 1, scorch_expand_l16),
-                Decoded::La16(s) => convert(s, 2, scorch_expand_la16),
-                Decoded::Rgb16(s) => convert(s, 3, scorch_expand_rgb16),
-                Decoded::Rgba16(s) => convert(s, 4, scorch_expand_rgba16),
+                Decoded::L8(s) => convert::<_, 1>(s, scorch_expand_l8),
+                Decoded::La8(s) => convert::<_, 2>(s, scorch_expand_la8),
+                Decoded::Rgb8(s) => convert::<_, 3>(s, scorch_expand_rgb),
+                Decoded::L16(s) => convert::<_, 1>(s, scorch_expand_l16),
+                Decoded::La16(s) => convert::<_, 2>(s, scorch_expand_la16),
+                Decoded::Rgb16(s) => convert::<_, 3>(s, scorch_expand_rgb16),
+                Decoded::Rgba16(s) => convert::<_, 4>(s, scorch_expand_rgba16),
             }
-        }
-    }
-
-    // SAFETY: the selected leaf must consume 32 source elements and
-    // initialize 64 output bytes per block, returning 1 for opaque pixels.
-    unsafe fn luma<T>(
-        src: &[T],
-        kernel: unsafe extern "C" fn(*const T, *mut u8, usize) -> i32,
-    ) -> Option<(Vec<u8>, bool)> {
-        if src.len() < 128 || !src.len().is_multiple_of(2) {
-            return None;
-        }
-        let len = src.len().checked_mul(2)?;
-        let mut out = Vec::new();
-        out.try_reserve_exact(len).ok()?;
-        // SAFETY: each call writes within reserved storage. Overlap the last
-        // 16 pixels for tails. Repeated pixels have identical color and alpha.
-        unsafe {
-            let mut opaque = kernel(src.as_ptr(), out.as_mut_ptr(), src.len() / 32) != 0;
-            if !src.len().is_multiple_of(32) {
-                let last = src.as_ptr().add(src.len() - 32);
-                opaque &= kernel(last, out.as_mut_ptr().add(len - 64), 1) != 0;
-            }
-            out.set_len(len);
-            Some((out, opaque))
         }
     }
 
     pub(super) fn decode_luma(input: Decoded<'_>) -> Option<(Vec<u8>, bool)> {
-        if !super::supported() {
-            return None;
-        }
-        // SAFETY: CPU support is verified and both layouts have two channels.
-        unsafe {
+        let mut out = Vec::new();
+        // SAFETY: dispatch verified the ISA. Both leaves consume two
+        // components per pixel and produce sixteen pixels per block.
+        let opaque = unsafe {
             match input {
-                Decoded::La8(s) => luma(s, scorch_decode_la8),
-                Decoded::La16(s) => luma(s, scorch_decode_la16),
+                Decoded::La8(s) => {
+                    run::<_, 2, 16>(s, &mut out, true, |s, d, n| scorch_decode_la8(s, d, n) != 0)
+                }
+                Decoded::La16(s) => run::<_, 2, 16>(s, &mut out, true, |s, d, n| {
+                    scorch_decode_la16(s, d, n) != 0
+                }),
                 _ => None,
-            }
-        }
-    }
-
-    // Each leaf consumes 32 channels and initializes 32 bytes per block.
-    unsafe fn append<T>(
-        src: &[T],
-        dst: &mut Vec<u8>,
-        kernel: unsafe extern "C" fn(*const T, *mut u8, usize) -> i32,
-    ) -> Option<bool> {
-        let n = src.len();
-        if n < 128 || !n.is_multiple_of(4) || !super::supported() {
-            return None;
-        }
-        let end = dst.len().checked_add(n)?;
-        dst.try_reserve(n).ok()?;
-        // SAFETY: src is disjoint from dst. The last complete vector may
-        // overlap previous output, but never the existing prefix or end.
-        unsafe {
-            let out = dst.as_mut_ptr().add(dst.len());
-            let mut opaque = kernel(src.as_ptr(), out, n / 32) != 0;
-            if !n.is_multiple_of(32) {
-                opaque &= kernel(src.as_ptr().add(n - 32), out.add(n - 32), 1) != 0;
-            }
-            dst.set_len(end);
-            Some(opaque)
-        }
+            }?
+        };
+        Some((out, opaque))
     }
 
     pub(super) fn copy_rect(
@@ -346,19 +296,6 @@ mod ffi {
         src_stride: usize,
         dst_stride: usize,
     ) -> bool {
-        if rows < 4 || !(32..=128).contains(&row) || !super::supported() {
-            return false;
-        }
-        let fits = |stride: usize, len: usize| {
-            stride >= row
-                && (rows - 1)
-                    .checked_mul(stride)
-                    .and_then(|n| n.checked_add(row))
-                    .is_some_and(|n| n <= len)
-        };
-        if !fits(src_stride, src.len()) || !fits(dst_stride, dst.len()) {
-            return false;
-        }
         // SAFETY: both strided ranges fit, the slices are disjoint and each
         // row is covered by one to four vectors wholly inside the rectangle.
         unsafe {
@@ -374,19 +311,13 @@ mod ffi {
         true
     }
 
-    pub(super) fn pack(src: &[u8], row: usize, rows: usize, stride: usize) -> Option<Vec<u8>> {
-        if rows < 4 || stride < row || !(32..=256).contains(&row) || !super::supported() {
-            return None;
-        }
-        // Narrow rows at identical page offsets lost to memcpy on Zen 3.
-        if row < 128 && stride.is_multiple_of(4096) {
-            return None;
-        }
-        let last = (rows - 1).checked_mul(stride)?.checked_add(row)?;
-        if last > src.len() {
-            return None;
-        }
-        let len = row.checked_mul(rows)?;
+    pub(super) fn pack(
+        src: &[u8],
+        row: usize,
+        rows: usize,
+        stride: usize,
+        len: usize,
+    ) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         out.try_reserve_exact(len).ok()?;
         // SAFETY: every source row fits, and the disjoint output is written
@@ -405,51 +336,39 @@ mod ffi {
 
     pub(super) fn append_rgba8(src: &[u8], dst: &mut Vec<u8>) -> Option<bool> {
         // SAFETY: the leaf handles eight RGBA8 pixels per block.
-        unsafe { append(src, dst, scorch_append_rgba8) }
+        unsafe { run::<_, 4, 8>(src, dst, true, |s, d, n| scorch_append_rgba8(s, d, n) != 0) }
     }
 
     pub(super) fn decode_rgba16(src: &[u16]) -> Option<(Vec<u8>, bool)> {
         let mut out = Vec::new();
         // SAFETY: the leaf consumes eight RGBA16 pixels per block.
-        let opaque = unsafe { append(src, &mut out, scorch_decode_rgba16)? };
+        let opaque = unsafe {
+            run::<_, 4, 8>(src, &mut out, true, |s, d, n| {
+                scorch_decode_rgba16(s, d, n) != 0
+            })?
+        };
         Some((out, opaque))
     }
 
-    pub(super) fn half(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
-        // Keep the half-pixel centers exact in the reference f32 sampler.
-        if !(8..=8_388_608).contains(&width) || !(1..=8_388_608).contains(&height) {
-            return None;
-        }
-        let len = width.checked_mul(height)?.checked_mul(4)?;
-        if len.checked_mul(4)? != src.len() || !super::supported() {
-            return None;
-        }
+    pub(super) fn scale(
+        src: &[u8],
+        width: usize,
+        height: usize,
+        len: usize,
+        half: bool,
+    ) -> Option<Vec<u8>> {
         let mut out = Vec::new();
         out.try_reserve_exact(len).ok()?;
-        // SAFETY: each pair of input rows covers 16 bytes per output pixel.
-        // The final eight-pixel store ends at the current output row's end.
+        // SAFETY: the scale plan verified the exact source extent and
+        // destination size, including the final eight-pixel vector.
         unsafe {
-            scorch_half_rgba(src.as_ptr(), out.as_mut_ptr(), width, height);
+            let kernel = if half {
+                scorch_half_rgba
+            } else {
+                scorch_scale2_rgba
+            };
+            kernel(src.as_ptr(), out.as_mut_ptr(), width, height);
             out.set_len(len);
-        }
-        Some(out)
-    }
-
-    pub(super) fn scale2(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
-        let len = width.checked_mul(height)?.checked_mul(4)?;
-        if width < 8 || height == 0 || len != src.len() || len > 64 * 1024 * 1024 {
-            return None;
-        }
-        if !super::supported() {
-            return None;
-        }
-        let mut out = Vec::new();
-        out.try_reserve_exact(len * 4).ok()?;
-        // SAFETY: input contains width * height complete RGBA pixels. Each
-        // source pixel initializes four disjoint output pixels, including tails.
-        unsafe {
-            scorch_scale2_rgba(src.as_ptr(), out.as_mut_ptr(), width, height);
-            out.set_len(len * 4);
         }
         Some(out)
     }
@@ -470,37 +389,21 @@ mod ffi {
 /// Restore and compact complete tagged RGBA8 PNG rows. Reject invalid
 /// layouts and unknown filter tags before modifying any byte.
 pub fn png_rows_rgba8(data: &mut Vec<u8>, stride: usize) -> bool {
-    #[cfg(ignite_blood)]
-    if !crate::avx2_available() {
-        return blood::png_rows(data, stride);
-    }
     #[cfg(ignite_native_x86)]
-    {
-        if !crate::avx2_available() || stride == 0 || !stride.is_multiple_of(4) {
-            return false;
-        }
-        // A nonzero multiple of four always has room for one tag.
-        let row = stride + 1;
-        if data.is_empty()
-            || !data.len().is_multiple_of(row)
-            || data.chunks_exact(row).any(|line| line[0] > 4)
-        {
+    if crate::avx2_available() {
+        let rows = blood::checked_rows(data, stride) as usize;
+        if rows == 0 {
             return false;
         }
         ffi::png_rows(data, stride);
-        data.truncate(data.len() / row * stride);
-        true
+        data.truncate(rows * stride);
+        return true;
     }
-    #[cfg(not(ignite_native_x86))]
-    {
-        let _ = (data, stride);
-        false
-    }
+    blood::png_rows(data, stride)
 }
 
 /// Expand MSB-first packed rows using a premultiplied little-endian RGBA table.
 pub fn indexed_png(input: &[u8], width: usize, depth: usize, palette: &[u32]) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
     if !crate::avx2_available() {
         return blood::indexed(input, width, depth, palette);
     }
@@ -513,67 +416,64 @@ pub fn indexed_png(input: &[u8], width: usize, depth: usize, palette: &[u32]) ->
     None
 }
 
+// A decoder that returns None has written no bytes. Retry in Blood, whose
+// validation accepts complete images below the assembly size threshold.
+macro_rules! decode {
+    ($kernel:ident($($arg:ident),+), $portable:expr $(,)?) => {{
+        #[cfg(any(ignite_native_neon, ignite_native_x86))]
+        if supported() {
+            if let Some(result) = ffi::$kernel($($arg),+) {
+                return Some(result);
+            }
+        }
+        { $portable }
+    }};
+}
+
+// Route each operation once. If a native kernel rejects its input, keep
+// its result. Only select Blood when the host lacks the instruction set.
+macro_rules! dispatch {
+    ($kernel:ident($($arg:ident),+), $portable:expr $(,)?) => {{
+        #[cfg(any(ignite_native_neon, ignite_native_x86))]
+        if supported() {
+            return ffi::$kernel($($arg),+);
+        }
+        { $portable }
+    }};
+}
+
 /// Expand a packed RGB prefix into spare capacity. False leaves it untouched.
 pub fn rgb_in_place(data: &mut Vec<u8>) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::rgb_in_place(data);
+    let len = geometry::rgb(data.len(), data.capacity());
+    if len == 0 {
+        return false;
     }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return supported() && ffi::rgb_in_place(data);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = data;
-        false
-    }
+    dispatch!(rgb_in_place(data, len), blood::rgb_in_place(data, len))
 }
 
 /// Produce an opaque RGBA surface without zero filling or a second pass.
 pub fn solid_svg(width: u32, height: u32, rgba: [u8; 4]) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::fill(width, height, rgba);
+    let len = geometry::svg(width, height, rgba[3]);
+    if len == 0 {
+        return None;
     }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    if rgba[3] == 255 && width <= 5000 && height <= 5000 && supported() {
-        let len = width as usize * height as usize * 4;
-        if len >= 32 {
-            return ffi::svg_fill(len, rgba);
-        }
-    }
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    let _ = (width, height, rgba);
-    None
+    dispatch!(svg_fill(len, rgba), blood::fill(len, rgba))
 }
 
 /// A conservative WebRender hint. Unknown or malformed data keeps blending.
 pub fn svg_opaque(data: &[u8]) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return data.len() >= 32 && blood::opaque(data);
+    if data.len() < 32 || !data.len().is_multiple_of(4) {
+        return false;
     }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    if data.len() >= 32 && data.len().is_multiple_of(4) && supported() {
-        return ffi::svg_opaque(data);
-    }
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    let _ = data;
-    false
+    dispatch!(svg_opaque(data), blood::opaque(data))
 }
 
 /// Return false without modifying the slice if native conversion is unavailable.
 pub fn transform(blocks: &mut [[u8; 32]], op: Transform) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::transform(blocks.as_flattened_mut(), Some(op)).is_some();
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::transform(blocks, op);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (blocks, op);
-        false
-    }
+    dispatch!(
+        transform(blocks, op),
+        blood::transform(blocks.as_flattened_mut(), Some(op)).is_some()
+    )
 }
 
 pub fn swap(blocks: &mut [[u8; 32]]) -> bool {
@@ -582,32 +482,18 @@ pub fn swap(blocks: &mut [[u8; 32]]) -> bool {
 
 /// Convert to straight RGBA8, or defer to the decoder.
 pub fn expand(input: Decoded<'_>) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::expand(input, false).map(|(out, _)| out);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::expand(input);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = input;
-        None
-    }
+    decode!(
+        expand(input),
+        blood::expand(input, false).map(|(out, _)| out)
+    )
 }
 
 /// Expand each RGBA pixel to two neighbors, or leave the destination untouched.
 pub fn duplicate(src: &[[u8; 32]], dst: &mut [[u8; 64]]) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::duplicate(src.as_flattened(), dst.as_flattened_mut());
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::duplicate(src, dst);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, dst);
-        false
-    }
+    dispatch!(
+        duplicate(src, dst),
+        blood::duplicate(src.as_flattened(), dst.as_flattened_mut())
+    )
 }
 
 #[cfg(ignite_native_neon)]
@@ -617,80 +503,47 @@ pub(crate) fn premultiply(blocks: &mut [[u8; 32]]) -> Option<bool> {
 
 /// Expand and premultiply LA8/LA16, returning the opacity of the entire image.
 pub fn decode_luma(input: Decoded<'_>) -> Option<(Vec<u8>, bool)> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return match input {
+    decode!(
+        decode_luma(input),
+        match input {
             Decoded::La8(_) | Decoded::La16(_) => blood::expand(input, true),
             _ => None,
-        };
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::decode_luma(input);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = input;
-        None
-    }
+        }
+    )
 }
 
 /// Nearest reduction from twice the supplied output width and height.
 pub fn half_rgba(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::scale(src, width, height, true);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::half(src, width, height);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, width, height);
-        None
-    }
+    scale(src, width, height, true)
 }
 
 /// Nearest-neighbor expansion of a complete tightly packed RGBA8 image.
 pub fn scale2(src: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::scale(src, width, height, false);
+    scale(src, width, height, false)
+}
+
+fn scale(src: &[u8], width: usize, height: usize, half: bool) -> Option<Vec<u8>> {
+    let len = geometry::scale(src.len(), width, height, half);
+    if len == 0 {
+        return None;
     }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::scale2(src, width, height);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, width, height);
-        None
-    }
+    dispatch!(
+        scale(src, width, height, len, half),
+        blood::scale(src, width, len, half)
+    )
 }
 
 /// Append premultiplied pixels. On fallback the destination is unchanged.
 pub fn append_rgba8(src: &[u8], dst: &mut Vec<u8>) -> Option<bool> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::append(src, dst);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::append_rgba8(src, dst);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, dst);
-        None
-    }
+    decode!(append_rgba8(src, dst), blood::append(src, dst))
 }
 
 /// Round to RGBA8 before applying alpha, matching the two-pass conversion.
 pub fn decode_rgba16(src: &[u16]) -> Option<(Vec<u8>, bool)> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::expand(Decoded::Rgba16(src), true);
-    }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::decode_rgba16(src);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = src;
-        None
-    }
+    decode!(
+        decode_rgba16(src),
+        blood::expand(Decoded::Rgba16(src), true)
+    )
 }
 
 /// Copy a short rectangle between independently padded surfaces.
@@ -703,59 +556,37 @@ pub fn copy_rect(
     src_stride: usize,
     dst_stride: usize,
 ) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return rows >= 4
-            && (32..=128).contains(&row)
-            && blood::copy(src, dst, row, rows, src_stride, dst_stride);
+    if !geometry::copy(src.len(), dst.len(), row, rows, src_stride, dst_stride) {
+        return false;
     }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::copy_rect(src, dst, row, rows, src_stride, dst_stride);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, dst, row, rows, src_stride, dst_stride);
-        false
-    }
+    dispatch!(
+        copy_rect(src, dst, row, rows, src_stride, dst_stride),
+        blood::copy(src, dst, row, rows, src_stride, dst_stride)
+    )
 }
 
 /// Pack a rectangle starting at the first source byte. Sizes are in bytes.
 pub fn pack_rows(src: &[u8], row: usize, rows: usize, stride: usize) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        return blood::pack(src, row, rows, stride);
+    let len = geometry::pack(src.len(), row, rows, stride);
+    if len == 0 {
+        return None;
     }
-    #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    return ffi::pack(src, row, rows, stride);
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    {
-        let _ = (src, row, rows, stride);
-        None
-    }
+    dispatch!(
+        pack(src, row, rows, stride, len),
+        blood::pack(src, row, rows, stride, len)
+    )
 }
 
 /// Swap complete RGBA rows without overlapping a previously swapped tail.
 pub fn flip_rgba8(bytes: &mut [u8], width: u32, height: u32) -> bool {
-    #[cfg(ignite_blood)]
-    if !supported() {
-        let stride = width as usize * 4;
-        return width >= 8
-            && height >= 2
-            && stride.checked_mul(height as usize) == Some(bytes.len())
-            && blood::flip(bytes, stride);
+    let stride = geometry::flip(bytes.len(), width, height);
+    if stride == 0 {
+        return false;
     }
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    {
-        let stride = u64::from(width) * 4;
-        if width >= 8
-            && height >= 2
-            && stride.checked_mul(u64::from(height)) == Some(bytes.len() as u64)
-            && supported()
-        {
-            ffi::flip(bytes, stride as usize, height as usize);
-            return true;
-        }
+    if supported() {
+        ffi::flip(bytes, stride, height as usize);
+        return true;
     }
-    #[cfg(not(any(ignite_native_neon, ignite_native_x86)))]
-    let _ = (bytes, width, height);
-    false
+    blood::flip(bytes, stride)
 }

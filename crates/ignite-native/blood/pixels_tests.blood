@@ -2,6 +2,10 @@
 namespace ignite.pixels
 
 test "conversion plans reject fractional pixels and overflowing allocations" {
+    assert portable_size(0, 0) == 0 && portable_size(1, 0) == 0
+    assert portable_size(1, 1) == 4 && portable_size(3, 2) == 0
+    assert portable_size(3, 3) == 4 && portable_size(4, 4) == 4
+    assert portable_size(std.u64.MAX, 1) == 0 && portable_size(5, 5) == 0
     assert expand_size(0, 0, false) == 0
     assert expand_size(320, 5, true) == 0
     assert expand_size(193, 3, false) == 0
@@ -129,4 +133,13 @@ test "narrowing precedes alpha association in LA and RGBA" (seed: u64, mut tape:
         assert (status == 2) == opaque(a)
         for i in 0..a.len() { assert a[i] == b[i] }
     }
+}
+
+test "in-place RGB growth rejects incomplete channels or insufficient capacity" {
+    assert rgb_size(192, 256) == 256
+    assert rgb_size(192, 255) == 0
+    assert rgb_size(193, 512) == 0
+    assert rgb_size(189, 512) == 0
+    assert rgb_size(std.u64.MAX, std.u64.MAX) == 0
+    assert rgb_size(195, 4096) == 260
 }

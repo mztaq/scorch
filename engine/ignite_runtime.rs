@@ -11,35 +11,64 @@ use net_traits::request::{Destination, Initiator, InternalRequest, ParserMetadat
 use scorch_shields::Guard;
 use servo_url::Host;
 
-pub fn priority(request: &Request, fallback: Priority) -> Priority {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    if !*ENABLED.get_or_init(|| flag("SCORCH_EXPERIMENTAL_GRAPH")) {
-        return fallback;
+// Preserve Servo's request and URL types at this boundary. Both consumers
+// use the same Blood-generated decision for each combination of metadata.
+pub(crate) fn fetch(request: &Request, scheme: &str) -> ignite_graph::Fetch {
+    ignite_graph::Fetch {
+        get: request.method == Method::GET,
+        body: request.body.is_some(),
+        keep_alive: request.keep_alive,
+        synchronous: request.synchronous,
+        internal: request.is_internal_request == InternalRequest::Yes,
+        navigation: matches!(request.mode, RequestMode::Navigate),
+        socket: matches!(request.mode, RequestMode::WebSocket { .. }),
+        web: matches!(scheme, "http" | "https"),
     }
-    let node = match request.destination {
-        Destination::Style => Node::Style,
-        Destination::Font => Node::Font,
-        Destination::Script => Node::Script,
-        Destination::Image => Node::Image,
-        _ => return fallback,
-    };
-    static PROOF: std::sync::Once = std::sync::Once::new();
-    PROOF.call_once(|| {
-        if flag("SCORCH_BENCH_POLICIES") {
-            eprintln!("Scorch Graph: ranked resource");
-        }
-    });
-    match ignite_graph::priority(
-        node,
-        request.parser_metadata == ParserMetadata::ParserInserted,
-        request.preload_id.is_some(),
-        request.initiator == Initiator::Prefetch,
-    ) {
+}
+
+// Keep Servo's enum conversion here. The Blood tables define both the
+// default priority and the effect of parser, preload and prefetch metadata.
+fn resource(request: &Request) -> Option<Node> {
+    match request.destination {
+        Destination::Style => Some(Node::Style),
+        Destination::Font => Some(Node::Font),
+        Destination::Script => Some(Node::Script),
+        Destination::Image => Some(Node::Image),
+        _ => None,
+    }
+}
+
+fn priority(rank: Rank) -> Priority {
+    match rank {
         Rank::Critical => Priority::Critical,
         Rank::High => Priority::High,
         Rank::Normal => Priority::Normal,
         Rank::Background => Priority::Background,
     }
+}
+
+pub fn rank(request: &Request) -> Option<Priority> {
+    let node = resource(request)?;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| flag("SCORCH_EXPERIMENTAL_GRAPH")) {
+        return Some(priority(ignite_graph::priority(node, false, false, false)));
+    }
+    Some(priority(ignite_graph::priority(
+        node,
+        request.parser_metadata == ParserMetadata::ParserInserted,
+        request.preload_id.is_some(),
+        request.initiator == Initiator::Prefetch,
+    )))
+}
+
+pub fn recall(request: &Request) -> Option<(u8, Priority, bool)> {
+    let (kind, rank, hinted) = ignite_graph::recall(
+        resource(request)?,
+        request.parser_metadata == ParserMetadata::ParserInserted,
+        request.preload_id.is_some(),
+        request.initiator == Initiator::Prefetch,
+    )?;
+    Some((kind, priority(rank), hinted))
 }
 
 fn flag(name: &str) -> bool {
@@ -56,20 +85,14 @@ pub fn memory_budget(private: bool) -> Option<ignite_memory::Budget> {
 /// Internal requests, user navigations and opaque/unknown sites keep Servo behavior.
 pub fn blocked(request: &Request) -> bool {
     let Some(guard) = Guard::configured() else { return false };
-    if request.method != Method::GET ||
-        request.body.is_some() || request.is_internal_request == InternalRequest::Yes ||
-        matches!(request.mode, RequestMode::Navigate | RequestMode::WebSocket { .. }) ||
-        !matches!(request.destination, Destination::Style | Destination::Image |
-            Destination::Script | Destination::Font)
-    {
-        return false;
-    }
+    if resource(request).is_none() { return false; }
     let Some(Site::Tuple { host: Host::Domain(site), .. }) =
         request.client.as_ref().and_then(|client| client.network_partition_key.as_ref())
     else { return false };
     let url = request.current_url();
+    if !fetch(request, url.scheme()).guard() { return false; }
     let Some(target) = url.host_str() else { return false };
-    if !matches!(url.scheme(), "http" | "https") || !guard.blocks(site, target) {
+    if !guard.blocks(site, target) {
         return false;
     }
     // Keep same-site resources even when a subdomain is on a block list.

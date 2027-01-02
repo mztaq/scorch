@@ -1,0 +1,4 @@
+Package {
+    name: "shell_codec"
+    src: "."
+}

@@ -10,64 +10,43 @@ pub struct Budget {
 
 impl Budget {
     pub fn for_cache(private: bool) -> Self {
-        #[cfg(ignite_blood)]
-        {
-            let (entries, variants, max_body) = ignite_native::portable::policies::budget(private);
-            Self {
-                entries,
-                variants,
-                max_body,
-            }
-        }
-        #[cfg(not(ignite_blood))]
+        let (entries, variants, max_body) = ignite_native::decisions::budget(private);
         Self {
-            entries: if private { 256 } else { 1024 },
-            variants: 8,
-            max_body: if private { 2 << 20 } else { 8 << 20 },
+            entries,
+            variants,
+            max_body,
         }
     }
 
     /// A retention policy for declared lengths. Unknown or compressed bodies
     /// are deliberately excluded because their decoded size is not bounded.
     pub fn admits(self, length: Option<u64>, encoded: bool) -> bool {
-        #[cfg(ignite_blood)]
-        {
-            ignite_native::portable::policies::admits(self.max_body, length, encoded)
-        }
-        #[cfg(not(ignite_blood))]
-        {
-            !encoded && length.is_some_and(|n| n <= self.max_body)
-        }
+        ignite_native::portable::policies::admits(self.max_body, length, encoded)
     }
 
     /// Return the oldest completed variant, never an entry with waiting readers.
     pub fn victim(self, mut complete: impl Iterator<Item = bool>) -> Option<usize> {
-        #[cfg(ignite_blood)]
-        {
-            // The browser has eight variants. Keep longer public iterators bounded too.
-            let mut flags = [0; 8];
-            let mut base = 0;
-            loop {
-                let mut len = 0;
-                for done in complete.by_ref().take(flags.len()) {
-                    flags[len] = u8::from(done);
-                    len += 1;
-                    // Avoid inspecting later resources after finding a completed one.
-                    if done {
-                        break;
-                    }
+        // The browser has eight variants. Keep longer public iterators bounded too.
+        let mut flags = [0; 8];
+        let mut base = 0;
+        loop {
+            let mut len = 0;
+            for done in complete.by_ref().take(flags.len()) {
+                flags[len] = u8::from(done);
+                len += 1;
+                // Avoid inspecting later resources after finding a completed one.
+                if done {
+                    break;
                 }
-                if let Some(i) = ignite_native::portable::policies::victim(&flags[..len]) {
-                    return Some(base + i);
-                }
-                if len < flags.len() {
-                    return None;
-                }
-                base += len;
             }
+            if let Some(i) = ignite_native::portable::policies::victim(&flags[..len]) {
+                return Some(base + i);
+            }
+            if len < flags.len() {
+                return None;
+            }
+            base += len;
         }
-        #[cfg(not(ignite_blood))]
-        complete.position(|done| done)
     }
 }
 

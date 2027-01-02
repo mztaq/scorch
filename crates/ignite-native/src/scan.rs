@@ -73,26 +73,25 @@ pub fn glyph_run(
     y: f32,
 ) -> Option<(i32, i32)> {
     // Even 16384 maximum advances stay within Servo's saturating Au range.
-    if !(32..=16384).contains(&words.len())
+    if !(1..=16384).contains(&words.len())
         || x.unsigned_abs() > 1 << 29
         || slots.len() < words.len()
     {
         return None;
     }
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    if crate::pixels::supported() {
+    if words.len() >= 32 && crate::pixels::supported() {
         let origin = (u64::from(y.to_bits()) << 32) | u64::from(x as u32);
         let run = ffi::glyphs(words, slots, origin);
         return (run != u64::MAX).then_some((run as i32, (run >> 32) as i32));
     }
-    let _ = y;
-    None
+    crate::portable::glyphs(words, slots, x, y)
 }
 
 /// Locate an HTML delimiter without reading past a network buffer.
 pub fn find(data: &[u8], needle: u8) -> Option<usize> {
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    if data.len() >= 16 && crate::pixels::supported() {
+    if data.len() >= crate::decisions::FIND_MIN && crate::pixels::supported() {
         let n = ffi::find(data, needle);
         return (n < data.len()).then_some(n);
     }
@@ -102,7 +101,7 @@ pub fn find(data: &[u8], needle: u8) -> Option<usize> {
 /// First HTML space character or '>'. Slash and '=' belong to unquoted values.
 pub fn html_end(data: &[u8]) -> Option<usize> {
     #[cfg(any(ignite_native_neon, ignite_native_x86))]
-    if data.len() >= 32 && crate::pixels::supported() {
+    if data.len() >= crate::decisions::HTML_MIN && crate::pixels::supported() {
         let n = ffi::html_end(data);
         return (n < data.len()).then_some(n);
     }
@@ -112,6 +111,9 @@ pub fn html_end(data: &[u8]) -> Option<usize> {
 /// Leave encoding declarations, BOMs and non-ASCII sheets to Stylo.
 /// The loader separately checks the transport encoding.
 pub fn ascii_css(data: &[u8]) -> Option<&str> {
+    if data.len() < 128 || !crate::pixels::supported() {
+        return crate::portable::ascii_css(data);
+    }
     if !crate::portable::css_candidate(data) {
         return None;
     }
@@ -143,6 +145,31 @@ pub fn strip_edges(a: &[u8], b: &[u8], stride: usize) -> Option<(usize, usize)> 
         return (packed != 0).then_some((packed as u32 as usize, (packed >> 32) as usize));
     }
     crate::portable::edges(a, b, stride)
+}
+
+/// Exact pixel bounds for two tightly packed RGBA frames, up to one megapixel.
+/// Returns None for identical frames. The right and bottom edges are exclusive.
+pub fn rgba_bounds(old: &[u8], new: &[u8], stride: usize) -> Option<[usize; 4]> {
+    assert!(old.len() == new.len() && old.len() <= 4 * 1_048_576);
+    assert!(stride > 0 && stride.is_multiple_of(4) && old.len().is_multiple_of(stride));
+    if !crate::pixels::supported() {
+        return crate::portable::rgba_bounds(old, new, stride);
+    }
+    // One bounded scan skips equal rows above and below a changed patch.
+    // The exclusive end might be exactly on a row boundary.
+    let (start, end) = changed_span(old, new)?;
+    let top = start / stride;
+    let bottom = end.div_ceil(stride);
+    let mut left = start % stride;
+    let mut right = end - (bottom - 1) * stride;
+    if bottom > top + 1 && (left >= 4 || right <= stride - 4) {
+        let rows = top * stride..bottom * stride;
+        (left, right) = strip_edges(&old[rows.clone()], &new[rows], stride)
+            .expect("the outer scan found a change");
+    }
+    let left = left / 4;
+    let right = right.div_ceil(4);
+    Some([left, top, right, bottom])
 }
 
 #[cfg(test)]
@@ -222,16 +249,14 @@ mod tests {
     #[test]
     fn css_never_borrows_non_ascii_or_encoding_declarations() {
         let mut data = [b'a'; 319];
-        if crate::pixels::supported() {
-            assert_eq!(ascii_css(&data), std::str::from_utf8(&data).ok());
-        }
+        assert_eq!(ascii_css(&data), std::str::from_utf8(&data).ok());
         for i in 0..data.len() {
             data[i] = 0x80;
             assert_eq!(ascii_css(&data), None);
             data[i] = b'a';
         }
         data[..8].copy_from_slice(b"@media  ");
-        assert_eq!(ascii_css(&data).is_some(), crate::pixels::supported());
+        assert!(ascii_css(&data).is_some());
         data[..8].copy_from_slice(b"@ChArSeT");
         assert_eq!(ascii_css(&data), None);
         data[..8].copy_from_slice(b"@charset");

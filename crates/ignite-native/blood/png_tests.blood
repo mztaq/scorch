@@ -43,6 +43,7 @@ test "every filter restores mixed rows, including byte wraparound" (seed: u64, m
         }
     }
     let end = input.len() - 1
+    assert rows_for_assembly(input[1..end], stride) == rows
     assert restore(mut input[1..end], stride) == raw.len()
     assert input[0] == 239 && input[end] == 239
     for i in 0..raw.len() { assert input[i + 1] == raw[i] }
@@ -65,6 +66,7 @@ test "a bad final filter rejects the whole image before any compaction" {
     data[9] = 1
     for tag in 5..256 {
         data[18] = tag.to_u8()
+        assert rows_for_assembly(data, 8) == 0
         assert restore(mut data, 8) == 0
         assert data[0] == 4 && data[9] == 1 && data[18].to_u64() == tag
         for i in 0..data.len() {
@@ -109,6 +111,11 @@ test "packed indices restart at the high bit of every padded row" (seed: u64, mu
         for i in 0..source.len() { source[i] = tape.pick(256).to_u8() }
         let output = Vec.filled<u8>(width * rows * 4, 0u8)
         assert indexed(source, width, depth, colors, mut output)
+        let split = Vec.filled<u8>(output.len() + 2, 37u8)
+        let end = split.len() - 1
+        let span = spans(source, width, depth, colors, mut split[1..end])
+        assert span == (if stride * 8 == width * depth { width * rows } else { width })
+        assert split[0] == 37 && split[end] == 37
         for y in 0..rows {
             let remaining = 0u64
             let packed = 0u64
@@ -124,6 +131,10 @@ test "packed indices restart at the high bit of every padded row" (seed: u64, mu
                 remaining = remaining - depth
                 let offset = (y * width + x) * 4
                 assert std.bytes.load_u32_le(output, offset) == colors[index]
+                // Assembly owns complete groups. Blood writes only the tail.
+                let pos = (y * width + x) % span
+                let expected = if pos / 8 < span / 8 { 0x25252525u32 } else { colors[index] }
+                assert std.bytes.load_u32_le(split, offset + 1) == expected
             }
             assert next == (y + 1) * stride
         }
@@ -139,6 +150,109 @@ test "unused padding never reads a nonexistent color" {
     assert indexed(input, 9, 1, palette, mut out)
     for i in 0..18 { assert std.bytes.load_u32_le(out, i * 4) == palette[0] }
     assert !indexed(input, 9, 1, palette, mut out[0..71])
+    assert spans(input, 9, 1, palette, mut out) == 9
+    assert spans(input, 9, 1, palette, mut out[0..71]) == 0
+    assert spans(input, std.u64.MAX, 1, palette, mut out) == 0
     input[3] = 255
+    assert spans(input, 9, 1, palette, mut out) == 0
     assert !indexed(input, 9, 1, palette, mut out)
+}
+
+test "fused palette decode uses only visible alpha and rejects incomplete metadata" {
+    let rgb = [255u8, 255, 255, 50, 100, 150]
+    let out = Vec.filled<u8>(36, 0u8)
+    assert plan(2, 9, 1, 6, 1) == 36
+    assert plan(2, 9, 1, 5, 1) == 0
+    assert plan(2, 9, 1, 6, 3) == 0
+    assert plan(2, 9, 1, std.u64.MAX, 0) == 0
+    assert decode([255u8, 128], 9, 1, rgb, [0u8], mut out) == 2
+    for i in 0..9 { assert std.bytes.load_u32_le(out, i * 4) == 0xff966432 }
+    assert decode([255u8, 0], 9, 1, rgb, [128u8], mut out) == 1
+    assert std.bytes.load_u32_le(out, 32) == 0x80808080
+    assert decode([255u8, 0], 9, 1, rgb, [], mut out) == 2
+    assert decode([255u8, 0], 9, 1, rgb[0..3], [], mut out) == 0
+    assert decode([255u8, 0], 9, 1, rgb[0..5], [], mut out) == 0
+    assert decode([255u8, 0], 9, 1, rgb, [1u8, 2, 3], mut out) == 0
+    assert decode([255u8, 0], 9, 1, rgb, [], mut out[0..35]) == 0
+}
+
+test "assembly tails reject a missing color in either half of a pair or the final pixel" {
+    let palette = [0x80402010u32]
+    for depth in [1u64, 2u64, 4u64, 8u64] {
+        for tail in 1..8 {
+            let width = 8 + tail
+            let input = Vec.filled<u8>((width * depth + 7) / 8, 0u8)
+            let out = Vec.filled<u8>(width * 4, 0u8)
+            assert spans(input, width, depth, palette, mut out) == width
+            for pixel in 8..width {
+                let bit = pixel * depth
+                input[bit / 8] = (128u64 >> (bit % 8)).to_u8()
+                assert spans(input, width, depth, palette, mut out) == 0
+                input[bit / 8] = 0
+            }
+        }
+    }
+}
+
+test "PNG routing limits packed formats and sizes before allocation" {
+    let h = Vec.filled<u8>(29, 0)
+    assert probe(h.view_of()) == FORMAT
+    h[0] = 137
+    let header = "PNG\r\n\x1a\n\0\0\0\rIHDR"
+    for i in 0..header.len() { h[i+1] = header.byte(i) }
+    h[19] = 8
+    h[23] = 8
+    h[24] = 8
+    h[25] = 2
+    assert probe(h.view_of()) == RGB
+    h[25] = 3
+    for depth in [1u8, 2, 4, 8] {
+        h[24] = depth
+        assert probe(h.view_of()) == INDEXED
+    }
+    h[24] = 3
+    assert probe(h.view_of()) == FORMAT
+    h[24] = 8
+    h[28] = 1
+    assert probe(h.view_of()) == INTERLACED
+    h[28] = 0
+    h[16] = 255
+    assert probe(h.view_of()) == FALLBACK
+    h[16] = 0
+    h[18] = 64
+    h[19] = 0
+    h[22] = 2
+    h[23] = 0
+    assert probe(h.view_of()) == INDEXED
+    h[23] = 1
+    assert probe(h.view_of()) == FALLBACK
+}
+
+test "RGBA admission requires a complete bounded stream with known chunk semantics" {
+    let stream = std.bytes.Bytes.new()
+    stream.push_str("xPNG\r\n\x1a\n")
+    stream.push_str("\0\0\0\rIHDR")
+    stream.push_str("\0\0\0\x08\0\0\0\x08\x08\x06\0\0\0....")
+    stream.push_str("\0\0\0\0tEXt....")
+    stream.push_str("\0\0\0\0IDAT....")
+    stream.push_str("\0\0\0\0IEND....")
+    let bytes = Vec.filled<u8>(stream.len(), 0)
+    let _ = std.slice.copy_bytes(mut bytes.view_of_mut(), stream.view_of())
+    bytes[0] = 137
+    let raw = bytes.view_of()
+    assert probe(raw) == 264
+    for i in 0..raw.len { assert probe(raw[0..i]) < 256 }
+    let buf = Vec.filled<u8>(raw.len, 0)
+    let _ = std.slice.copy_bytes(mut buf.view_of_mut(), raw)
+    for tag in ["acTL", "eXIf", "tRNS", "zzZZ", "IHDR"] {
+        for i in 0..4 { buf[37+i] = tag.byte(i) }
+        assert probe(buf.view_of()) == FALLBACK
+    }
+    for i in 0..4 { buf[37+i] = "iTXt".byte(i) }
+    assert probe(buf.view_of()) == 264
+    buf[33] = 255
+    assert probe(buf.view_of()) == FALLBACK
+    buf[33] = 0
+    buf.push(0)
+    assert probe(buf.view_of()) == FALLBACK
 }

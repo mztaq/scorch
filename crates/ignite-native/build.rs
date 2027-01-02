@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn run(command: &mut Command) {
-    let status = command.status().expect("start native tool");
+    let status = command.status().unwrap_or_else(|err| {
+        panic!("cannot start {command:?}: {err}. Blood 0.0.28 or SCORCH_BLOOD_BUNDLE is required")
+    });
     assert!(status.success(), "native tool failed: {command:?}");
 }
 
@@ -25,50 +27,99 @@ fn tool(variable: &str, default: &str, windows: bool) -> OsString {
 }
 
 fn main() {
-    for cfg in ["ignite_native_x86", "ignite_native_neon"] {
+    for cfg in ["ignite_native_x86", "ignite_native_neon", "ignite_storage"] {
         println!("cargo:rustc-check-cfg=cfg({cfg})");
     }
     for variable in ["CC", "AR", "LLVM_PATH", "IGNITE_CC", "IGNITE_AR"] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
-    let source =
-        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../benchmarks/native");
-    for file in ["count_x86_64.S", "count_aarch64.S"] {
-        println!("cargo:rerun-if-changed={}", source.join(file).display());
+    for path in [
+        "platforms.txt",
+        "blood",
+        "bindings",
+        "../scorch-ui/codec",
+        "../scorch-ui/assets",
+        "src/storage.rs",
+        "../workspace.blood",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
     }
-    println!("cargo:rerun-if-changed=src/premultiply_x86_64.S");
-    println!("cargo:rerun-if-changed=src/pixels_x86_64.S");
-    println!("cargo:rerun-if-changed=src/pixels_aarch64.S");
-    println!("cargo:rerun-if-changed=src/scan_x86_64.S");
-    println!("cargo:rerun-if-changed=src/scan_aarch64.S");
     let target = env::var("TARGET").unwrap();
-    let host = env::var("HOST").unwrap();
-    build_blood(&target, &host);
-    let windows = target == "x86_64-pc-windows-msvc";
-    let x86 = windows
-        || matches!(
-            target.as_str(),
-            "x86_64-unknown-linux-gnu" | "x86_64-apple-darwin"
+    let native = target == env::var("HOST").unwrap();
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    println!("cargo:rerun-if-env-changed=SCORCH_BLOOD");
+    println!("cargo:rerun-if-env-changed=SCORCH_BLOOD_BUNDLE");
+    println!("cargo:rerun-if-env-changed=PATH");
+    assert!(matches!(env::var("SCORCH_BLOOD").as_deref(), Err(env::VarError::NotPresent) | Ok("1")),
+        "Blood is required. Unset SCORCH_BLOOD and install Blood 0.0.28 or set SCORCH_BLOOD_BUNDLE.");
+    let mut matrix = include_str!("platforms.txt").lines();
+    let abi = matrix.next().unwrap();
+    let Some(line) = matrix.find(|line| line.split_whitespace().next() == Some(&target)) else {
+        panic!("unsupported Blood target {target}");
+    };
+    let fields: Vec<_> = line.split_whitespace().collect();
+    let [_, _, cfg, archive, shared, sources @ ..] = fields.as_slice() else {
+        panic!("invalid Blood platform matrix");
+    };
+    if let Some(dir) = env::var_os("SCORCH_BLOOD_BUNDLE") {
+        let dir = PathBuf::from(dir);
+        assert!(dir.is_absolute(), "expected an absolute Blood bundle path");
+        println!("cargo:rerun-if-changed={}", dir.display());
+        for (file, expected) in [("target.txt", target.as_str()), ("abi.txt", abi)] {
+            let value =
+                std::fs::read_to_string(dir.join(file)).expect("read Blood bundle metadata");
+            assert_eq!(value.trim(), expected, "incompatible Blood bundle {file}");
+        }
+        let present = |name: &str| name != "-" && dir.join(name).is_file();
+        let (has_static, has_shared) = (present(archive), present(shared));
+        assert_ne!(
+            has_static, has_shared,
+            "expected exactly one matching Blood library"
         );
-    let neon = target == "aarch64-apple-darwin";
-    // Only the reviewed native ABI/toolchain combinations are enabled.
-    // Cross-builds still use Rust.
-    if env::var_os("CARGO_FEATURE_NATIVE_ASM").is_none() || (!x86 && !neon) || target != host {
-        return;
+        std::fs::copy(dir.join("ignite.rs"), out.join("ignite.rs")).expect("read Blood bindings");
+        // Windows bindings import the named DLL directly.
+        if !shared.ends_with(".dll") {
+            let kind = if has_static { "static" } else { "dylib" };
+            println!("cargo:rustc-link-search=native={}", dir.display());
+            println!("cargo:rustc-link-lib={kind}=ignite_blood");
+        }
+    } else {
+        assert!(
+            native && *archive != "-",
+            "this target requires SCORCH_BLOOD_BUNDLE"
+        );
+        run(Command::new("blood")
+            .current_dir("..")
+            .args([
+                "run",
+                "--offline",
+                "bindings.main",
+                "--",
+                "--compile",
+                &target,
+            ])
+            .arg(&out)
+            .arg("static"));
+        println!("cargo:rustc-link-search=native={}", out.display());
+        println!("cargo:rustc-link-lib=static=ignite_blood");
+    }
+    // The Blood static archive delegates the toolkit loader to the final link.
+    if target.ends_with("-linux-gnu") {
+        println!("cargo:rustc-link-lib=dl");
     }
 
-    let cc = if windows {
-        tool("IGNITE_CC", "clang", true)
+    if !native || sources.is_empty() || env::var_os("CARGO_FEATURE_NATIVE_ASM").is_none() {
+        return;
+    }
+    let windows = shared.ends_with(".dll");
+    let (cc, ar) = if windows {
+        (
+            tool("IGNITE_CC", "clang", true),
+            tool("IGNITE_AR", "llvm-lib", true),
+        )
     } else {
-        tool("CC", "cc", false)
+        (tool("CC", "cc", false), tool("AR", "ar", false))
     };
-    let ar = if windows {
-        tool("IGNITE_AR", "llvm-lib", true)
-    } else {
-        tool("AR", "ar", false)
-    };
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let asm = out.join("count_asm.o");
     let archive = out.join(if windows {
         "ignite_scan.lib"
     } else {
@@ -77,119 +128,34 @@ fn main() {
     if archive.exists() {
         std::fs::remove_file(&archive).expect("remove previous archive");
     }
-    let mut archive_command = Command::new(ar);
+    let mut command = Command::new(ar);
     if windows {
         let mut output = OsString::from("/OUT:");
         output.push(&archive);
-        archive_command.arg(output);
+        command.arg(output);
     } else {
-        archive_command.arg("crs").arg(&archive);
+        command.arg("crs").arg(&archive);
     }
-    let assemble = |input: PathBuf, output: &std::path::Path| {
-        let mut command = Command::new(&cc);
-        command.arg("-c");
-        if windows {
-            command.arg("--target=x86_64-pc-windows-msvc");
+    for source in sources {
+        println!("cargo:rerun-if-changed={source}");
+        let object = out
+            .join(std::path::Path::new(source).file_stem().unwrap())
+            .with_extension("o");
+        let flag = if windows {
+            "--target=x86_64-pc-windows-msvc"
         } else {
-            command.arg("-fPIC");
-        }
-        run(command.arg(input).arg("-o").arg(output));
-    };
-    if x86 {
-        let pixels = out.join("premultiply.o");
-        assemble("src/premultiply_x86_64.S".into(), &pixels);
-        archive_command.arg(pixels);
-        assemble(source.join("count_x86_64.S"), &asm);
-    } else {
-        assemble(source.join("count_aarch64.S"), &asm);
+            "-fPIC"
+        };
+        run(Command::new(&cc)
+            .args(["-c", flag, source, "-o"])
+            .arg(&object));
+        command.arg(object);
     }
-    let conversions = out.join("conversions.o");
-    let source = if x86 {
-        "src/pixels_x86_64.S"
-    } else {
-        "src/pixels_aarch64.S"
-    };
-    assemble(source.into(), &conversions);
-    archive_command.arg(conversions);
-    let scans = out.join("scans.o");
-    let source = if x86 {
-        "src/scan_x86_64.S"
-    } else {
-        "src/scan_aarch64.S"
-    };
-    assemble(source.into(), &scans);
-    archive_command.arg(scans);
-    archive_command.arg(&asm);
-    let cfg = if x86 {
-        "ignite_native_x86"
-    } else {
-        "ignite_native_neon"
-    };
-    println!("cargo:rustc-cfg={cfg}");
-    run(&mut archive_command);
+    run(&mut command);
+    println!("cargo:rustc-cfg=ignite_storage");
+    if *cfg != "ignite_storage" {
+        println!("cargo:rustc-cfg={cfg}");
+    }
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=ignite_scan");
-}
-
-fn build_blood(target: &str, host: &str) {
-    println!("cargo:rustc-check-cfg=cfg(ignite_blood)");
-    println!("cargo:rerun-if-env-changed=SCORCH_BLOOD");
-    println!("cargo:rerun-if-changed=blood");
-    println!("cargo:rerun-if-changed=bindings");
-    println!("cargo:rerun-if-changed=../workspace.blood");
-    match env::var("SCORCH_BLOOD").as_deref() {
-        Err(env::VarError::NotPresent) | Ok("0") => return,
-        Ok("1") => {}
-        _ => panic!("SCORCH_BLOOD must be 0 or 1"),
-    }
-    assert!(
-        target == host
-            && matches!(
-                target,
-                "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" | "aarch64-apple-darwin"
-            ),
-        "Blood needs a native Linux GNU x86-64/ARM64 or Apple Silicon build"
-    );
-    let version = Command::new("blood")
-        .arg("--version")
-        .output()
-        .expect("install Blood 0.0.28");
-    assert!(
-        version.status.success() && version.stdout.starts_with(b"blood 0.0.28 "),
-        "expected Blood 0.0.28"
-    );
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    // Use baseline code generation. Only the assembly dispatcher selects AVX2.
-    run(Command::new("blood")
-        .current_dir("blood")
-        .env(
-            "BLOOD_CPU",
-            if target.starts_with("x86_64") {
-                "x86-64"
-            } else {
-                "generic"
-            },
-        )
-        .args([
-            "build",
-            "ignite",
-            "--offline",
-            "--release",
-            "--opt",
-            "3",
-            "--emit",
-            "staticlib",
-            "--emit-header",
-        ])
-        .arg(out.join("ignite.h"))
-        .arg("-o")
-        .arg(out.join("libignite_blood.a")));
-    run(Command::new("blood")
-        .current_dir("bindings")
-        .args(["run", "--offline", "bindings.main", "--"])
-        .arg(out.join("ignite.h"))
-        .arg(out.join("ignite.rs")));
-    println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=ignite_blood");
-    println!("cargo:rustc-cfg=ignite_blood");
 }

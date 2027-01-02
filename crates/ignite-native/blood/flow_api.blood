@@ -29,10 +29,19 @@ priv fn key(partition: [u8], origin: [u8]) -> Option<Scope> {
 pub fn submit(handle: u64, partition: [u8], origin: [u8], priority: u64, now: u64,
               direct: u64, mut id: u64) -> u64 {
     if priority > 3 || direct > 1 { return 0 }
-    let .Some(scope) = key(partition, origin) else { return 0 }
-    let status = std.hot.try_with_box_mut<Scheduler, Admission>(handle, { mut s =>
-        if direct == 1 { s.admit(scope.clone()) } else { s.enqueue(scope.clone(), priority, now) }
-    })
+    let status = std.hot.try_with_box_mut<Scheduler, Option<Admission>>(handle, { mut s =>
+        // Avoid materializing two strings for a retry against a full queue.
+        // Keep invalid UTF-8 distinguishable from ordinary backpressure.
+        let full = if direct == 1 { s.queued() != 0 || s.active() >= s.limits.active }
+                   else { s.queued() >= s.limits.queued }
+        if full {
+            if !std.bytes.is_valid_utf8(partition) || !std.bytes.is_valid_utf8(origin) { return .None }
+            return .Some(.Full)
+        }
+        let .Some(scope) = key(partition, origin) else { return .None }
+        if direct == 1 { .Some(s.admit(move scope)) }
+        else { .Some(s.enqueue(move scope, priority, now)) }
+    }) ?? .None
     match status {
         .Some(.Granted(value)) => {
             id = value
@@ -53,6 +62,32 @@ pub fn dispatch_next(handle: u64, now: u64, mut id: u64) -> u64 {
     let .Some(item) = result else { return 2 }
     id = item.id
     1
+}
+
+// Standalone callers need a complete Dispatch. Reuse the canonical scope
+// already owned by its lane instead of keeping a second queue on the host.
+// Metadata: ID, original priority, partition length, total bytes. A short
+// output returns 3 without touching the queue, clock or active permits.
+@export("ignite_flow_take")
+pub fn take_request(handle: u64, now: u64, mut meta: [u64], mut out: [u8]) -> u64 {
+    if meta.len != 4 { return 0 }
+    std.hot.try_with_box_mut<Scheduler, u64>(handle, { mut s =>
+        let .Some(pos) = next_position(s, now) else { return 2 }
+        let key = s.windows.keys_view()[pos.window]
+        let split = key.partition.len()
+        let size = split + key.origin.len()
+        meta[3] = size
+        if out.len < size { return 3 }
+        for i in 0..split { out[i] = key.partition.byte(i) }
+        for i in 0..key.origin.len() { out[split + i] = key.origin.byte(i) }
+        let scope = key.clone()
+        let item = start_at(mut s, pos)
+        s.running.insert(item.id, Running { scope: move scope, reserved: false })
+        meta[0] = item.id
+        meta[1] = pos.priority
+        meta[2] = split
+        1
+    }) ?? 0
 }
 
 // 0 success, 1 congestion, 2 other failure, 3 confirmed cancellation,

@@ -24,9 +24,7 @@ priv fn type_name(c: str) -> str fails { std.Malformed } {
         "bool" => "bool"
         "size_t" => "usize"
         "ignite_flow_Limits" => "Config"
-        "ignite_retention_CacheKey" => "CacheKey"
         "ignite_retention_Body" => "Body"
-        "ignite_priority_Metadata" => "Metadata"
         _ => fail std.Malformed { at: 0 }
     }
 }
@@ -68,10 +66,7 @@ priv fn signature(s: str) -> str fails { std.Malformed } {
     }
     let parameters = std.text.join(args, ", ")
     let suffix = if result == "()" { "" } else { " -> $result" }
-    let guard = if name == "ignite_histogram" {
-        "#[cfg(not(any(ignite_native_x86, ignite_native_neon)))]\n"
-    } else { "" }
-    "${guard}pub(super) fn ${name}($parameters)${suffix};\n"
+    "pub(super) fn ${name}($parameters)${suffix};\n"
 }
 
 // Preserve the public scheduler field names while deriving the C layout
@@ -110,6 +105,10 @@ priv fn selected(line: str) -> bool {
     std.text.contains(line, " blood_last_trap_code(")
 }
 
+// MSVC imports the named DLL directly. Blood's staged import-library
+// filename is toolchain-dependent. Keep every declaration on the same DLL.
+priv const IMPORT: str = "#[cfg_attr(windows, link(name = \"ignite_blood\", kind = \"raw-dylib\"))]\n"
+
 priv fn generate(header: str) -> str fails { std.Malformed } {
     let definitions = std.bytes.Bytes.new()
     let functions = std.bytes.Bytes.new()
@@ -139,27 +138,56 @@ priv fn generate(header: str) -> str fails { std.Malformed } {
             let declaration = signature(line)?
             has_exports = true
             let name = std.text.split_whitespace(std.text.split(line, "(")[0])[2].clone()
-            if image_export(name) {
-                definitions.push_str(image_wrapper(line, declaration)?)
+            if slice_export(name) || policy_export(name) {
+                definitions.push_str(slice_wrapper(line, declaration)?)
             } else {
-                functions.push_str(declaration)
+                if !std.text.starts_with(name, "blood_") { fail std.Malformed { at: 0 } }
+                functions.push_str(std.text.strip_prefix(declaration, "pub(super) ") ?? "")
             }
         }
     }
     if record != "" || !has_exports { fail std.Malformed { at: header.len() } }
+    definitions.push_str(IMPORT)
     definitions.push_str("unsafe extern \"C\" {\n")
     definitions.push_bytes(functions.view_of())
     definitions.push_str("}\n")
     definitions.to_str()?
 }
 
-pub fn main() fails { std.sys.IoError, std.Malformed } {
+priv fn rust_abi(header: str, mut output: std.bytes.Bytes) fails { std.Malformed } {
+    output.push_str(generate(header)?)
+    output.push_str(runtime(header)?)
+    launch_constants(mut output)
+    write_window_abi(mut output)
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.sys.Nonzero } {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if args.len() == 4 && args[0] == "--shell" {
+            shell_assets.pack(args[1], args[2], args[3])?
+            return
+        }
+        if args.len() == 4 {
+            let mode: Output = match args[0] {
+                "--standalone" => .Standalone,
+                "--compile" => .Compile,
+                "--bundle" => .Bundle,
+                _ => { fail std.Malformed { at: 0 } }
+            }
+            build(args[1], args[2], args[3], mode)?
+            return
+        }
         if args.len() != 2 { fail std.Malformed { at: 0 } }
-        let code = generate(std.sys.Fs.read_text(args[0])?)?
         let output = std.bytes.Bytes.new()
-        output.push_str(code)
+        if args[0] == "--tables" {
+            write_policy_tables(mut output)?
+        } else if args[0] == "--platforms" {
+            write_platforms(mut output)?
+        } else {
+            let header = std.sys.Fs.read_text(args[0])?
+            rust_abi(header, mut output)?
+        }
         std.sys.Fs.write(args[1], output.into_vec())?
     }
 }

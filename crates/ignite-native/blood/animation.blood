@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.animation
+
+// Each texture owns an eight-word header. The first two words hold the
+// previous offset plus one (zero means reset) and the next eviction slot.
+// The rest hold the newest transition, so a two-frame loop needs no heap.
+// Each transition stores ordered offsets and a half-open pixel rectangle.
+// Equal offsets mark an empty slot. A zero rectangle means no upload.
+priv const RECORD: u64 = 6
+priv const SLOTS: u64 = 7
+priv const RESET: u8 = 0
+priv const FIRST: u8 = 1
+priv const CACHED: u8 = 2
+priv const SCAN: u8 = 3
+priv const GROW: u8 = 4
+
+@inline(always)
+priv fn hit(entry: [u32], lo: u32, hi: u32, mut rect: [u32]) -> bool {
+    if entry[0] != lo || entry[1] != hi { return false }
+    for i in 0..4 { rect[i] = entry[i + 2] }
+    true
+}
+
+// No pointers or pixel data survive a call. A miss asks the host to compare
+// two checked ranges using its selected assembly or portable kernel.
+@export("ignite_frame_probe")
+pub fn probe(mut state: [u32], history: [u32], size: u64, width: i32, height: i32,
+             offset: i32, mut out: [u32]) -> u8 {
+    assert state.len() == 8 && out.len() == 4
+    assert history.len() % RECORD == 0 && history.len() <= RECORD * SLOTS
+    if width <= 0 || height <= 0 || offset < 0 { return RESET }
+    let area = width.to_u64() * height.to_u64()
+    if area > 1048576 { return RESET }
+    let len = area * 4
+    let next = offset.to_u32()
+    if next.to_u64() + len > size { return RESET }
+    if state[0] == 0 {
+        state[0] = next + 1
+        return FIRST
+    }
+    let prev = state[0] - 1
+    if prev.to_u64() + len > size { return RESET }
+    if prev == next {
+        for i in 0..4 { out[i] = 0 }
+        return CACHED
+    }
+    let lo = std.num.min(prev, next)
+    let hi = std.num.max(prev, next)
+    if hit(state[2..8], lo, hi, mut out) {
+        state[0] = next + 1
+        return CACHED
+    }
+    for i in 0..(history.len() / RECORD) {
+        let at = i * RECORD
+        if hit(history[at..at + RECORD], lo, hi, mut out) {
+            state[0] = next + 1
+            return CACHED
+        }
+    }
+    out[0] = prev
+    out[1] = next
+    out[2] = len.to_u32()
+    out[3] = width.to_u32() * 4
+    if state[2] != state[3] && history.len() < RECORD * SLOTS { GROW } else { SCAN }
+}
+
+// Rotate the oldest slot instead of shifting up to six cached rectangles.
+// Only commit the new offset once the comparison has completed.
+@export("ignite_frame_record")
+pub fn record(mut state: [u32], mut history: [u32], next: u32, rect: [u32]) {
+    assert state.len() == 8 && state[0] > 0 && rect.len() == 4
+    assert history.len() % RECORD == 0 && history.len() <= RECORD * SLOTS
+    if state[2] != state[3] {
+        let slot = state[1].to_u64()
+        assert slot < history.len() / RECORD
+        for i in 0..RECORD { history[slot * RECORD + i] = state[2 + i] }
+        state[1] = ((slot + 1) % SLOTS).to_u32()
+    }
+    let prev = state[0] - 1
+    state[0] = next + 1
+    state[2] = std.num.min(prev, next)
+    state[3] = std.num.max(prev, next)
+    for i in 0..4 { state[4 + i] = rect[i] }
+}

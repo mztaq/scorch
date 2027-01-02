@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.transfer
+
+test "status changes are atomic, retries clear stale speed and stopped jobs ignore late output" {
+    let job = [0u64, 0, 0, 0, 0, 0, 0]
+    assert event(mut job, CONNECTING, "")
+    assert event(mut job, LINE, "START 8 600")
+    assert job[RESUME] == 1 && job[LANES] == 8
+    assert event(mut job, LINE, "LIMIT 2")
+    assert event(mut job, LINE, "STATS 33 600 4 141")
+    assert !event(mut job, LINE, "STATS 48 600 12 0x")
+    assert !event(mut job, LINE, "STATS 48 600 12")
+    assert !event(mut job, LINE, "STATS 48 600 18446744073709551616 0")
+    assert job[DONE] == 33 && job[ETA] == 141 && job[LANES] == 2
+    assert event(mut job, LINE, "RETRY")
+    assert job[RATE] == 0 && job[ETA] == UNKNOWN
+    assert event(mut job, LINE, "STATS 58 600 4 -1")
+    assert event(mut job, PAUSED, "")
+    assert !event(mut job, LINE, "STATS 59 600 4 -1")
+    assert job[DONE] == 58
+    assert event(mut job, CONNECTING, "")
+    assert event(mut job, LINE, "START 1 0")
+    assert job[RESUME] == 2 && job[DONE] == 0
+    assert event(mut job, SAVED, "")
+    assert !event(mut job, LINE, "RETRY")
+    let buf = Vec.filled<u8>(256, 0)
+    let n = snapshot(job, 9, "file.bin", false, mut buf.view_of_mut())
+    assert n > 0 && std.bytes.starts_with(buf.view_of(), "{\"state\":\"Saved\",\"active\":false")
+}
+
+test "only complete nul terminated UTF-8 destinations are accepted" {
+    let path = Vec.filled<u8>(DEST_SIZE, 1)
+    assert destination(path.view_of()) == 0
+    path[3] = 0
+    assert destination(path.view_of()) == 3
+    path[2] = 255
+    assert destination(path.view_of()) == 0
+    assert destination("abc") == 0
+}

@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace bindings
+
+priv fn launch_constants(mut out: std.bytes.Bytes) {
+    out.push_str("pub mod launcher {\n")
+    out.push_str("pub const DEST_SIZE: usize = ${ignite.transfer.DEST_SIZE};\n")
+    out.push_str("pub const DISPLAY_SIZE: usize = ${ignite.launcher.DISPLAY_SIZE};\n")
+    for item in [
+        ("PICK", ignite.jobs.PICK), ("SKIP", ignite.launcher.SKIP),
+        ("INSPECT", ignite.launcher.INSPECT), ("CLAIM", ignite.launcher.CLAIM),
+        ("PARK", ignite.launcher.PARK), ("EMPTY", ignite.launcher.EMPTY),
+        ("RUNNING", ignite.launcher.RUNNING), ("PAUSED", ignite.launcher.PAUSED),
+        ("INVALID", ignite.launcher.INVALID), ("HOLD", ignite.launcher.HOLD),
+        ("RECOVER", ignite.launcher.RECOVER), ("STOPPED", ignite.launcher.STOPPED),
+        ("START", ignite.launcher.START), ("RESUME", ignite.launcher.RESUME),
+        ("CONTINUE", ignite.launcher.CONTINUE), ("PAUSE", ignite.launcher.PAUSE),
+        ("CANCEL", ignite.launcher.CANCEL), ("FOLDER", ignite.launcher.FOLDER),
+        ("LIMIT", ignite.launcher.LIMIT), ("BUSY", ignite.launcher.BUSY),
+        ("MISSING", ignite.launcher.MISSING), ("CONFLICT", ignite.launcher.CONFLICT)
+    ] {
+        let (name, code) = item
+        out.push_str("pub const $name: u8 = $code;\n")
+    }
+    out.push_str("pub const ERRORS: &[&str] = &[\n")
+    for message in ignite.jobs.ERRORS { out.push_str("\"$message\",\n") }
+    out.push_str("];\n")
+    for name in ["interact", "desktop", "shell", "save", "dispatch", "snapshot", "output", "ticket", "restore", "request",
+                 "private_root", "release", "record", "open", "close", "tick", "incognito",
+                 "prepare", "submit", "list", "update", "control"] {
+        out.push_str("pub use super::ignite_launcher_${name} as $name;\n")
+    }
+    out.push_str("}\n")
+}
+
+// Every generated crossing uses the target SDK's thread-local runtime.
+// Do not emit a callable adapter for a partial or changed hook set.
+priv fn runtime(header: str) -> str fails { std.Malformed } {
+    let seen = 0u8
+    for raw in std.text.lines(header) {
+        let line = std.text.trim(raw)
+        if !selected(line) || !std.text.contains(line, " blood_") { continue }
+        let bit = match line {
+            "extern int32_t blood_thread_enter(void);" => 1u8
+            "extern void blood_thread_leave(void);" => 2u8
+            "extern int32_t blood_last_trap_code(void);" => 4u8
+            _ => fail std.Malformed { at: 0 }
+        }
+        if (seen & bit) != 0 { fail std.Malformed { at: 0 } }
+        seen = seen | bit
+    }
+    if seen != 7 { fail std.Malformed { at: 0 } }
+    // The generated Rust guard has to live on the caller's thread. A failed
+    // entry never initializes the guard, so it cannot trigger an extra leave.
+    r#"struct Registration;
+impl Drop for Registration {
+    fn drop(&mut self) { unsafe { blood_thread_leave() } }
+}
+thread_local! {
+    static THREAD: Registration = {
+        assert_eq!(unsafe { blood_thread_enter() }, 0, "Blood thread registration failed");
+        Registration
+    };
+}
+#[inline]
+fn call<T>(f: impl FnOnce() -> T) -> T {
+    THREAD.with(|_| {
+        let value = f();
+        assert_eq!(unsafe { blood_last_trap_code() }, 0, "Ignite Blood trap");
+        value
+    })
+}
+"#
+}
+
+test "runtime guard rejects duplicate, missing and mismatched thread hooks" {
+    let leave = "extern void blood_thread_leave(void);\n"
+    let trap = "extern int32_t blood_last_trap_code(void);\n"
+    let enter = "extern int32_t blood_thread_enter(void);\n"
+    let all = "$enter$leave$trap"
+    assert std.text.contains(runtime(all)?, "impl Drop for Registration")
+    assert (runtime("$enter$leave") ?? "") == ""
+    assert (runtime("$all$trap") ?? "") == ""
+    assert (runtime("extern void blood_thread_enter(void);\n$leave$trap") ?? "") == ""
+}

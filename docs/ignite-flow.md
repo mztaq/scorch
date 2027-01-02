@@ -40,24 +40,35 @@ work at 70 ms. These are fixed inputs and model results, not website timings.
 
 ### Host integration
 
-Set `SCORCH_BLOOD=1` at build time on a supported host to route Flow, Graph,
-Recall, Guard, Cache and Memory through the Blood library. Linux and Apple
-Silicon desktop CI select it. Other builds default to the Rust implementations.
+Desktop builds route Flow, Graph, Recall, Guard, Cache and Memory through
+Blood. Set `SCORCH_BLOOD=1` with the pinned SDK or point
+`SCORCH_BLOOD_BUNDLE` at a [matching artifact](desktop.md#building-without-the-blood-sdk).
+Run standalone tests with `(cd crates && blood test --release --offline)`.
 The [runtime switches](ignite-runtime.md) are independent of the build setting.
 Servo still owns HTTP, security checks, partition identities, asynchronous
 waiters, cancellation acknowledgements and the request payloads. Assembly
 downloads run separately.
 
-Run both adapters against the same tests from the repository root with the
+The async gate in Blood reserves all eligible requests in one call. Each
+running entry records whether its waiter has claimed the slot. The browser
+does not need a second Rust map of dispatch payloads or a set of ready IDs.
+An accepted release immediately reserves available capacity for waiting
+requests. Tokio handles notification and each future still owns its permit.
+The standalone scheduler reads the partition and origin from the selected
+Blood queue. It returns the original priority even when aging promoted the
+request. Rust builds the owned dispatch result after selection. Cancellation
+and queue counts use the same Blood state as dispatch.
+
+Test the Servo adapters with and without assembly from the repository root with the
 [SDK installed](../crates/ignite-native/README.md#blood-backend).
 
 ```sh
 SCORCH_BLOOD=1 cargo test --release --workspace
-SCORCH_BLOOD=0 cargo test --release --workspace
+cargo test --release --workspace --no-default-features
 ```
 
 The Servo Flow workflow builds the real network crate with Blood enabled and
-checks which scheduler the test binary linked. It exercises request windows,
+checks admission and release through the linked scheduler. It exercises request windows,
 cancellation, independent partitions, HTTP/2, metadata, cache and Guard.
 
 For direct library callers, use one scheduler per context and serialize access to its handle.
@@ -72,7 +83,16 @@ Register each calling thread with `blood_thread_enter`, check
 - `ignite_flow_dispatch` returns the next eligible ID. A queued cancellation
   uses `ignite_flow_finish` event 4. For active requests use events 0 through
   3 for success, congestion, other failure and confirmed cancellation.
-- Operations return 1 on success, 2 for unavailable capacity or no match,
+- For the async browser gate, use `ignite_gate_poll` and `ignite_gate_release`
+  instead of dispatch and finish. Keep these two interfaces on separate
+  scheduler handles. Pass a monotonic time in milliseconds for each call.
+  Poll accepts a waiting ID or `u64::MAX` for no claimant. Zero is an error.
+  The result has bit 0 set on success, bit 1 when other waiters should wake
+  and bit 2 when the calling waiter owns the grant. Claim only once.
+- Gate release accepts events 0 through 3 for claimed permits. Event 4
+  withdraws a pending or reserved waiter and leaves claimed permits alone.
+  Wake waiters on a successful release, including a queued withdrawal.
+- Except for the poll bit flags, operations return 1 on success, 2 for unavailable capacity or no match,
   3 for exhausted IDs and 0 for invalid input or an unavailable handle.
   Only read output parameters on success. ID zero is valid.
 
@@ -83,11 +103,10 @@ Register each calling thread with `blood_thread_enter`, check
 - Cache selection stays with Servo. Admission occurs at the actual HTTP network fetch, before the transport obtains headers. Each redirect re-enters the hook with the redirected origin.
 - Async waiters are notified on capacity changes. A full queue waits for space rather than dropping requests or bypassing the gate. A cancelled queued or reserved-but-unclaimed request is removed automatically; a live request retains its permit until the response body task completes or is dropped. Existing Servo cancellation and transport semantics remain authoritative.
 - Successful response-body consumption increases the overlapping scope limit; HTTP 429/503 with Retry-After is classified as congestion. Flow never adds retries or changes the header, TLS, CORS, authentication or cache behavior.
-- Diagnostic admission wait times and selected profile log only when SCORCH_BENCH_FLOW=1; no URLs, request IDs or partition values appear in those logs. In this diagnostic mode only, SCORCH_BENCH_FLOW_PROFILE=legacy restores the old window for a same-binary three-way comparison.
 
 ## Validation and remaining work
 
-The Servo Flow integration workflow compiles the actual pinned net crate and runs adapter tests for queue saturation, dropped waiting futures, unclaimed grants, redirect scope changes, priority, independent public/private states and tuned-window congestion behavior. Full Linux desktop CI compares disabled, legacy and tuned admission against delayed, redirected loopback image responses and verifies that the experiment admitted real requests.
+The Servo Flow integration workflow compiles the actual pinned net crate and runs adapter tests for queue saturation, dropped waiting futures, unclaimed grants, redirect scope changes, priority, independent public/private states and tuned-window congestion behavior.
 
 This is not production-ready. Long-lived response bodies, aborts during stalled transport reads, HTTP/2 multiplexing, missing partition keys, cross-partition timing effects, real-site compatibility and throughput need broader testing. Existing transport caps remain authoritative. Do not enable Flow by default or claim an overall improvement without those results.
 

@@ -5,7 +5,7 @@ The handwritten assembly opens sockets, connects, schedules ranges, validates
 responses, streams bytes to disk, retries and saves progress. It calls the
 platform socket and file APIs, pthreads and libcurl 7.85+ for name resolution,
 HTTP and TLS. It uses the default TLS certificate checks and receives no
-browser cookies. Scorch's Rust launcher handles dialogs and process status.
+browser cookies. Scorch's Blood launcher handles dialogs and process status.
 
 ## Build and run
 

@@ -102,3 +102,27 @@ test "partition keys are mandatory and only bounded bodies are retained" {
     assert victim([0u8, 0u8]) == 2
     assert victim([]) == 0
 }
+
+namespace ignite.guard
+
+test "domain length index crosses every word boundary and rejects overlong names" {
+    let part = std.text.repeat("a", 62)
+    let site = std.bytes.of_str("shop.test")
+    for n in [63u64, 64, 127, 128, 191, 192, 253, 254] {
+        let prefix = std.text.repeat("${part}.", (n - 3) / 63)
+        let last = std.text.repeat("b", n - prefix.len() - 2)
+        let name = "${prefix}${last}.c"
+        let rule = std.bytes.of_str(name)
+        let h = create(rule, [])
+        assert h != 0
+        assert blocks(h, site, rule) == (n <= 253)
+        assert !blocks(h, [255u8], rule)
+        assert release(h)
+    }
+}
+
+test "a valid suffix never blocks a malformed UTF-8 hostname" {
+    let h = create(std.bytes.of_str("a.b"), [])
+    assert !blocks(h, std.bytes.of_str("valid.test"), [255u8, 46, 97, 46, 98])
+    assert release(h)
+}

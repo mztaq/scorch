@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.commands
+
+// Commands are accepted only from the shell delegate. A tag is the position
+// in this table. Bindings use the same ordering and ignore unknown tags.
+pub struct Action {
+    pub name: str
+    pub verb: str
+    needs_id: bool
+}
+pub const ACTIONS: [Action; 19] = [
+    Action { name: "Ignore", verb: "", needs_id: false },
+    Action { name: "Minimize", verb: "min", needs_id: false },
+    Action { name: "Maximize", verb: "full", needs_id: false },
+    Action { name: "Drag", verb: "drag", needs_id: false },
+    Action { name: "Resize", verb: "resize", needs_id: false },
+    Action { name: "Incognito", verb: "incognito", needs_id: false },
+    Action { name: "Close", verb: "end", needs_id: false },
+    Action { name: "Download", verb: "download", needs_id: false },
+    Action { name: "Resume", verb: "resumeDownload", needs_id: false },
+    Action { name: "Pause", verb: "pauseDownload", needs_id: true },
+    Action { name: "Continue", verb: "continueDownload", needs_id: true },
+    Action { name: "Cancel", verb: "cancelDownload", needs_id: true },
+    Action { name: "Folder", verb: "openFolder", needs_id: true },
+    Action { name: "Status", verb: "downloadStatus", needs_id: false },
+    Action { name: "Back", verb: "back", needs_id: true },
+    Action { name: "Forward", verb: "next", needs_id: true },
+    Action { name: "Reload", verb: "reload", needs_id: true },
+    Action { name: "Print", verb: "print", needs_id: true },
+    Action { name: "ClearSite", verb: "clearSite", needs_id: true },
+]
+
+@export("ignite_desktop_command")
+pub fn command(verb: [u8], has_id: bool) -> u8 {
+    classify(verb, has_id)
+}
+
+pub fn classify(verb: [u8], has_id: bool) -> u8 {
+    if verb.len == 0 || verb.len > 16 { return 0 }
+    for i in 1..ACTIONS.len() {
+        if std.bytes.eq(verb, ACTIONS[i].verb) {
+            if ACTIONS[i].needs_id && !has_id { return 0 }
+            return i.to_u8()
+        }
+    }
+    0
+}
+
+pub const MAX_URL: u64 = 8192
+
+// Servo's URL parser supplies the canonical scheme and authority fields.
+@export("ignite_desktop_external")
+pub fn external(scheme: [u8], host: [u8], credentials: bool) -> bool {
+    host.len > 0 && !credentials && (std.bytes.eq(scheme, "https") || std.bytes.eq(scheme, "http"))
+}
+
+test "only known shell commands target the host and existing items require an ID" {
+    assert command("drag", false) == 3
+    assert command("download", false) == 7
+    assert command("continueDownload", true) == 10
+    assert command("continueDownload", false) == 0
+    assert command("downloadStatus", false) == 13
+    assert command("clearSite", false) == 0
+    assert command("clearSite", true) == 18
+    assert command("clearSite!", true) == 0
+    assert command("unknown", true) == 0
+}
+
+test "navigation and link offers exclude other protocols and embedded credentials" {
+    assert external("https", "example.org", false)
+    assert external("http", "example.org", false)
+    assert !external("http", "example.org", true)
+    assert !external("https", "", false)
+    assert !external("file", "example.org", false)
+    assert !external("javascript", "example.org", false)
+}
+
+// Only a canonical URL parsed by Servo reaches the ordinary navigation
+// branch. A save link is an offer, never a navigation or a download order.
+pub const SAVE: str = "about:blank#scorch-save="
+@export("ignite_desktop_navigation")
+pub fn navigation(raw: [u8], scheme: [u8], host: [u8], credentials: bool) -> u8 {
+    if std.bytes.starts_with(raw, SAVE) {
+        if raw.len > SAVE.len() && raw.len - SAVE.len() <= MAX_URL { return 2 }
+        return 0
+    }
+    if std.bytes.eq(raw, "about:blank") { return 1 }
+    if raw.len <= MAX_URL && external(scheme, host, credentials) { 1 } else { 0 }
+}
+
+pub const EDGES: [str; 8] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"]
+
+pub fn edge(arg: [u8]) -> u64 {
+    for i in 0..EDGES.len() {
+        if std.bytes.eq(arg, EDGES[i]) { return i + 1 }
+    }
+    0
+}
+
+test "save offers are isolated from navigation and resize edges are exact" {
+    assert navigation("about:blank", "about", "", false) == 1
+    assert navigation("about:blank#scorch-save=", "about", "", false) == 0
+    assert navigation("about:blank#scorch-save=https://a/", "about", "", false) == 2
+    assert navigation("about:blank#other", "about", "", false) == 0
+    assert navigation("https://a/", "https", "a", false) == 1
+    assert navigation("https://user@a/", "https", "a", true) == 0
+    assert navigation("file:///tmp/a", "file", "", false) == 0
+    assert edge("ss") == 0 && edge("N") == 0 && edge("") == 0
+    for i in 0..EDGES.len() { assert edge(std.bytes.of_str(EDGES[i])) == i + 1 }
+}
+
+// Build the typed host actions from this classification. The native host
+// only executes actions and passes native handles back to Blood.
+pub fn route(verb: str) -> str {
+    match verb {
+        "incognito" => "Private"
+        "download" | "resumeDownload" | "continueDownload" | "pauseDownload" |
+        "cancelDownload" | "openFolder" | "downloadStatus" => "Transfer"
+        "back" | "next" | "reload" | "print" | "clearSite" => "Page"
+        _ => "Window"
+    }
+}
+
+@export("ignite_desktop_resize")
+pub fn resize(id: u64, maximized: bool) -> u8 {
+    if maximized || id == 0 || id > EDGES.len() { return 0 }
+    id.to_u8()
+}
+
+// Clear only when the site requested by the trusted UI still equals the
+// canonical host of the committed WebView, even after a navigation.
+@export("ignite_desktop_clear")
+pub fn clear(committed: [u8], requested: [u8]) -> bool {
+    committed.len > 0 && std.bytes.eq(committed, requested)
+}
+
+test "only exact committed origins and live resize edges reach native controls" {
+    assert clear("example.org", "example.org")
+    assert !clear("", "") && !clear("example.org", "org")
+    assert !clear("other.org", "example.org")
+    assert resize(0, false) == 0 && resize(std.u64.MAX, false) == 0
+    for i in 1..9 {
+        assert resize(i, false).to_u64() == i && resize(i, true) == 0
+    }
+    assert route("incognito") == "Private" && route("downloadStatus") == "Transfer"
+    assert route("print") == "Page" && route("drag") == "Window"
+}

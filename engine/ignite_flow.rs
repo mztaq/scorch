@@ -2,14 +2,12 @@
 //! Experimental Servo HTTP request-admission adapter.
 //! The transport, fetch security checks and cache remain entirely owned by Servo.
 
-use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use http::Method;
-use ignite_network::{Config, EnqueueError, Outcome, Priority, RequestId, Scheduler, Scope};
+use ignite_network::{Config, EnqueueError, Gate, Outcome, Priority, RequestId, Scope};
 use net_traits::pub_domains::Site;
-use net_traits::request::{Destination, Request, RequestMode};
+use net_traits::request::Request;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
@@ -23,44 +21,24 @@ pub fn enabled() -> bool {
 /// Only schedule ordinary, finite render resources with known engine-provided
 /// partition keys. Never invent a key or change the actual fetch semantics.
 pub fn classify(request: &Request) -> Option<(Scope, Priority)> {
-    if request.method != Method::GET ||
-        request.body.is_some() ||
-        request.keep_alive ||
-        request.synchronous ||
-        matches!(request.mode, RequestMode::WebSocket { .. } | RequestMode::Navigate)
-    {
-        return None;
-    }
-    let priority = match request.destination {
-        Destination::Style => Priority::Critical,
-        Destination::Script | Destination::Font => Priority::High,
-        Destination::Image => Priority::Normal,
-        _ => return None,
-    };
     let Site::Tuple { scheme, host } = request.client.as_ref()?.network_partition_key.as_ref()? else {
         return None;
     };
     let url = request.current_url();
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
+    if !crate::ignite_runtime::fetch(request, url.scheme()).flow() { return None; }
+    let priority = crate::ignite_runtime::rank(request)?;
     Some((
         Scope {
             partition: format!("{scheme}://{host}"),
             origin: url.origin().ascii_serialization().to_string(),
         },
-        crate::ignite_runtime::priority(request, priority),
+        priority,
     ))
-}
-
-struct State {
-    scheduler: Scheduler,
-    ready: HashSet<RequestId>,
 }
 
 /// One gate per HttpState, keeping normal and private browsing separate.
 pub struct FlowGate {
-    state: Mutex<State>,
+    state: Mutex<Gate>,
     changed: Notify,
     epoch: Instant,
     recall: Option<Box<Mutex<ignite_predict::Recall>>>,
@@ -68,19 +46,7 @@ pub struct FlowGate {
 
 impl Default for FlowGate {
     fn default() -> Self {
-        // A four-request starting window serialized the delayed image
-        // fixture. Give uncongested origins a larger, still bounded window.
-        // Keep the global cap and let real congestion reduce the window.
-        // Legacy is available only for same-binary benchmark comparisons.
-        let benchmark = enabled() &&
-            std::env::var_os("SCORCH_BENCH_FLOW").is_some_and(|v| v == "1");
-        let legacy = benchmark &&
-            std::env::var_os("SCORCH_BENCH_FLOW_PROFILE").is_some_and(|v| v == "legacy");
-        let profile = if legacy { "legacy" } else { "tuned" };
-        if benchmark {
-            eprintln!("Scorch Flow benchmark: profile={profile}");
-        }
-        Self::with_config(Self::profile_config(legacy))
+        Self::with_config(Self::profile_config(false))
     }
 }
 
@@ -103,24 +69,20 @@ impl FlowGate {
     }
 
     pub fn classify_for_load(&self, request: &Request) -> Option<(Scope, Priority)> {
-        use net_traits::request::{Initiator, ParserMetadata};
         let (scope, mut priority) = classify(request)?;
         if let Some(history) = &self.recall {
             let url = request.current_url();
-            if request.initiator == Initiator::Prefetch || !url.username().is_empty() ||
-                url.password().is_some() || request.headers.contains_key(http::header::AUTHORIZATION)
+            // Skip credentials before hashing any request data.
+            if !url.username().is_empty() || url.password().is_some() ||
+                request.headers.contains_key(http::header::AUTHORIZATION)
             {
                 return Some((scope, priority));
             }
-            let (kind, boost, hinted) = match request.destination {
-                Destination::Image => (0, Priority::High, request.preload_id.is_some()),
-                Destination::Font => (1, Priority::Critical, request.preload_id.is_some()),
-                Destination::Script => (2, Priority::Critical,
-                    request.parser_metadata == ParserMetadata::ParserInserted),
-                _ => return Some((scope, priority)),
+            let Some((kind, promoted, hinted)) = crate::ignite_runtime::recall(request) else {
+                return Some((scope, priority));
             };
             if history.lock().predict(&scope, kind, url.as_str(), hinted, self.now_ms()) {
-                priority = boost;
+                priority = promoted;
             }
         }
         Some((scope, priority))
@@ -132,10 +94,7 @@ impl FlowGate {
 
     pub fn with_config(config: Config) -> Self {
         Self {
-            state: Mutex::new(State {
-                scheduler: Scheduler::new(config).expect("valid Flow configuration"),
-                ready: HashSet::new(),
-            }),
+            state: Mutex::new(Gate::new(config).expect("valid Flow configuration")),
             changed: Notify::new(),
             epoch: Instant::now(),
             recall: None,
@@ -146,27 +105,13 @@ impl FlowGate {
         self.epoch.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
     }
 
-    fn pump(&self, state: &mut State) -> bool {
-        let mut changed = false;
-        while state.scheduler.queued() != 0 {
-            let Some(dispatch) = state.scheduler.dispatch(self.now_ms()) else { break };
-            state.ready.insert(dispatch.id);
-            changed = true;
-        }
-        changed
-    }
-
     /// Wait for admission without blocking the async runtime. A full scheduler
     /// queue means backpressure; the caller's existing fetch future waits for
     /// space instead of dropping or starting an extra network request.
     pub async fn acquire(self: &Arc<Self>, scope: Scope, priority: Priority) -> Option<Permit> {
-        static BENCHMARK: OnceLock<bool> = OnceLock::new();
-        let started = BENCHMARK.get_or_init(|| {
-            std::env::var_os("SCORCH_BENCH_FLOW").is_some_and(|v| v == "1")
-        }).then(Instant::now);
-        let direct = self.state.lock().scheduler.try_admit(scope);
+        let direct = self.state.lock().try_admit(scope);
         let scope = match direct {
-            Ok(id) => return Some(self.permit(id, started)),
+            Ok(id) => return Some(self.permit(id)),
             Err(scope) => scope,
         };
         let mut registration = Registration {
@@ -181,7 +126,7 @@ impl FlowGate {
             let granted = {
                 let mut state = self.state.lock();
                 if registration.id.is_none() {
-                    match state.scheduler.enqueue(scope.clone(), priority, self.now_ms()) {
+                    match state.enqueue(&scope, priority, self.now_ms()) {
                         Ok(id) => registration.id = Some(id),
                         Err(EnqueueError::QueueFull) => {},
                         // Exhaustion cannot be reached in a practical browser
@@ -189,41 +134,32 @@ impl FlowGate {
                         Err(EnqueueError::IdExhausted) => return None,
                     }
                 }
-                if self.pump(&mut state) {
+                let (wake, claimed) = state.poll(self.now_ms(), registration.id);
+                if wake {
                     self.changed.notify_waiters();
                 }
-                registration.id.is_some_and(|id| state.ready.remove(&id))
+                claimed
             };
             if granted {
-                return Some(self.permit(registration.id.take().expect("granted request"), started));
+                return Some(self.permit(registration.id.take().expect("granted request")));
             }
             notified.await;
         }
     }
 
-    fn permit(self: &Arc<Self>, id: RequestId, started: Option<Instant>) -> Permit {
-        if let Some(started) = started {
-            eprintln!("Scorch Flow benchmark: admitted wait_us={}", started.elapsed().as_micros());
-        }
+    fn permit(self: &Arc<Self>, id: RequestId) -> Permit {
         Permit { gate: self.clone(), id: Some(id) }
     }
 
-    fn release(&self, id: RequestId, outcome: Outcome, waiting: bool) {
-        let mut state = self.state.lock();
-        if waiting && state.scheduler.cancel_queued(id) {
-            // The pending request never started.
-        } else {
-            state.ready.remove(&id);
-            state.scheduler.complete(id, outcome);
+    fn release(&self, id: RequestId, outcome: Option<Outcome>) {
+        if self.state.lock().release(id, outcome, self.now_ms()) {
+            self.changed.notify_waiters();
         }
-        self.pump(&mut state);
-        self.changed.notify_waiters();
     }
 
-    /// Counts for integration tests; no origin or URL data is exposed.
+    /// Counts for integration tests. No origin or URL data is exposed.
     pub fn counts(&self) -> (usize, usize) {
-        let state = self.state.lock();
-        (state.scheduler.in_flight(), state.scheduler.queued())
+        self.state.lock().counts()
     }
 }
 
@@ -237,7 +173,7 @@ struct Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         if let Some(id) = self.id.take() {
-            self.gate.release(id, Outcome::Cancelled, true);
+            self.gate.release(id, None);
         }
     }
 }
@@ -252,7 +188,7 @@ pub struct Permit {
 impl Permit {
     pub fn finish(mut self, outcome: Outcome) {
         if let Some(id) = self.id.take() {
-            self.gate.release(id, outcome, false);
+            self.gate.release(id, Some(outcome));
         }
     }
 }
@@ -260,7 +196,7 @@ impl Permit {
 impl Drop for Permit {
     fn drop(&mut self) {
         if let Some(id) = self.id.take() {
-            self.gate.release(id, Outcome::OtherFailure, false);
+            self.gate.release(id, Some(Outcome::OtherFailure));
         }
     }
 }

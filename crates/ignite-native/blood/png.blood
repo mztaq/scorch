@@ -29,10 +29,9 @@ priv fn predict(tag: u8, left: u8, above: u8, corner: u8) -> u8 {
     }
 }
 
-// Return the length of the compacted prefix. Rejection leaves every byte
-// intact so the caller can use the original decoding path.
-@export("ignite_png_restore")
-pub fn restore(mut data: [u8], stride: u64) -> u64 {
+// Check every filter before either the portable decoder or the in-place
+// assembly kernel writes its first byte. Both paths use the same count.
+priv fn checked_rows(data: [u8], stride: u64) -> u64 {
     if stride == 0 || stride >= data.len() || stride % 4 != 0 { return 0 }
     let tagged = stride + 1
     if data.len() % tagged != 0 { return 0 }
@@ -40,6 +39,21 @@ pub fn restore(mut data: [u8], stride: u64) -> u64 {
     for y in 0..rows {
         if data[y * tagged] > 4 { return 0 }
     }
+    rows
+}
+
+@export("ignite_png_rows")
+pub fn rows_for_assembly(data: [u8], stride: u64) -> u64 {
+    checked_rows(data, stride)
+}
+
+// Return the length of the compacted prefix. Rejection leaves every byte
+// intact so the caller can use the original decoding path.
+@export("ignite_png_restore")
+pub fn restore(mut data: [u8], stride: u64) -> u64 {
+    let rows = checked_rows(data, stride)
+    if rows == 0 { return 0 }
+    let tagged = stride + 1
     for y in 0..rows {
         let src = y * tagged
         let dst = y * stride
@@ -70,6 +84,10 @@ priv fn valid_depth(depth: u64) -> bool {
 // Limit indexed output to the same 32 MiB as the x86 implementation.
 @export("ignite_png_size")
 pub fn size(input_len: u64, width: u64, depth: u64, colors: u64) -> u64 {
+    output_size(input_len, width, depth, colors)
+}
+
+priv fn output_size(input_len: u64, width: u64, depth: u64, colors: u64) -> u64 {
     let max_pixels = 8388608u64
     if !valid_depth(depth) || colors == 0 || colors > (1u64 << depth) { return 0 }
     if width < 8 || width > max_pixels || input_len == 0 { return 0 }
@@ -82,22 +100,168 @@ pub fn size(input_len: u64, width: u64, depth: u64, colors: u64) -> u64 {
 
 // The destination is a new scratch surface. Discard it on a bad palette
 // index. Padding bits at the end of each row never reference a color.
-@export("ignite_png_indexed")
-pub fn indexed(src: [u8], width: u64, depth: u64, colors: [u32], mut dst: [u8]) -> bool {
-    let bytes = size(src.len(), width, depth, colors.len())
-    if bytes == 0 || bytes != dst.len() { return false }
-    let stride = (width * depth + 7) / 8
-    let mask = (1u64 << depth) - 1
-    for y in 0..(src.len() / stride) {
-        let row = y * stride
-        let base = y * width
-        for x in 0..width {
-            let bit = x * depth
-            let shift = 8 - depth - (bit % 8)
-            let index = (src[row + bit / 8].to_u64() >> shift) & mask
-            if index >= colors.len() { return false }
-            std.bytes.store_u32_le_slice(mut dst, (base + x) * 4, colors[index])
+// Accumulate alpha bits from referenced colors only. An unused transparent
+// entry must not force blending or a second pass over the output.
+priv fn expand(src: [u8], width: u64, depth: u64, colors: [u32], mut dst: [u8]) -> u64 {
+    let bytes = output_size(src.len(), width, depth, colors.len())
+    if bytes == 0 || bytes != dst.len() { return 0 }
+    let coverage = 0xff000000u32
+    if depth == 8 {
+        // One byte per pixel, no row padding or shift calculations.
+        for i in 0..src.len() {
+            let index = src[i].to_u64()
+            if index >= colors.len() { return 0 }
+            let color = colors[index]
+            coverage = coverage & color
+            std.bytes.store_u32_le_slice(mut dst, i * 4, color)
+        }
+    } else {
+        let stride = (width * depth + 7) / 8
+        let mask = (1u64 << depth) - 1
+        for y in 0..(src.len() / stride) {
+            let row = y * stride
+            let base = y * width
+            for x in 0..width {
+                let bit = x * depth
+                let shift = 8 - depth - (bit % 8)
+                let index = (src[row + bit / 8].to_u64() >> shift) & mask
+                if index >= colors.len() { return 0 }
+                let color = colors[index]
+                coverage = coverage & color
+                std.bytes.store_u32_le_slice(mut dst, (base + x) * 4, color)
+            }
         }
     }
-    true
+    if coverage == 0xff000000 { 2 } else { 1 }
+}
+
+@export("ignite_png_indexed")
+pub fn indexed(src: [u8], width: u64, depth: u64, colors: [u32], mut dst: [u8]) -> bool {
+    expand(src, width, depth, colors, mut dst) != 0
+}
+
+// Build a bounded local palette and decode the actual image in one call.
+// The host still owns the inflater, input metadata and output allocation.
+@export("ignite_png_decode")
+pub fn decode(src: [u8], width: u64, depth: u64, rgb: [u8], alpha: [u8], mut dst: [u8]) -> u64 {
+    let n = rgb.len() / 3
+    if rgb.len() % 3 != 0 || n == 0 || n > 256 || alpha.len() > n { return 0 }
+    let table = [0u32; 256]
+    let _ = ignite.palette(rgb, alpha, mut table[0..n])
+    expand(src, width, depth, table[0..n], mut dst)
+}
+
+// Validate raw palette metadata before the host reserves the output.
+@export("ignite_png_plan")
+pub fn plan(bytes: u64, width: u64, depth: u64, rgb: u64, alpha: u64) -> u64 {
+    if rgb % 3 != 0 || alpha > rgb / 3 { return 0 }
+    output_size(bytes, width, depth, rgb / 3)
+}
+
+// An assembly group consumes exactly depth bytes for eight indices.
+// Rows without padding form one continuous bit stream. Batch their complete
+// groups across row boundaries, leaving at most seven pixels per image.
+// Padded rows restart at the next byte and have independent tails.
+@export("ignite_png_spans")
+pub fn spans(src: [u8], width: u64, depth: u64, colors: [u32], mut dst: [u8]) -> u64 {
+    let size = output_size(src.len(), width, depth, colors.len())
+    if size == 0 || size != dst.len() { return 0 }
+    let contiguous = width * depth % 8 == 0
+    let pixels = if contiguous { size / 4 } else { width }
+    let tail = pixels % 8
+    if tail == 0 { return pixels }
+    let stride = (pixels * depth + 7) / 8
+    let start = pixels - tail
+    // Each 8-bit image has at most one tail. Packed rows have at most
+    // four tail bytes. Read exactly those bytes, then emit two colors at
+    // a time, skipping all low padding bits in the last byte.
+    let mask = (1u64 << depth) - 1
+    let tail_bytes = (tail * depth + 7) / 8
+    for y in 0..(src.len() / stride) {
+        let source = (y + 1) * stride - tail_bytes
+        let output = (y * pixels + start) * 4
+        let bits = src[source].to_u64()
+        for i in 1..tail_bytes {
+            bits = (bits << 8) | src[source + i].to_u64()
+        }
+        let shift = tail_bytes * 8
+        for pair in 0..(tail / 2) {
+            shift = shift - 2 * depth
+            let a = (bits >> (shift + depth)) & mask
+            let b = (bits >> shift) & mask
+            if a >= colors.len() || b >= colors.len() { return 0 }
+            let value = colors[a].to_u64() | (colors[b].to_u64() << 32)
+            std.bytes.store_u64_le_slice(mut dst, output + pair * 8, value)
+        }
+        if tail % 2 != 0 {
+            let last = (bits >> (shift - depth)) & mask
+            if last >= colors.len() { return 0 }
+            std.bytes.store_u32_le_slice(mut dst, output + (tail - 1) * 4, colors[last])
+        }
+    }
+    pixels
+}
+
+// Decide whether to attempt native decoding before constructing a decoder.
+// The pinned PNG library still parses the stream, checks CRCs and inflates
+// the payload. Only walk chunk headers here, never their contents.
+pub const BYTE_LIMIT: u64 = 33554432
+pub const FORMAT: u64 = 0
+pub const LIMIT: u64 = 1
+pub const INTERLACED: u64 = 2
+priv const FALLBACK: u64 = 3
+pub const RGB: u64 = 4
+pub const INDEXED: u64 = 5
+
+priv fn rgba_chunks(input: [u8]) -> bool {
+    let pos = 8u64
+    let data = false
+    for index in 0..4096 {
+        if input.len - pos < 12 { return false }
+        let size = std.bytes.load_u32_be(input, pos).to_u64()
+        if size > input.len - pos - 12 { return false }
+        let tag = input[pos + 4..pos + 8]
+        pos += size + 12
+        if index == 0 { continue }
+        if std.bytes.eq(tag, "IDAT") {
+            data = true
+        } else if std.bytes.eq(tag, "IEND") {
+            return data && size == 0 && pos == input.len
+        } else if !std.bytes.eq(tag, "sRGB") && !std.bytes.eq(tag, "gAMA") &&
+                  !std.bytes.eq(tag, "cHRM") && !std.bytes.eq(tag, "pHYs") &&
+                  !std.bytes.eq(tag, "sBIT") && !std.bytes.eq(tag, "bKGD") &&
+                  !std.bytes.eq(tag, "tEXt") && !std.bytes.eq(tag, "iTXt") &&
+                  !std.bytes.eq(tag, "zTXt") && !std.bytes.eq(tag, "tIME") &&
+                  !std.bytes.eq(tag, "iCCP") { return false }
+    }
+    false
+}
+
+// Values >= 256 are the exact filtered RGBA byte count. Packed paths
+// return a format tag and continue through the decoder's checked reader.
+@export("ignite_png_probe")
+pub fn probe(input: [u8]) -> u64 {
+    if input.len > BYTE_LIMIT { return LIMIT }
+    if input.len < 29 || std.bytes.load_u32_be(input, 0) != 0x89504e47 ||
+       std.bytes.load_u32_be(input, 4) != 0x0d0a1a0a ||
+       std.bytes.load_u32_be(input, 8) != 13 || !std.bytes.eq(input[12..16], "IHDR") {
+        return FORMAT
+    }
+    if input[28] == 1 { return INTERLACED }
+    if input[26] != 0 || input[27] != 0 || input[28] != 0 { return FORMAT }
+    let depth = input[24]
+    let color = input[25]
+    if color == 3 {
+        if depth != 1 && depth != 2 && depth != 4 && depth != 8 { return FORMAT }
+    } else if depth != 8 || (color != 2 && color != 6) { return FORMAT }
+    let width = std.bytes.load_u32_be(input, 16).to_u64()
+    let height = std.bytes.load_u32_be(input, 20).to_u64()
+    if width < 8 || width > 16384 || height == 0 || height > 16384 { return FALLBACK }
+    if color != 6 {
+        if width * height > BYTE_LIMIT / 4 { return FALLBACK }
+        return if color == 3 { INDEXED } else { RGB }
+    }
+    let expected = (width * 4 + 1) * height
+    if expected < 256 || expected > BYTE_LIMIT || !rgba_chunks(input) { return FALLBACK }
+    expected
 }

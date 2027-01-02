@@ -1,5 +1,4 @@
 [package]
-build = "../ignite-native/policy-build.rs"
 name = "scorch-shields"
 version.workspace = true
 edition.workspace = true

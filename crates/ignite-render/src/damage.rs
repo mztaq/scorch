@@ -15,15 +15,9 @@ pub enum Damage {
     },
 }
 
-type Transition = (usize, usize, Damage);
-
 #[derive(Default)]
 pub struct Animation {
-    previous: Option<usize>,
-    // Two-frame loops switch direction on every update. Damage is symmetric.
-    pair: Option<Transition>,
-    // Only allocate for longer loops. Store rectangles, never pixel buffers.
-    history: Vec<Transition>,
+    track: ignite_native::portable::FrameTrack,
 }
 
 impl Animation {
@@ -31,70 +25,33 @@ impl Animation {
         *self = Self::default();
     }
 
+    #[cfg(test)]
+    fn history_len(&self) -> usize {
+        self.track.history_len()
+    }
+
     /// Reset on descriptor changes or replacement of the backing image.
     pub fn advance(&mut self, bytes: &[u8], width: i32, height: i32, offset: i32) -> Damage {
-        // Bound CPU work on the paint thread. Large or malformed inputs stay
-        // on WebRender's original full upload path.
-        let area = i64::from(width) * i64::from(height);
-        if width <= 0 || height <= 0 || offset < 0 || area > 1_048_576 {
-            self.reset();
-            return Damage::Full;
+        match self.track.advance(bytes, width, height, offset) {
+            None => Damage::Full,
+            Some([0, 0, 0, 0]) => Damage::Unchanged,
+            Some([0, 0, w, h]) if w == width as u32 && h == height as u32 => Damage::Full,
+            Some([left, top, right, bottom]) => Damage::Rect {
+                left: left as i32,
+                top: top as i32,
+                right: right as i32,
+                bottom: bottom as i32,
+            },
         }
-        let stride = width as usize * 4;
-        let len = stride * height as usize;
-        let next = offset as usize;
-        let Some(frame) = bytes.get(next..next + len) else {
-            self.reset();
-            return Damage::Full;
-        };
-        let Some(prev) = self.previous.replace(next) else {
-            return Damage::Full;
-        };
-        if prev == next {
-            return Damage::Unchanged;
-        }
-        let (lo, hi) = (prev.min(next), prev.max(next));
-        if let Some((a, b, damage)) = self.pair {
-            if a == lo && b == hi {
-                return damage;
-            }
-        }
-        if let Some(&(_, _, damage)) = self.history.iter().find(|&&(a, b, _)| a == lo && b == hi) {
-            return damage;
-        }
-        let Some(old) = bytes.get(prev..prev + len) else {
-            self.reset();
-            return Damage::Full;
-        };
-        let damage = difference(old, frame, stride);
-        if let Some(last) = self.pair.replace((lo, hi, damage)) {
-            // Keep at most eight transitions including the inline entry.
-            if self.history.len() == 7 {
-                self.history.remove(0);
-            }
-            self.history.push(last);
-        }
-        damage
     }
 }
 
+#[cfg(test)]
 fn difference(old: &[u8], new: &[u8], stride: usize) -> Damage {
-    // One bounded scan skips equal rows above and below a changed patch.
-    // The exclusive end might be exactly on a row boundary.
-    let Some((start, end)) = ignite_native::scan::changed_span(old, new) else {
+    let Some([left, top, right, bottom]) = ignite_native::scan::rgba_bounds(old, new, stride)
+    else {
         return Damage::Unchanged;
     };
-    let top = start / stride;
-    let bottom = end.div_ceil(stride);
-    let mut left = start % stride;
-    let mut right = end - (bottom - 1) * stride;
-    if bottom > top + 1 && (left >= 4 || right <= stride - 4) {
-        let rows = top * stride..bottom * stride;
-        (left, right) = ignite_native::scan::strip_edges(&old[rows.clone()], &new[rows], stride)
-            .expect("the outer scan found a change");
-    }
-    let left = left / 4;
-    let right = right.div_ceil(4);
     if (right - left) * (bottom - top) * 4 == old.len() {
         return Damage::Full;
     }
@@ -204,7 +161,7 @@ mod tests {
         assert_eq!(track.advance(&bytes, 4, 4, 0), Damage::Full);
         for i in [1, 0, 1] {
             track.advance(&bytes, 4, 4, i * 64);
-            assert_eq!(track.history.capacity(), 0);
+            assert_eq!(track.history_len(), 0);
             prev = i as usize;
         }
         for next in (0..4).cycle().take(20).chain(0..12) {
@@ -212,12 +169,12 @@ mod tests {
             let new = &bytes[next * 64..][..64];
             let damage = track.advance(&bytes, 4, 4, (next * 64) as i32);
             assert_eq!(damage, difference(old, new, 16));
-            assert!(track.history.len() <= 7);
+            assert!(track.history_len() <= 7);
             prev = next;
         }
-        assert_eq!(track.history.len(), 7);
+        assert_eq!(track.history_len(), 7);
         track.reset();
-        assert_eq!(track.history.capacity(), 0);
+        assert_eq!(track.history_len(), 0);
     }
 
     #[test]

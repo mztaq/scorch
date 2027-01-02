@@ -2,6 +2,8 @@
 //! Fixed-size render dependency graph. Edges point from a consumer to its
 //! prerequisites. No resource URLs, global history or speculative fetches.
 
+pub use ignite_native::decisions::Fetch;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Rank {
     Background,
@@ -22,20 +24,25 @@ pub enum Node {
     Prefetch,
 }
 
+// The test oracle is independent of the generated Blood priority tables.
+#[cfg(test)]
 const COUNT: usize = 8;
 
+#[cfg(test)]
 #[derive(Clone)]
 pub struct Graph {
     dependencies: [u8; COUNT],
     ranks: [Rank; COUNT],
 }
 
+#[cfg(test)]
 impl Default for Graph {
     fn default() -> Self {
         Self::empty()
     }
 }
 
+#[cfg(test)]
 impl Graph {
     const fn empty() -> Self {
         Self {
@@ -67,7 +74,6 @@ impl Graph {
         self.ranks[node as usize]
     }
 
-    #[cfg(any(not(ignite_blood), test))]
     const fn page(parser_script: bool) -> Self {
         use Node::*;
         let mut graph = Self::empty();
@@ -85,10 +91,24 @@ impl Graph {
     }
 }
 
-#[cfg(ignite_blood)]
 pub fn priority(node: Node, parser_script: bool, preload: bool, prefetch: bool) -> Rank {
-    match ignite_native::portable::policies::priority(node as u64, parser_script, preload, prefetch)
-    {
+    rank(ignite_native::decisions::priority(
+        node as u64,
+        parser_script,
+        preload,
+        prefetch,
+    ))
+}
+
+/// Resource key, promotion rank and whether this load supplies a hint.
+pub fn recall(node: Node, parser: bool, preload: bool, prefetch: bool) -> Option<(u8, Rank, bool)> {
+    let (kind, target, hint) =
+        ignite_native::decisions::recall(node as u64, parser, preload, prefetch)?;
+    Some((kind, rank(target.into()), hint))
+}
+
+fn rank(value: u64) -> Rank {
+    match value {
         0 => Rank::Critical,
         1 => Rank::High,
         2 => Rank::Normal,
@@ -97,7 +117,7 @@ pub fn priority(node: Node, parser_script: bool, preload: bool, prefetch: bool) 
     }
 }
 
-#[cfg(any(not(ignite_blood), test))]
+#[cfg(test)]
 /// Servo currently supplies parser metadata, preload IDs and initiators,
 /// not a per-element dependency tree. Keep the two templates read-only.
 pub fn template_priority(node: Node, parser_script: bool, preload: bool, prefetch: bool) -> Rank {
@@ -116,14 +136,13 @@ pub fn template_priority(node: Node, parser_script: bool, preload: bool, prefetc
     }
 }
 
-#[cfg(not(ignite_blood))]
-pub use template_priority as priority;
+#[cfg(not(test))]
+pub use priority as template_priority;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(ignite_blood)]
     #[test]
     fn blood_matches_every_page_template() {
         use Node::*;
@@ -148,6 +167,23 @@ mod tests {
         graph.promote(Node::Style, Rank::Normal);
         assert_eq!(graph.rank(Node::Style), Rank::Critical);
         assert_eq!(graph.rank(Node::Image), Rank::Background);
+    }
+
+    #[test]
+    fn only_eligible_resources_participate_in_recall() {
+        use Node::*;
+        for node in [Paint, Layout, Parser, Style, Font, Script, Image, Prefetch] {
+            for bits in 0..8 {
+                let (parser, preload, prefetch) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+                let expected = match node {
+                    Image if !prefetch => Some((0, Rank::High, preload)),
+                    Font if !prefetch => Some((1, Rank::Critical, preload)),
+                    Script if !prefetch => Some((2, Rank::Critical, parser)),
+                    _ => None,
+                };
+                assert_eq!(recall(node, parser, preload, prefetch), expected);
+            }
+        }
     }
 
     #[test]

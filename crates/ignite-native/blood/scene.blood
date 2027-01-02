@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.window
+
+// Servo owns its native views. This per-window registry owns the retained
+// tabs, the exact policy text and a dense list of visible panes in hit order.
+priv struct Page { revision: u64, visible: bool, policy: str, current: bool }
+priv struct Scene {
+    current: bool = false
+    pages: Map<u64, Page>
+    panes: Vec<[u64; 5]>
+    pending: Map<u64, u8>
+}
+pub const POLICY: u8 = 16
+
+@export("ignite_window_new")
+pub fn create() -> u64 {
+    let scene = Scene { pages: Map.new(), panes: Vec.new(), pending: Map.new() }
+    let .Ok(handle) = std.hot.try_box_new(move scene) else { return 0 }
+    handle
+}
+
+@export("ignite_window_free")
+pub fn release(handle: u64) -> bool {
+    std.hot.try_box_drop<Scene>(handle)
+}
+
+priv fn policy_bytes(span: u64, text: [u8]) -> Option<[u8]> {
+    if span == 0 { return .Some("{}") }
+    let start = span >> 32
+    let end = start + (span & 0xffffffff)
+    if end > text.len || start == end { return .None }
+    .Some(text[start..end])
+}
+
+// Input flags indicate URL acceptance by Servo. Replace them with native
+// operations. Validate every offset and buffer before touching the scene.
+@export("ignite_window_batch")
+pub fn batch(handle: u64, mut state: [u64], rows: [u64], text: [u8],
+             mut actions: [u8], mut retired: [u64]) -> bool {
+    let stride = ignite.packet.TAB
+    if state.len() != 5 || rows.len % stride != 0 || actions.len != rows.len / stride { return false }
+    for i in 0..actions.len {
+        if actions[i] > 1 { return false }
+        let .Some(bytes) = policy_bytes(rows[i * stride + 3], text) else { return false }
+        if !std.bytes.is_valid_utf8(bytes) { return false }
+    }
+    std.hot.try_with_box_mut<Scene, bool>(handle, { mut scene =>
+        if retired.len < scene.pages.len() { return false }
+        // Flip one marker per layout. Every survivor has the previous
+        // marker, so updates reuse existing pages and policy allocations.
+        scene.current = !scene.current
+        scene.panes.clear()
+        let focused = false
+        let hovered = false
+        for i in 0..actions.len {
+            if actions[i] == 0 { continue }
+            actions[i] = 0
+            let row = rows[i * stride..i * stride + stride]
+            let id = row[0]
+            if id == 0 { continue }
+            let box_words = [0u64, 0, 0, 0, 0]
+            let showing = pane(id, row[stride - 4..stride], mut box_words)
+            if !showing && scene.pages.index_of_opt(id) is .None { continue }
+            let index = scene.pages.ensure(id, Page {
+                revision: row[1], visible: false, policy: "", current: !scene.current
+            })
+            let pages = scene.pages.values_view_mut()
+            if pages[index].current == scene.current { continue }
+            pages[index].current = scene.current
+            let action = KEEP
+            if pages[index].revision != row[1] {
+                action = action | RELOAD
+                pages[index].revision = row[1]
+            }
+            if showing {
+                scene.panes.push(box_words)
+                focused = focused || state[FOCUS] == id
+                hovered = hovered || state[POINTER] == id
+                action = action | VISIBLE_TAB
+            }
+            if showing != pages[index].visible {
+                action = action | TOGGLE
+                pages[index].visible = showing
+            }
+            let bytes = policy_bytes(row[3], text) ?? "{}"
+            if !std.bytes.eq(std.bytes.of_str(pages[index].policy), bytes) {
+                pages[index].policy = std.text.from_utf8_slice(bytes) ?? "{}"
+                action = action | POLICY
+                mark(mut scene.pending, id, APPLY)
+            }
+            actions[i] = action
+        }
+        // Map removal can move another entry, so collect IDs first.
+        let ids = scene.pages.keys_view()
+        let pages = scene.pages.values_view()
+        let count = 0u64
+        for i in 0..pages.len {
+            if pages[i].current != scene.current {
+                retired[count] = ids[i]
+                count += 1
+            }
+        }
+        for i in 0..count {
+            let _ = scene.pending.remove(retired[i])
+            let _ = scene.pages.remove(retired[i])
+        }
+        for i in count..retired.len { retired[i] = 0 }
+        state[VISIBLE] = scene.panes.len()
+        if !focused { state[FOCUS] = 0 }
+        if !hovered && state[POINTER] != 0 {
+            state[POINTER] = 0
+            state[CAPTURE] = 0
+        }
+        true
+    }) ?? false
+}
+
+// Source is the packaged content adapter. Policy text is data, always
+// quoted by the JSON writer, even if a setting looks like JavaScript.
+@export("ignite_window_script")
+pub fn script(handle: u64, id: u64, source: [u8], mut out: [u8]) -> u64 {
+    let .Some(result) = std.hot.try_with_box<Scene, Option<str>>(handle, { scene =>
+        let .Some(page) = scene.pages.get_view(id) else { return .None }
+        .Some(std.json.encode(page.policy))
+    }) else { return 0 }
+    let .Some(quoted) = result else { return 0 }
+    let open = "("
+    let parse = ")(JSON.parse("
+    let close = "))"
+    let n = source.len + quoted.len() + open.len() + parse.len() + close.len()
+    if n > out.len { return n }
+    let pos = 0u64
+    append(mut out, mut pos, std.bytes.of_str(open))
+    append(mut out, mut pos, source)
+    append(mut out, mut pos, std.bytes.of_str(parse))
+    append(mut out, mut pos, std.bytes.of_str(quoted))
+    append(mut out, mut pos, std.bytes.of_str(close))
+    pos
+}
+
+priv fn append(mut out: [u8], mut pos: u64, part: [u8]) {
+    let _ = std.slice.copy_bytes(mut out[pos..pos + part.len], part)
+    pos += part.len
+}
+
+// Paint the shell first. The first matching pane receives the pointer,
+// so draw that pane last. Hidden pages never enter the frame loop.
+// Each row is [view ID, four logical edge bits, pixel width, pixel height].
+pub const FRAME: u64 = 7
+@export("ignite_window_frame")
+pub fn frame(handle: u64, viewport: [u32], mut output: [u64]) -> u64 {
+    if viewport.len != 5 { return 0 }
+    std.hot.try_with_box<Scene, u64>(handle, { scene =>
+        let count = scene.panes.len()
+        if output.len / FRAME < count + 1 { return 0 }
+        let used = 0u64
+        for i in 0..count + 1 {
+            let words = [viewport[0], viewport[1], viewport[2], viewport[3],
+                         viewport[0], viewport[1], viewport[2], viewport[3], viewport[4]]
+            let id = 0u64
+            if i != 0 {
+                let rect = scene.panes[count - i]
+                id = rect[0]
+                for k in 0..4 { words[k] = rect[k + 1].to_u32() }
+            }
+            if !layer(mut words) { continue }
+            output[used * FRAME] = id
+            for k in 0..6 { output[used * FRAME + k + 1] = words[k].to_u64() }
+            used += 1
+        }
+        used
+    }) ?? 0
+}
+
+// Coalesce callbacks by tab. A title change never discards a pending policy.
+// Draining snapshots the work before Servo runs any page code.
+pub const CHANGED: u8 = 1
+pub const APPLY: u8 = 2
+
+priv fn mark(mut pending: Map<u64, u8>, id: u64, flags: u8) {
+    let i = pending.ensure(id, 0)
+    let values = pending.values_view_mut()
+    values[i] = values[i] | flags
+}
+
+@export("ignite_window_notify")
+pub fn notify(handle: u64, id: u64, complete: bool) -> bool {
+    std.hot.try_with_box_mut<Scene, bool>(handle, { mut scene =>
+        if scene.pages.index_of_opt(id) is .None { return false }
+        mark(mut scene.pending, id, if complete { CHANGED | APPLY } else { CHANGED })
+        true
+    }) ?? false
+}
+
+// Each output row holds the tab ID followed by its flags. A short output
+// reports the required row count and leaves all pending events untouched.
+@export("ignite_window_drain")
+pub fn drain(handle: u64, mut out: [u64]) -> u64 {
+    std.hot.try_with_box_mut<Scene, u64>(handle, { mut scene =>
+        let n = scene.pending.len()
+        if n == 0 || n > out.len / 2 { return n }
+        let ids = scene.pending.keys_view()
+        let flags = scene.pending.values_view()
+        for i in 0..n {
+            out[i * 2] = ids[i]
+            out[i * 2 + 1] = flags[i].to_u64()
+        }
+        scene.pending.clear()
+        n
+    }) ?? 0
+}

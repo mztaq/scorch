@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.packet
+
+// Only the isolated shell's title delegate submits packets. A batch has a
+// sequence, an optional settings object, an optional layout, then commands.
+// Keep the header distinct from the rows so [] retires all pages while an
+// omitted layout leaves them alone.
+pub const PREFIX: str = "Scorch/"
+pub const LIMIT: u64 = ignite.settings.LIMIT * 3
+pub const FIRST_LAYOUT: u64 = 2
+pub const HEADER: u64 = 4
+pub const TAB: u64 = 9
+pub const COMMAND: u64 = 3
+
+// All text is from disjoint parts of one valid document. Decoding escapes
+// never expands the source. Store offset and length in one word, with no
+// pointers into the parser or into memory owned by the other runtime.
+priv fn store(value: [u8], mut text: [u8], mut used: u64) -> u64 {
+    let start = used
+    used += value.len
+    let _ = std.slice.copy_bytes(mut text[start..used], value)
+    (start << 32) | value.len
+}
+
+priv fn integer(value: Option<std.json.DocNode>) -> Option<u64> {
+    let .Some(node) = value else { return .None }
+    node.as_u64()
+}
+
+priv fn flag(policy: std.json.DocNode, key: str, mask: u64) -> u64 {
+    let .Some(value) = policy.get(key) else { return 0 }
+    if value.as_bool() ?? false { mask } else { 0 }
+}
+
+priv fn tab(item: std.json.DocNode, mut row: [u64], mut text: [u8], mut used: u64) -> bool {
+    let id = integer(item.get("id")) ?? { return false }
+    if id == 0 { return false }
+    let .Some(link) = item.get("url") else { return false }
+    let url = link.as_str_bytes() ?? { return false }
+    if url.len == 0 || url.len > ignite.commands.MAX_URL { return false }
+    row[0] = id
+    row[1] = integer(item.get("rev")) ?? 0
+    row[2] = store(url, mut text, mut used)
+    row[3] = 0
+    row[4] = 0
+    if item.get("policy") is .Some(policy) && policy.is_object() {
+        row[3] = store(policy.raw_bytes(), mut text, mut used)
+        row[4] = flag(policy, "ads", 1) | flag(policy, "trackers", 2) | flag(policy, "dataSaver", 4)
+    }
+    for i in 0..4 { row[5 + i] = 0 }
+    if item.get("box") is .Some(bounds) {
+        for i in 0..4 {
+            let .Some(value) = bounds.at(i) else { continue }
+            let n = value.as_f64() ?? { continue }
+            row[5 + i] = n.to_f32().to_bits().to_u64()
+        }
+    }
+    true
+}
+
+priv fn action(item: std.json.DocNode, mut row: [u64], mut text: [u8], mut used: u64) -> bool {
+    let .Some(first) = item.at(0) else { return false }
+    let verb = first.as_str_bytes() ?? { return false }
+    let id = integer(item.at(1))
+    let tag = ignite.commands.classify(verb, id is .Some(_))
+    if tag == 0 { return false }
+    row[0] = tag.to_u64()
+    row[1] = id ?? 0
+    row[2] = 0
+    let key = ignite.commands.ACTIONS[tag.to_u64()].verb
+    if key == "download" || key == "resize" || key == "clearSite" {
+        let index = if key == "clearSite" { 2u64 } else { 1u64 }
+        if item.at(index) is .Some(arg) {
+            if arg.as_str_bytes() is .Some(data) {
+                if key == "resize" {
+                    row[1] = ignite.commands.edge(data)
+                    if row[1] == 0 { return false }
+                }
+                row[2] = store(data, mut text, mut used)
+            }
+        }
+    }
+    key != "resize" || row[2] != 0
+}
+
+// Zero rejects a packet. A short metadata buffer gets the required word
+// count with no writes. In the common case one call handles the whole batch.
+@export("ignite_shell_packet")
+pub fn decode(body: [u8], mut words: [u64], mut text: [u8]) -> u64 {
+    if body.len > LIMIT || text.len < body.len { return 0 }
+    let doc = std.json.Doc.parse_bytes(body) ?? { return 0 }
+    let root = doc.root()
+    let seq = integer(root.get("seq")) ?? { return 0 }
+    if seq == 0 { return 0 }
+    let required = HEADER
+    if root.get("layout") is .Some(layout) && layout.is_array() { required += layout.len() * TAB }
+    if root.get("commands") is .Some(commands) && commands.is_array() { required += commands.len() * COMMAND }
+    if required > words.len { return required }
+    let used = 0u64
+    let at = HEADER
+    words[0] = seq
+    words[1] = 0
+    words[2] = 0
+    words[3] = 0
+    if root.get("settings") is .Some(settings) {
+        // The shell escapes whitespace for document.title. If that exceeds
+        // the on-disk budget, check the compact form before reporting an error.
+        let raw = settings.raw_bytes()
+        if raw.len > ignite.settings.LIMIT {
+            let compact = settings.encode()
+            if compact.len() <= ignite.settings.LIMIT {
+                words[1] = store(std.bytes.of_str(compact), mut text, mut used)
+            }
+        }
+        if words[1] == 0 { words[1] = store(raw, mut text, mut used) }
+    }
+    if root.get("layout") is .Some(layout) && layout.is_array() {
+        words[2] = if seq == 1 { FIRST_LAYOUT } else { 1u64 }
+        let tabs = layout.elems()
+        while tabs.next(layout) is .Some(item) {
+            if tab(item, mut words[at..at + TAB], mut text, mut used) { at += TAB }
+        }
+    }
+    words[3] = at
+    if root.get("commands") is .Some(commands) && commands.is_array() {
+        let items = commands.elems()
+        while items.next(commands) is .Some(item) {
+            if action(item, mut words[at..at + COMMAND], mut text, mut used) { at += COMMAND }
+        }
+    }
+    at
+}
+
+// Reject unrelated title changes before the host allocates packet storage.
+@export("ignite_shell_length")
+pub fn length(title: [u8]) -> u64 {
+    if title.len <= PREFIX.len() || title.len - PREFIX.len() > LIMIT ||
+       !std.bytes.starts_with(title, PREFIX) { return 0 }
+    title.len - PREFIX.len()
+}
+
+test "only an initial layout starts a native shell" {
+    assert length("Scorch/{}") == 2 && length("Scorch/") == 0 && length("Other/{}") == 0
+    let words = [0u64, 0, 0, 0]
+    let text = Vec.filled<u8>(64, 0)
+    assert decode(r#"{"seq":1}"#, mut words, mut text.view_of_mut()) == HEADER
+    assert words[2] == 0
+    assert decode(r#"{"seq":1,"layout":[]}"#, mut words, mut text.view_of_mut()) == HEADER
+    assert words[2] == FIRST_LAYOUT
+}

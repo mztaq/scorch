@@ -2,5 +2,6 @@ Package {
     name: "bindings"
     src: "."
     entry: "bindings.main"
-    caps: [.Env, .Fs]
+    caps: [.Env, .Fs, .Process, .Scheduler, .Random]
+    deps: [Dep { name: "shell_assets", caps: [.Fs] }, Dep { name: "ignite", caps: [.Fs, .Process, .Env, .Scheduler, .Random], allow_ffi: true }]
 }

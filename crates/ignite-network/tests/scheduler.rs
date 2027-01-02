@@ -206,3 +206,58 @@ fn browser_profile_preserves_global_limits_and_age() {
     let legacy = Config::profile(true);
     assert_eq!((legacy.initial_per_scope, legacy.max_per_scope), (4, 6));
 }
+
+#[test]
+fn browser_gate_tracks_unclaimed_grants_across_workers() {
+    use ignite_network::Gate;
+    let mut gate = Gate::new(Config {
+        max_in_flight: 1,
+        max_queued: 2,
+        initial_per_scope: 1,
+        max_per_scope: 1,
+        ..Config::default()
+    })
+    .unwrap();
+    let site = scope("a", "cdn");
+    let active = gate.try_admit(site.clone()).unwrap();
+    let low = gate.enqueue(&site, Priority::Normal, 1).unwrap();
+    let high = gate.enqueue(&site, Priority::Critical, 2).unwrap();
+    assert_eq!(
+        gate.enqueue(&site, Priority::High, 3),
+        Err(EnqueueError::QueueFull)
+    );
+    assert!(!gate.release(active, None, 4));
+    assert!(gate.release(active, Some(Outcome::Success), 5));
+    assert_eq!(gate.counts(), (1, 1));
+    let mut gate = std::thread::spawn(move || {
+        assert_eq!(gate.poll(6, Some(low)), (false, false));
+        assert!(!gate.release(high, Some(Outcome::Congested), 7));
+        assert!(gate.release(high, None, 8));
+        assert_eq!(gate.counts(), (1, 0));
+        gate
+    })
+    .join()
+    .unwrap();
+    assert_eq!(gate.poll(9, Some(low)), (false, true));
+    assert_eq!(gate.poll(10, Some(low)), (false, false));
+    assert!(!gate.release(low, None, 11));
+    assert!(gate.release(low, Some(Outcome::Success), 12));
+    assert_eq!(gate.counts(), (0, 0));
+}
+
+#[test]
+fn dispatch_preserves_empty_and_long_keys_without_delimiters() {
+    let mut s = scheduler();
+    for key in [
+        scope("", ""),
+        scope("a\0b", "c"),
+        scope("a", "b\0c"),
+        scope(&"ঢ".repeat(400), &"é".repeat(250)),
+    ] {
+        let id = s.enqueue(key.clone(), Priority::Background, 1).unwrap();
+        let d = s.dispatch(999).unwrap();
+        assert_eq!((d.id, d.scope, d.priority), (id, key, Priority::Background));
+        assert_eq!((s.queued(), s.in_flight()), (0, 1));
+        assert!(s.complete(id, Outcome::Success));
+    }
+}

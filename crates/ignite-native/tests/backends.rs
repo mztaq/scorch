@@ -3,9 +3,13 @@ use ignite_native::{count_byte, count_with, selected_backend, Backend};
 
 fn compare(data: &[u8], needle: u8) {
     let expected = data.iter().filter(|&&byte| byte == needle).count();
+    assert_eq!(
+        ignite_native::portable::reference_count(data, needle),
+        expected
+    );
     assert_eq!(count_byte(data, needle), expected);
     for backend in [
-        Backend::Rust,
+        Backend::BloodScalar,
         Backend::Blood,
         Backend::Assembly,
         Backend::Avx2,
@@ -62,8 +66,8 @@ fn selected_backend_is_available() {
         }
         assert!(ignite_native::prefix_is_native());
     }
-    if std::env::var_os("IGNITE_EXPECT_RUST").is_some() {
-        assert_eq!(selected_backend(), Backend::Rust);
+    if std::env::var_os("IGNITE_EXPECT_BLOOD").is_some() {
+        assert_eq!(selected_backend(), Backend::Blood);
     }
 }
 
@@ -83,7 +87,7 @@ fn length_policy_uses_supported_backends() {
 
 #[test]
 fn avx2_bulk_counts_and_prefix_masks() {
-    use ignite_native::{avx2_available, prefix_asm, prefix_avx2, prefix_rust};
+    use ignite_native::{avx2_available, prefix_asm, prefix_avx2};
     use ignite_native::{avx512_available, neon_available, prefix_avx512, prefix_neon};
     let a: Vec<u8> = (0..513).map(|i| (i % 251) as u8).collect();
     for size in [
@@ -96,7 +100,8 @@ fn avx2_bulk_counts_and_prefix_masks() {
         assert_eq!(prefix_neon(data, &b), neon_available().then_some(size));
         for i in 0..size {
             b[i] ^= 1;
-            assert_eq!(prefix_rust(data, &b), i);
+            assert_eq!(ignite_native::common_prefix(data, &b), i);
+            assert_eq!(ignite_native::portable::reference_prefix(data, &b), i);
             assert_eq!(prefix_avx2(data, &b), avx2_available().then_some(i));
             assert_eq!(prefix_avx512(data, &b), avx512_available().then_some(i));
             assert_eq!(prefix_neon(data, &b), neon_available().then_some(i));
@@ -137,7 +142,8 @@ fn utf16_lengths_match_standard_library() {
         for n in 0..=257 {
             let text = seed.repeat(n);
             let expected = text.encode_utf16().count();
-            assert_eq!(utf16_len_with(Backend::Rust, &text), Some(expected));
+            assert_eq!(ignite_native::portable::reference_utf16(&text), expected);
+            assert_eq!(utf16_len_with(Backend::BloodScalar, &text), Some(expected));
             for backend in [
                 Backend::Avx2,
                 Backend::Avx512,
@@ -157,7 +163,12 @@ fn utf16_lengths_match_standard_library() {
             }
         }
     }
-    assert_eq!(utf16_len_accelerated("short"), None);
+    for text in ["", "short", "é界😀"] {
+        assert_eq!(
+            utf16_len_accelerated(text),
+            Some(text.encode_utf16().count())
+        );
+    }
 }
 
 #[test]
@@ -182,11 +193,9 @@ fn portable_palette_matches_each_alpha_and_channel() {
     assert_eq!(palette[1].to_le_bytes(), [1, 254, 8, 255]);
 }
 
-#[cfg(ignite_blood)]
 #[test]
 fn blood_dispatch_and_thread_lifetime() {
     use ignite_native::{histogram_backend, portable, utf16_len_with};
-    assert!(Backend::Blood.available());
     if !cfg!(any(ignite_native_x86, ignite_native_neon)) {
         assert_eq!(selected_backend(), Backend::Blood);
         assert_eq!(histogram_backend(), Backend::Blood);
@@ -213,4 +222,23 @@ fn blood_dispatch_and_thread_lifetime() {
             });
         }
     });
+}
+
+#[test]
+fn short_text_uses_blood_and_preserves_complex_fallbacks() {
+    use ignite_native::scan::{ascii_css, glyph_run};
+    use std::mem::MaybeUninit;
+    let mut slots = [MaybeUninit::uninit(); 31];
+    let words = [0x8001_0042; 31];
+    for n in 1..=31 {
+        assert_eq!(
+            glyph_run(&words[..n], &mut slots, -60, 0.0),
+            Some((n as i32 - 60, 1))
+        );
+    }
+    assert_eq!(glyph_run(&[0], &mut slots, 0, 0.0), None);
+    assert_eq!(glyph_run(&[], &mut slots, 0, 0.0), None);
+    assert_eq!(ascii_css(b"a{}"), Some("a{}"));
+    assert_eq!(ascii_css(b"@ChArSeT"), None);
+    assert_eq!(ascii_css(&[0xef, 0xbb, 0xbf]), None);
 }

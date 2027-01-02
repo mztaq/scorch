@@ -4,21 +4,77 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Test platforms'
+        type: choice
+        default: all
+        options: [standard, apple-silicon, apple-silicon-15, all]
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'standard' }}
   cancel-in-progress: true
 jobs:
+  standalone:
+    name: Standalone Blood (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-blood
+      - name: Test standalone Blood without the Servo host
+        working-directory: crates
+        run: |
+          blood check --offline
+          blood lint
+          blood run --offline bindings.main -- --tables "$RUNNER_TEMP/decisions.in"
+          cmp "$RUNNER_TEMP/decisions.in" ignite-native/src/decisions.in
+          blood test --offline --release
+          blood test --offline --release --seeds 64
+          blood run --offline --release flow_model.main
+          out="$RUNNER_TEMP/standalone"
+          blood run --offline --release bindings.main -- --standalone x86_64-unknown-linux-gnu "$out" static
+          test -s "$out/ignite.h"
+          test -s "$out/libignite_blood.a"
+          test ! -e "$out/ignite.rs"
+          test ! -e "$out/abi.txt"
+          cp "$RUNNER_TEMP/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$out/"
+          cp ../LICENSE "$out/SCORCH-LICENSE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scorch-standalone-Linux-X64
+          path: ${{ runner.temp }}/standalone/
+          if-no-files-found: error
+          retention-days: 14
+  intel-blood:
+    if: inputs.platform != 'apple-silicon' && inputs.platform != 'apple-silicon-15'
+    uses: ./.github/workflows/intel-runtime.yml
   rust:
+    needs: intel-blood
+    if: ${{ !cancelled() }}
     name: Rust (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
+        os: >-
+          ${{ fromJSON(
+            inputs.platform == 'apple-silicon' && '["macos-26"]' ||
+            inputs.platform == 'apple-silicon-15' && '["macos-15"]' ||
+            inputs.platform == 'all' && '["ubuntu-latest","windows-latest","macos-15-intel","ubuntu-24.04-arm","macos-15","macos-26"]' ||
+            '["ubuntu-latest","windows-latest","macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Cross-assemble Apple Silicon kernels
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for src in crates/ignite-native/src/*_aarch64.S; do
+            obj="$RUNNER_TEMP/${src##*/}.o"
+            clang --target=arm64-apple-darwin -fPIC -c "$src" -o "$obj"
+            file "$obj" | grep -F 'Mach-O 64-bit arm64'
+          done
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Configure hosted Windows LLVM
@@ -30,16 +86,65 @@ jobs:
             throw "Windows native kernels require clang and llvm-lib"
           }
           "LLVM_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: ./.github/actions/setup-blood
       - name: Formatting
-        run: cargo +stable fmt --all -- --check
+        shell: bash
+        run: |
+          cargo +stable fmt --all -- --check
+          rustfmt +stable --edition 2021 --check crates/ignite-native/src/blood.rs crates/ignite-network/src/blood.rs
       - name: Check
         run: cargo +stable check --workspace --all-targets
       - name: Clippy
         run: cargo +stable clippy --workspace --all-targets -- -D warnings
       - name: Tests
         run: cargo +stable test --workspace
+      - name: Check the portable SDK build
+        if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
+        run: cargo +stable test --workspace --no-default-features
       - name: Build
         run: cargo +stable build --workspace
-      - name: Compare single and multi-painter frame batching
-        if: runner.os == 'Linux'
-        run: cargo +stable run --release -p ignite-render --example frame_batch
+      - name: Prepare the native static bundle
+        if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
+        shell: bash
+        run: |
+          set -eo pipefail
+          host=$(rustc +stable -vV | awk '/^host: / {print $2}')
+          bash scripts/blood_shared.sh "$host" "$RUNNER_TEMP/ignite-shared" static
+          echo "SCORCH_BLOOD_BUNDLE=$RUNNER_TEMP/ignite-shared" >> "$GITHUB_ENV"
+      - name: Test the precompiled runtime with and without assembly
+        shell: bash
+        run: |
+          set -eo pipefail
+          unset SCORCH_BLOOD
+          test -n "$SCORCH_BLOOD_BUNDLE"
+          temp="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then temp=$(cygpath -u "$temp"); fi
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" != macOS-X64 ]]; then
+            cp "$temp/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$temp/ignite-shared/"
+          fi
+          git rev-parse HEAD > "$temp/ignite-shared/revision.txt"
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" == Linux-ARM64 ]]; then
+            # ARM Linux only has assembly storage, not ARM byte-count kernels.
+            IGNITE_EXPECT_BLOOD=1 IGNITE_CORE_EXPECT_BLOOD=1 cargo +stable test --workspace --release
+          else
+            IGNITE_EXPECT_ASM=1 IGNITE_CORE_EXPECT_NATIVE=1 cargo +stable test --workspace --release
+          fi
+          IGNITE_EXPECT_BLOOD=1 IGNITE_CORE_EXPECT_BLOOD=1 cargo +stable test --workspace --release --no-default-features
+      - name: Buffer guard pages with and without assembly
+        if: runner.os != 'Linux' || runner.arch == 'X64'
+        shell: bash
+        run: |
+          cargo +stable fmt --manifest-path tests/native/Cargo.toml -- --check
+          cargo +stable test --release --locked --manifest-path tests/native/Cargo.toml
+          cargo +stable test --release --locked --manifest-path tests/native/Cargo.toml --no-default-features
+      - name: Check native tests with AddressSanitizer
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          rustup toolchain install nightly --profile minimal
+          RUSTFLAGS="-Zsanitizer=address" cargo +nightly test --target x86_64-unknown-linux-gnu --locked --manifest-path tests/native/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scorch-blood-${{ runner.os }}-${{ runner.arch }}${{ matrix.os == 'macos-26' && '-26' || '' }}
+          path: ${{ runner.temp }}/ignite-shared/
+          if-no-files-found: error
+          retention-days: 14

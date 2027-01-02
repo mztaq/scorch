@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.dialog
+
+pub enum Selection { Cancelled, Failed, Selected(str) }
+
+// Load toolkit entry points on demand. Builds for headless machines need
+// neither GTK development files nor a display. No path comes from a URL.
+pub extern service Native {
+    fn load(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn symbol(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn close(lib: u64) -> i32 = "dlclose"
+    @indirect fn initialize(fp: u64, argc: u64, argv: u64) -> i32
+    @indirect fn create(fp: u64, @ptr title: [u8], owner: u64, action: i32, accept: u64, cancel: u64) -> u64
+    @indirect fn run(fp: u64, dialog: u64) -> i32
+    @indirect fn set_text(fp: u64, obj: u64, @ptr text: [u8])
+    @indirect fn folder(fp: u64, obj: u64, @ptr path: [u8]) -> i32
+    @indirect fn attach(fp: u64, obj: u64, value: u64)
+    @indirect fn flag(fp: u64, obj: u64, enabled: i32)
+    @indirect fn make(fp: u64) -> u64
+    @indirect fn get(fp: u64, obj: u64) -> u64
+    @indirect fn release(fp: u64, obj: u64)
+    @indirect fn copy(fp: u64, @ptr mut dst: [u8], src: u64, capacity: u64) -> u64
+}
+
+priv fn nul(s: str) -> Vec<u8> {
+    let data = Vec.filled<u8>(s.len() + 1, 0)
+    let _ = std.slice.copy_bytes(mut data[0..s.len()], std.bytes.of_str(s))
+    data
+}
+
+priv fn selected(ptr: u64, copy: u64) -> Selection needs { Native } {
+    if ptr == 0 || copy == 0 { return .Failed }
+    let buf = Vec.filled<u8>(ignite.transfer.DEST_SIZE + 8, 0u8)
+    let n = Native.copy(copy, mut buf.view_of_mut(), ptr, ignite.transfer.DEST_SIZE + 8)
+    if n == 0 || n >= buf.len() { return .Failed }
+    let path = std.bytes.to_str(buf.view_of()[0..n]) ?? { return .Failed }
+    .Selected(path)
+}
+
+pub fn gtk(p: ignite.launcher.Picker, dir: str) -> Selection needs { Native, std.sys.Fs, std.sys.Process } {
+    // RTLD_NOW | RTLD_NODELETE keeps registered GTypes alive between dialogs.
+    let lib = Native.load(c"libgtk-3.so.0", 4098)
+    if lib == 0 { return fallback(p, dir) }
+    defer { let _ = Native.close(lib) }
+    let init = Native.symbol(lib, c"gtk_init_check")
+    let create = Native.symbol(lib, c"gtk_file_chooser_native_new")
+    let release = Native.symbol(lib, c"g_object_unref")
+    let run = Native.symbol(lib, c"gtk_native_dialog_run")
+    let get = Native.symbol(lib, c"gtk_file_chooser_get_filename")
+    let free = Native.symbol(lib, c"g_free")
+    let copy = Native.symbol(lib, c"g_strlcpy")
+    if init == 0 || create == 0 || release == 0 || run == 0 || get == 0 || free == 0 || copy == 0 { return .Failed }
+    if Native.initialize(init, 0, 0) == 0 { return fallback(p, dir) }
+    let save = p.filename.len() > 0
+    let panel = Native.create(create, nul(p.title), 0, if save { 1 } else { 0 }, 0, 0)
+    if panel == 0 { return .Failed }
+    defer Native.release(release, panel)
+    if dir.len() != 0 {
+        let folder = Native.symbol(lib, c"gtk_file_chooser_set_current_folder")
+        if folder != 0 { let _ = Native.folder(folder, panel, nul(dir)) }
+    }
+    if save {
+        let filename = Native.symbol(lib, c"gtk_file_chooser_set_current_name")
+        let confirm = Native.symbol(lib, c"gtk_file_chooser_set_do_overwrite_confirmation")
+        if filename == 0 || confirm == 0 { return .Failed }
+        Native.set_text(filename, panel, nul(p.filename))
+        Native.flag(confirm, panel, 1)
+    } else {
+        let new_filter = Native.symbol(lib, c"gtk_file_filter_new")
+        let label = Native.symbol(lib, c"gtk_file_filter_set_name")
+        let pattern = Native.symbol(lib, c"gtk_file_filter_add_pattern")
+        let add = Native.symbol(lib, c"gtk_file_chooser_add_filter")
+        if new_filter == 0 || label == 0 || pattern == 0 || add == 0 { return .Failed }
+        let filter = Native.make(new_filter)
+        if filter == 0 { return .Failed }
+        Native.set_text(label, filter, nul(p.label))
+        Native.set_text(pattern, filter, nul("*.${p.extension}"))
+        Native.attach(add, panel, filter)
+    }
+    let response = Native.run(run, panel)
+    if response == -6 || response == -4 { return .Cancelled }
+    if response != -3 { return .Failed }
+    let path = Native.get(get, panel)
+    if path == 0 { return .Failed }
+    defer Native.release(free, path)
+    selected(path, copy)
+}
+
+// Minimal Linux installations may ship a KDE or GNOME picker without GTK3.
+// Run a fixed system binary directly. Never retry a dismissed modal panel.
+priv fn result(status: std.sys.Exit, line: str) -> Selection {
+    if status is .Code(1) { return .Cancelled }
+    if !(status is .Code(0)) { return .Failed }
+    let path = std.text.strip_suffix(line, "\n") ?? { return .Failed }
+    if !path.starts_with("/") || path.len() >= ignite.transfer.DEST_SIZE + 8 ||
+       std.text.contains(path, "\n") || std.text.contains(path, "\r") { return .Failed }
+    .Selected(path)
+}
+
+pub fn fallback(p: ignite.launcher.Picker, dir: str) -> Selection needs { std.sys.Fs, std.sys.Process } {
+    let kde = std.sys.Fs.exists("/usr/bin/kdialog") ?? false
+    let save = p.filename.len() != 0
+    let path = if dir.len() == 0 { p.filename.clone() }
+               else { std.path.join_in(.Posix, dir, p.filename) }
+    let cmd = std.sys.command(if kde { "/usr/bin/kdialog" } else { "/usr/bin/zenity" })
+    if kde {
+        for arg in ["--title", p.title.clone(), if save { "--getsavefilename" } else { "--getopenfilename" }, path.clone()] {
+            std.sys.arg(mut cmd, arg)
+        }
+        if !save { std.sys.arg(mut cmd, "${p.label} (*.${p.extension})") }
+    } else {
+        std.sys.arg(mut cmd, "--file-selection")
+        std.sys.arg(mut cmd, "--title=${p.title}")
+        if path.len() != 0 { std.sys.arg(mut cmd, "--filename=$path") }
+        if save {
+            std.sys.arg(mut cmd, "--save")
+            std.sys.arg(mut cmd, "--confirm-overwrite")
+        } else { std.sys.arg(mut cmd, "--file-filter=${p.label} | *.${p.extension}") }
+    }
+    let out = std.sys.Process.run_status(cmd) ?? { return .Failed }
+    result(out.status, out.stdout)
+}
+
+test "fallback picker preserves spaces and handles cancellation without a path" {
+    let .Selected(path) = result(.Code(0), "/home/日/a b \n") else { assert false; return }
+    assert path == "/home/日/a b "
+    assert result(.Code(1), "/tmp/ignored\n") is .Cancelled
+    assert result(.Code(0), "/tmp/a\n/tmp/b\n") is .Failed
+    assert result(.Code(0), "relative\n") is .Failed
+    assert result(.Code(2), "") is .Failed
+}

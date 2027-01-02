@@ -4,5 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["native"]
+native = ["ignite-native/native-asm"]
+
+[dependencies]
+ignite-native = { path = "../ignite-native", default-features = false }
+
 [lints]
 workspace = true

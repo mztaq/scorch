@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.dialog
+
+// Each objc_msgSend call has the fixed argument and return types of its
+// selector. All objects are borrowed inside a main-thread autorelease pool.
+pub extern service Cocoa {
+    @indirect fn name(fp: u64, text: std.ffi.CStr) -> u64
+    @indirect fn get(fp: u64, target: u64, selector: u64) -> u64
+    @indirect fn make(fp: u64, target: u64, selector: u64, arg: u64) -> u64
+    @indirect fn string(fp: u64, target: u64, selector: u64, @ptr value: [u8]) -> u64
+    @indirect fn set(fp: u64, target: u64, selector: u64, arg: u64)
+    @indirect fn main_thread(fp: u64) -> i32
+    @indirect fn drain(fp: u64, target: u64, selector: u64)
+}
+
+@derive(Copy)
+priv struct Runtime { cls: u64, sel: u64, send: u64 }
+
+priv fn read(r: Runtime, obj: u64, selector: std.ffi.CStr) -> u64 needs { Cocoa } {
+    Cocoa.get(r.send, obj, Cocoa.name(r.sel, selector))
+}
+
+priv fn text(r: Runtime, value: str) -> u64 needs { Cocoa } {
+    Cocoa.string(r.send, Cocoa.name(r.cls, c"NSString"), Cocoa.name(r.sel, c"stringWithUTF8String:"), nul(value))
+}
+
+pub fn mac(p: ignite.launcher.Picker, dir: str) -> Selection needs { Native, Cocoa } {
+    let kit = Native.load(c"/System/Library/Frameworks/AppKit.framework/AppKit", 2)
+    if kit == 0 { return .Failed }
+    defer { let _ = Native.close(kit) }
+    // Darwin RTLD_DEFAULT searches AppKit, libobjc and libSystem.
+    let scope = std.u64.MAX - 1
+    let main = Native.symbol(scope, c"pthread_main_np")
+    let copy = Native.symbol(scope, c"strlcpy")
+    let r = Runtime {
+        cls: Native.symbol(scope, c"objc_getClass"), sel: Native.symbol(scope, c"sel_registerName"),
+        send: Native.symbol(scope, c"objc_msgSend")
+    }
+    if main == 0 || copy == 0 || r.cls == 0 || r.sel == 0 || r.send == 0 { return .Failed }
+    if Cocoa.main_thread(main) == 0 { return .Failed }
+    let pool = read(r, Cocoa.name(r.cls, c"NSAutoreleasePool"), c"new")
+    if pool == 0 { return .Failed }
+    defer Cocoa.drain(r.send, pool, Cocoa.name(r.sel, c"drain"))
+    let save = p.filename.len() > 0
+    let panel = if save { read(r, Cocoa.name(r.cls, c"NSSavePanel"), c"savePanel") }
+                else { read(r, Cocoa.name(r.cls, c"NSOpenPanel"), c"openPanel") }
+    if panel == 0 { return .Failed }
+    Cocoa.set(r.send, panel, Cocoa.name(r.sel, c"setTitle:"), text(r, p.title))
+    if dir.len() != 0 {
+        let url = Cocoa.make(r.send, Cocoa.name(r.cls, c"NSURL"), Cocoa.name(r.sel, c"fileURLWithPath:"), text(r, dir))
+        if url != 0 { Cocoa.set(r.send, panel, Cocoa.name(r.sel, c"setDirectoryURL:"), url) }
+    }
+    if save {
+        Cocoa.set(r.send, panel, Cocoa.name(r.sel, c"setNameFieldStringValue:"), text(r, p.filename))
+    } else {
+        let types = Cocoa.make(r.send, Cocoa.name(r.cls, c"NSArray"), Cocoa.name(r.sel, c"arrayWithObject:"), text(r, p.extension))
+        if types == 0 { return .Failed }
+        Cocoa.set(r.send, panel, Cocoa.name(r.sel, c"setAllowedFileTypes:"), types)
+    }
+    let response = read(r, panel, c"runModal")
+    if response == 0 { return .Cancelled }
+    if response != 1 { return .Failed }
+    let path = read(r, read(r, panel, c"URL"), c"path")
+    selected(read(r, path, c"UTF8String"), copy)
+}

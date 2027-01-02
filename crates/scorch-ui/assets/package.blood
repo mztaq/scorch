@@ -1,0 +1,6 @@
+Package {
+    name: "shell_assets"
+    src: "."
+    deps: [Dep { name: "shell_codec" }]
+    caps: [.Fs]
+}

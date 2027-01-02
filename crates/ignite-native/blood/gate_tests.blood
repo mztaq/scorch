@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.flow
+
+test "unclaimed grants never release a transport on stale cancellation" {
+    let h = create(1, 2, 1, 1, 1, 10)
+    let site = std.bytes.of_str("site")
+    let origin = std.bytes.of_str("cdn")
+    let id = 0u64
+    assert submit(h, site, origin, 0, 0, 1, mut id) == 1 && id == 0
+    assert submit(h, site, origin, 2, 0, 0, mut id) == 1 && id == 1
+    assert submit(h, site, origin, 3, 0, 0, mut id) == 1 && id == 2
+    assert submit(h, site, origin, 0, 0, 0, mut id) == 2
+    assert submit(h, [255u8], origin, 0, 0, 0, mut id) == 0
+    assert submit(h, site, [255u8], 0, 0, 1, mut id) == 0
+    assert release_gate(h, 0, 4, 0) == 2
+    assert release_gate(h, 0, 0, 0) == 1
+    assert release_gate(h, 0, 0, 0) == 2
+    assert release_gate(h, 1, 1, 0) == 2
+    assert release_gate(h, 1, 4, 0) == 1
+    assert poll_gate(h, 0, 2) == 5
+    assert poll_gate(h, 0, 2) == 1
+    assert release_gate(h, 2, 4, 0) == 2
+    assert release_gate(h, 2, 5, 0) == 0
+    assert release_gate(h, 2, 2, 0) == 1
+    let q = 9u64
+    let a = 9u64
+    assert counts(h, mut q, mut a) == 1 && q == 0 && a == 0
+    assert release(h) == 1
+    assert poll_gate(h, 0, 2) == 0 && release_gate(h, 2, 4, 0) == 0
+}
+
+test "one wake fills all available origins and preserves priority" {
+    let h = create(3, 6, 1, 1, 1, 100)
+    let p = std.bytes.of_str("partition")
+    let a = std.bytes.of_str("a")
+    let b = std.bytes.of_str("b")
+    let id = 0u64
+    assert submit(h, p, a, 3, 0, 0, mut id) == 1
+    assert submit(h, p, a, 0, 1, 0, mut id) == 1
+    assert submit(h, p, b, 1, 2, 0, mut id) == 1
+    assert submit(h, b, a, 2, 3, 0, mut id) == 1
+    assert poll_gate(h, 4, 1) == 7
+    let queued = 0u64
+    let active = 0u64
+    assert counts(h, mut queued, mut active) == 1 && queued == 1 && active == 3
+    assert poll_gate(h, 5, 0) == 1
+    assert poll_gate(h, 5, 3) == 5
+    assert poll_gate(h, 5, 2) == 5
+    assert release_gate(h, 0, 4, 5) == 1
+    assert release_gate(h, 1, 0, 5) == 1
+    assert release_gate(h, 2, 0, 5) == 1
+    assert release_gate(h, 3, 0, 5) == 1
+    assert counts(h, mut queued, mut active) == 1 && queued == 0 && active == 0
+    assert release(h) == 1
+}
+
+// Independent FIFO with a fixed three-slot window. State 0 is queued,
+// 1 reserved, 2 claimed and 3 released. Randomly interleave polling,
+// cancellation, completion and retries against IDs already released.
+test "random waiter lifetimes conserve every server slot" (seed: u64, mut tape: std.Tape) {
+    let h = create(3, 32, 3, 3, 3, 10)
+    let site = std.bytes.of_str("top")
+    let origin = std.bytes.of_str("origin")
+    let model = Vec.filled<u8>(32, 0u8)
+    for i in 0..32 {
+        let id = std.u64.MAX
+        assert submit(h, site, origin, 1, i, 0, mut id) == 1 && id == i
+    }
+    assert poll_gate(h, 32, std.u64.MAX) == 3
+    for i in 0..3 { model[i] = 1 }
+    for step in 0..160 {
+        let id = tape.pick(32)
+        let action = tape.pick(3)
+        let now = step + 33
+        if action == 0 {
+            let status = poll_gate(h, now, id)
+            if model[id] == 1 {
+                assert status == 5
+                model[id] = 2
+            } else { assert status == 1 }
+        } else {
+            let waiter = action == 1
+            let allowed = if waiter { model[id] < 2 } else { model[id] == 2 }
+            let event = if waiter { 4u64 } else { tape.pick(4) }
+            let status = release_gate(h, id, event, now)
+            if allowed {
+                assert status == 1
+                let refill = model[id] != 0
+                model[id] = 3
+                if refill {
+                    for i in 0..32 {
+                        if model[i] == 0 {
+                            model[i] = 1
+                            break
+                        }
+                    }
+                }
+            } else { assert status == 2 }
+        }
+        let q = 0u64
+        let a = 0u64
+        assert counts(h, mut q, mut a) == 1
+        assert q == std.bytes.count_byte(model, 0)
+        assert a == std.bytes.count_byte(model, 1) + std.bytes.count_byte(model, 2)
+    }
+    assert release(h) == 1
+}
