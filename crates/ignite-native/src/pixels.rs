@@ -8,15 +8,6 @@ pub fn supported() -> bool {
     crate::avx2_available() || crate::neon_available()
 }
 
-/// Pixel conversions are also available in portable Blood builds.
-pub fn available() -> bool {
-    true
-}
-
-pub fn png_available() -> bool {
-    true
-}
-
 /// Tightly packed channels after the decoder has applied orientation.
 #[derive(Clone, Copy)]
 pub enum Decoded<'a> {

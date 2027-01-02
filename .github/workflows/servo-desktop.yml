@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/actions/servo-linux/action.yml'
       - '.github/actions/setup-blood/action.yml'
+      - '.github/workflows/intel-runtime.yml'
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
@@ -30,7 +31,6 @@ on:
       - 'crates/ignite-native/blood/**'
       - 'crates/ignite-native/bindings/**'
       - 'crates/ignite-native/src/**'
-      - 'tests/native/**'
       - 'assets/icons/**'
       - '.github/workflows/servo-desktop.yml'
   push:
@@ -38,6 +38,7 @@ on:
     paths:
       - '.github/actions/servo-linux/action.yml'
       - '.github/actions/setup-blood/action.yml'
+      - '.github/workflows/intel-runtime.yml'
       - 'engine/servo-revision.txt'
       - 'engine/ignite_flow*.rs'
       - 'engine/ignite_runtime.rs'
@@ -63,7 +64,6 @@ on:
       - 'crates/ignite-native/blood/**'
       - 'crates/ignite-native/bindings/**'
       - 'crates/ignite-native/src/**'
-      - 'tests/native/**'
       - 'assets/icons/**'
       - '.github/workflows/servo-desktop.yml'
   workflow_dispatch:
@@ -86,24 +86,7 @@ jobs:
       github.event_name == 'push' ||
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-browser-ci')) ||
       contains(fromJSON('["standard","intel-mac","all"]'), inputs.platform)
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-blood
-      - name: Cross-compile Blood for Intel macOS
-        run: |
-          bash scripts/blood_shared.sh x86_64-apple-darwin "$RUNNER_TEMP/intel"
-          lipo "$RUNNER_TEMP/intel/libignite_blood.dylib" -verify_arch x86_64
-          cp "$RUNNER_TEMP/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$RUNNER_TEMP/intel/"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: intel-blood
-          path: ${{ runner.temp }}/intel/
-          if-no-files-found: error
-          retention-days: 2
+    uses: ./.github/workflows/intel-runtime.yml
   desktop:
     needs: intel-blood
     if: ${{ !cancelled() }}
@@ -132,60 +115,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - name: Set up Blood
-        if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
+        if: runner.os != 'Windows'
         uses: ./.github/actions/setup-blood
-      - uses: actions/download-artifact@v4
-        if: runner.os == 'macOS' && runner.arch == 'X64'
-        with:
-          name: intel-blood
-          path: ${{ runner.temp }}/ignite-blood
-      - name: Link the Intel Blood library for native tests and packaging
-        if: runner.os == 'macOS' && runner.arch == 'X64'
-        run: |
-          dir="$RUNNER_TEMP/ignite-blood"
-          lib="$dir/libignite_blood.dylib"
-          lipo "$lib" -verify_arch x86_64
-          install_name_tool -id "$lib" "$lib"
-          codesign --force --sign - "$lib"
-          echo "SCORCH_BLOOD_BUNDLE=$dir" >> "$GITHUB_ENV"
-          echo "SCORCH_BLOOD=1" >> "$GITHUB_ENV"
-      - name: Test the Intel Blood library with and without assembly
-        if: runner.os == 'macOS' && runner.arch == 'X64'
-        run: |
-          unset SCORCH_BLOOD
-          cargo +stable test --workspace --release --features scorch-ui/servo-host
-          cargo +stable test --workspace --release --features scorch-ui/servo-host --no-default-features
-          git rev-parse HEAD > "$SCORCH_BLOOD_BUNDLE/revision.txt"
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS' && runner.arch == 'X64'
-        with:
-          name: scorch-blood-macOS-X64
-          path: ${{ runner.temp }}/ignite-blood/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Build the Blood runtime and test both dispatch modes
-        if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
-        shell: bash
-        run: |
-          set -eo pipefail
-          (
-            cd crates
-            blood check --offline
-            blood lint
-            blood run --offline bindings.main -- --tables "$RUNNER_TEMP/decisions.in"
-            cmp "$RUNNER_TEMP/decisions.in" ignite-native/src/decisions.in
-            blood test --offline --release
-            blood test --offline --release --seeds 64
-            blood run --offline --release flow_model.main
-          )
-          rustup toolchain install stable --profile minimal --component rustfmt
-          rustfmt +stable --edition 2021 --check crates/ignite-native/src/blood.rs
-          rustfmt +stable --edition 2021 --check crates/ignite-network/src/blood.rs
-          args=(-p scorch-ui -p ignite-native -p ignite-core -p ignite-render -p ignite-network -p ignite-graph -p ignite-predict -p ignite-memory -p ignite-cache -p scorch-shields)
-          cargo +stable test --release "${args[@]}"
-          cargo +stable test --release --no-default-features "${args[@]}"
-          cargo +stable test --release --locked --manifest-path tests/native/Cargo.toml --test guard_pages
-          cargo +stable test --release --locked --manifest-path tests/native/Cargo.toml --no-default-features --test guard_pages
       - name: Test the desktop UI and select a full native build for UI changes
         if: runner.os == 'Linux'
         run: |
@@ -357,11 +288,10 @@ jobs:
             sudo apt-get install -y libcurl4-openssl-dev
           fi
           bash tools/scorch-get/bundle.sh upstream-servo/resources
-          if [[ "${SCORCH_BLOOD:-0}" == 1 ]]; then
-            notices=upstream-servo/resources/blood
-            mkdir -p "$notices"
-            cp "$RUNNER_TEMP/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/"
-          fi
+          notices=upstream-servo/resources/blood
+          mkdir -p "$notices"
+          source_dir="${SCORCH_BLOOD_BUNDLE:-$RUNNER_TEMP/ignite-blood}"
+          cp "$source_dir/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/"
           if [[ "$RUNNER_OS" == Linux ]]; then
             cp upstream-servo/resources/scorch-get/scorch-get upstream-servo/target/production/
           fi

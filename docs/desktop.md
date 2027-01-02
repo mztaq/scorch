@@ -30,15 +30,15 @@ regenerate them whenever Blood sources, the generator or packed UI assets change
 | Linux x64 | Rust CI | Static |
 | Windows x64 | Rust CI | DLL |
 | Linux ARM64 and Apple Silicon | Manual Rust CI | Static |
-| Intel macOS | Experimental Servo desktop with Intel enabled | Dylib |
+| Intel macOS | Rust CI | Dylib |
 
-Extract the entire artifact. For a static build from the Scorch root, run
+The macOS 26 bundle has a `-26` suffix. Extract the entire artifact. For a static build from the Scorch root, run
 the following before the desktop build above.
 
 ```sh
 unset SCORCH_BLOOD
 export SCORCH_BLOOD_BUNDLE="$HOME/scorch-blood"
-cargo test --release --workspace --features scorch-ui/servo-host
+cargo test --release --workspace
 ```
 
 For Windows PowerShell, set the absolute bundle directory and include its DLL

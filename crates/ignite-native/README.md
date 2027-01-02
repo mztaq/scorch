@@ -50,7 +50,7 @@ The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF
 
 Pull requests test portable Blood and native assembly on Linux, Windows and Intel macOS. Linux also assembles the Apple Silicon kernels into ARM64 Mach-O objects. This checks assembly syntax and object format only.
 
-To run the tests on Apple Silicon, open **Actions → Ignite native dispatch → Run workflow** and select the branch. Choose `apple-silicon` for macOS 26 or `apple-silicon-15` for macOS 15. The `all` option runs the standard platforms plus macOS 26.
+To run the tests on Apple Silicon, open **Actions → Rust CI → Run workflow** and select the branch. Choose `apple-silicon` for macOS 26 or `apple-silicon-15` for macOS 15. The `all` option covers the standard platforms, Linux ARM64 and both Apple Silicon runners.
 
 The experimental Servo desktop workflow runs a quick Linux integration check on relevant PRs and production Unicode checks during full platform builds. Guard pages detect accesses across page boundaries, not all possible memory-safety bugs. Apple Silicon and Windows results require their native runners.
 

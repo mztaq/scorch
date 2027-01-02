@@ -249,16 +249,14 @@ mod tests {
     #[test]
     fn css_never_borrows_non_ascii_or_encoding_declarations() {
         let mut data = [b'a'; 319];
-        if crate::pixels::available() {
-            assert_eq!(ascii_css(&data), std::str::from_utf8(&data).ok());
-        }
+        assert_eq!(ascii_css(&data), std::str::from_utf8(&data).ok());
         for i in 0..data.len() {
             data[i] = 0x80;
             assert_eq!(ascii_css(&data), None);
             data[i] = b'a';
         }
         data[..8].copy_from_slice(b"@media  ");
-        assert_eq!(ascii_css(&data).is_some(), crate::pixels::available());
+        assert!(ascii_css(&data).is_some());
         data[..8].copy_from_slice(b"@ChArSeT");
         assert_eq!(ascii_css(&data), None);
         data[..8].copy_from_slice(b"@charset");

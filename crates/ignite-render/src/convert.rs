@@ -17,17 +17,6 @@ pub fn svg_opaque(data: &[u8]) -> bool {
     pixels::svg_opaque(data)
 }
 
-/// Check before allocating the filtered surface.
-pub fn native_png_rows() -> bool {
-    pixels::png_available()
-}
-
-/// The integrated decoder requires Blood for container admission. Standalone
-/// assembly experiments still exercise the raw row and palette kernels.
-pub fn native_png_decoder() -> bool {
-    native_png_rows()
-}
-
 pub enum Png {
     Rgba(usize),
     Rgb,
@@ -51,7 +40,7 @@ pub fn png_route(input: &[u8]) -> Result<Png, &'static str> {
 }
 
 pub fn finish_png_rows(data: &mut Vec<u8>, stride: usize) -> bool {
-    native_png_rows() && pixels::png_rows_rgba8(data, stride)
+    pixels::png_rows_rgba8(data, stride)
 }
 
 /// Convert each palette entry once instead of multiplying every pixel.
@@ -62,9 +51,6 @@ pub fn indexed_png(
     rgb: &[u8],
     alpha: &[u8],
 ) -> Option<(Vec<u8>, bool)> {
-    if !native_png_rows() {
-        return None;
-    }
     if !ignite_native::avx2_available() {
         return ignite_native::portable::decode_indexed(input, width, depth, rgb, alpha);
     }
@@ -86,9 +72,6 @@ pub fn indexed_png(
 /// Decode into the RGB prefix of the final surface. The decoder expects
 /// initialized bytes, but the last quarter needs no initial clear.
 pub fn rgb_buffer(width: u32, height: u32) -> Option<Vec<u8>> {
-    if !pixels::available() {
-        return None;
-    }
     let capacity = ignite_native::portable::rgb_capacity(width, height)?;
     let mut data = Vec::new();
     data.try_reserve_exact(capacity).ok()?;

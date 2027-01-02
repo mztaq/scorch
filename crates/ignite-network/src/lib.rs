@@ -7,8 +7,6 @@
 mod blood;
 pub use blood::{Gate, Scheduler};
 
-pub const USES_BLOOD: bool = true;
-
 /// Opaque canonical keys supplied by the engine, never raw page input.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Scope {

@@ -196,7 +196,6 @@ fn portable_palette_matches_each_alpha_and_channel() {
 #[test]
 fn blood_dispatch_and_thread_lifetime() {
     use ignite_native::{histogram_backend, portable, utf16_len_with};
-    assert!(Backend::Blood.available());
     if !cfg!(any(ignite_native_x86, ignite_native_neon)) {
         assert_eq!(selected_backend(), Backend::Blood);
         assert_eq!(histogram_backend(), Backend::Blood);

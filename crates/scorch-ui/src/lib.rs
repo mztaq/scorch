@@ -209,8 +209,6 @@ mod desktop_bridge {
     fn launcher_restores_only_complete_unambiguous_records() {
         use launcher as plan;
         use std::fs;
-        #[cfg(unix)]
-        use std::os::unix::ffi::OsStrExt;
         let base = std::env::temp_dir().join(format!("scorch-manager-{}", std::process::id()));
         fs::create_dir(&base).unwrap();
         let folder = base.join("scorch").join("jobs").join("job-1");
@@ -234,8 +232,16 @@ mod desktop_bridge {
         fs::create_dir(&duplicate_folder).unwrap();
         fs::write(duplicate_folder.join("paused"), bytes).unwrap();
         fs::create_dir(folder.with_file_name("unrelated")).unwrap();
-        #[cfg(unix)]
-        fs::create_dir(folder.with_file_name(std::ffi::OsStr::from_bytes(b"job-\xff"))).unwrap();
+        let incomplete = folder.with_file_name("job-未完");
+        fs::create_dir(&incomplete).unwrap();
+        fs::write(incomplete.join("paused"), &bytes[..4096]).unwrap();
+        // macOS rejects malformed UTF-8 before the launcher sees the directory.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            fs::create_dir(folder.with_file_name(std::ffi::OsStr::from_bytes(b"job-\xff")))
+                .unwrap();
+        }
         let manager = plan::open(false, root);
         let private = plan::open(true, root);
         assert_ne!(manager, 0);

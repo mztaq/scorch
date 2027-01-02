@@ -178,9 +178,6 @@ fn readonly_inputs() {
 #[test]
 fn glyph_runs_end_at_guard_and_match_scalar_positions() {
     use std::mem::MaybeUninit;
-    if !native::pixels::available() {
-        return;
-    }
     guarded(
         |page| {
             for len in 32..=160 {
@@ -226,9 +223,6 @@ fn glyph_runs_end_at_guard_and_match_scalar_positions() {
 
 #[test]
 fn compact_texture_strips_match_exact_byte_edges() {
-    if !native::pixels::available() {
-        return;
-    }
     guarded(
         |page| {
             for stride in 32..=129 {
@@ -259,9 +253,6 @@ fn compact_texture_strips_match_exact_byte_edges() {
 
 #[test]
 fn document_scans_and_animation() {
-    if !native::pixels::available() {
-        return;
-    }
     guarded(
         |page| {
             for n in 16..=511 {
@@ -279,10 +270,7 @@ fn document_scans_and_animation() {
                     assert_eq!(native::scan::html_end(data), Some(0));
                     data.fill(32);
                 }
-                assert_eq!(
-                    native::scan::ascii_css(b).is_some(),
-                    n >= 128 || native::Backend::Blood.available()
-                );
+                assert!(native::scan::ascii_css(b).is_some());
                 #[cfg(feature = "native-asm")]
                 if native::pixels::supported() {
                     // SAFETY: CPU checked above. Search needs 16 bytes, ASCII 32.
@@ -708,9 +696,6 @@ fn frame_and_readback_edges() {
 
 #[test]
 fn portable_text_and_frame_tails() {
-    if !native::Backend::Blood.available() {
-        return;
-    }
     guarded(
         |page| {
             for n in 1..=512 {
@@ -740,9 +725,6 @@ fn portable_text_and_frame_tails() {
 
 #[test]
 fn frame_copy_and_opacity_stop_at_page_edges() {
-    if !native::pixels::available() {
-        return;
-    }
     guarded(
         |page| {
             for n in (128..=512).step_by(4) {
