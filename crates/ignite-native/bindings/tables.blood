@@ -92,6 +92,7 @@ priv fn write_policy_tables(mut output: std.bytes.Bytes) fails { std.Malformed }
     write_cache_rules(mut output)?
     write_budgets(mut output)?
     write_ranks(mut output)?
+    write_fetch(mut output)
     write_dispatch(mut output)
 }
 
@@ -135,4 +136,28 @@ priv fn write_dispatch(mut out: std.bytes.Bytes) {
         out.push_str("    Kernels { count: $counts, prefix: $prefix, text: ${backend(p.text)} },\n")
     }
     out.push_str("];\n")
+}
+
+// One byte per combination. Index only metadata, never a URL or site key.
+priv fn write_fetch(mut output: std.bytes.Bytes) {
+    output.push_str("pub const GUARD_STARTER: &str = \"${ignite.guard.STARTER}\";\n")
+    output.push_str("pub(super) const FLOW: u8 = ${ignite.priority.FLOW};\n")
+    output.push_str("pub(super) const GUARD: u8 = ${ignite.priority.GUARD};\n")
+    output.push_str("pub(super) const FETCH: [u8; 256] = [\n")
+    for row in 0..16 {
+        let cells = Vec.new<str>()
+        for col in 0..16 {
+            let bits = row * 16 + col
+            let q = ignite.priority.Fetch {
+                get: (bits & 1) != 0, body: (bits & 2) != 0,
+                keep_alive: (bits & 4) != 0, synchronous: (bits & 8) != 0,
+                internal: (bits & 16) != 0, navigation: (bits & 32) != 0,
+                socket: (bits & 64) != 0, web: (bits & 128) != 0
+            }
+            let value = ignite.priority.eligibility(q)
+            cells.push("$value")
+        }
+        output.push_str("    ${std.text.join(cells, ", ")},\n")
+    }
+    output.push_str("];\n")
 }

@@ -5,7 +5,7 @@
 #[cfg(not(ignite_blood))]
 use std::collections::HashSet;
 
-const STARTER: &str = "doubleclick.net,googlesyndication.com,google-analytics.com,adnxs.com";
+use ignite_native::decisions::GUARD_STARTER as STARTER;
 
 #[derive(Debug)]
 pub struct Guard {

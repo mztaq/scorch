@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 namespace ignite.guard
 
+pub const STARTER: str = "doubleclick.net,googlesyndication.com,google-analytics.com,adnxs.com"
+
 // Only lengths present in the rule set need a hash lookup. Each valid
 // hostname fits into 253 bytes, so the index takes four words per set.
 priv struct Domains {

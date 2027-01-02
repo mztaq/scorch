@@ -69,6 +69,10 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   on a Blood thread. [Session](blood/session.blood) manages temporary directories
   and Incognito processes. Servo presents native dialogs. The assembly helper
   validates checkpoints and transfers file data.
+- [Fetch eligibility](blood/priority.blood) produces a shared decision table
+  for scheduling and request filtering. Servo keeps its partition and URL
+  types. The table holds only request flags. Keepalive and synchronous loads
+  bypass scheduling while remaining eligible for filtering.
 - [Desktop filtering](blood/desktop.blood) checks ad and tracker host
   boundaries and data saver media extensions for eligible requests. The
   host skips disabled filters and clones the request URL only on a block.

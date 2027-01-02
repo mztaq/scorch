@@ -92,3 +92,64 @@ pub fn url_disk(partitioned: bool) -> bool {
 pub fn budget(private: bool) -> (usize, usize, u64) {
     BUDGET[private as usize]
 }
+
+/// Servo supplies metadata only. Keep partition keys and URLs in the host.
+pub struct Fetch {
+    pub get: bool,
+    pub body: bool,
+    pub keep_alive: bool,
+    pub synchronous: bool,
+    pub internal: bool,
+    pub navigation: bool,
+    pub socket: bool,
+    pub web: bool,
+}
+
+impl Fetch {
+    #[inline]
+    fn plan(&self) -> u8 {
+        let bits = self.get as u8
+            | (self.body as u8) << 1
+            | (self.keep_alive as u8) << 2
+            | (self.synchronous as u8) << 3
+            | (self.internal as u8) << 4
+            | (self.navigation as u8) << 5
+            | (self.socket as u8) << 6
+            | (self.web as u8) << 7;
+        FETCH[usize::from(bits)]
+    }
+
+    #[inline]
+    pub fn flow(&self) -> bool {
+        self.plan() & FLOW != 0
+    }
+
+    #[inline]
+    pub fn guard(&self) -> bool {
+        self.plan() & GUARD != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_fetch_plan_matches_the_original_servo_adapters() {
+        for bits in 0u8..=255 {
+            let q = Fetch {
+                get: bits & 1 != 0,
+                body: bits & 2 != 0,
+                keep_alive: bits & 4 != 0,
+                synchronous: bits & 8 != 0,
+                internal: bits & 16 != 0,
+                navigation: bits & 32 != 0,
+                socket: bits & 64 != 0,
+                web: bits & 128 != 0,
+            };
+            let eligible = q.get && !q.body && !q.navigation && !q.socket && q.web;
+            assert_eq!(q.flow(), eligible && !q.keep_alive && !q.synchronous);
+            assert_eq!(q.guard(), eligible && !q.internal);
+        }
+    }
+}

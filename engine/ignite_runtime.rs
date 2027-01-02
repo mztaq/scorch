@@ -11,6 +11,21 @@ use net_traits::request::{Destination, Initiator, InternalRequest, ParserMetadat
 use scorch_shields::Guard;
 use servo_url::Host;
 
+// Preserve Servo's request and URL types at this boundary. Both consumers
+// use the same Blood-generated decision for each combination of metadata.
+pub(crate) fn fetch(request: &Request, scheme: &str) -> ignite_graph::Fetch {
+    ignite_graph::Fetch {
+        get: request.method == Method::GET,
+        body: request.body.is_some(),
+        keep_alive: request.keep_alive,
+        synchronous: request.synchronous,
+        internal: request.is_internal_request == InternalRequest::Yes,
+        navigation: matches!(request.mode, RequestMode::Navigate),
+        socket: matches!(request.mode, RequestMode::WebSocket { .. }),
+        web: matches!(scheme, "http" | "https"),
+    }
+}
+
 // Keep Servo's enum conversion here. The Blood tables define both the
 // default priority and the effect of parser, preload and prefetch metadata.
 fn resource(request: &Request) -> Option<Node> {
@@ -76,19 +91,14 @@ pub fn memory_budget(private: bool) -> Option<ignite_memory::Budget> {
 /// Internal requests, user navigations and opaque/unknown sites keep Servo behavior.
 pub fn blocked(request: &Request) -> bool {
     let Some(guard) = Guard::configured() else { return false };
-    if request.method != Method::GET ||
-        request.body.is_some() || request.is_internal_request == InternalRequest::Yes ||
-        matches!(request.mode, RequestMode::Navigate | RequestMode::WebSocket { .. }) ||
-        resource(request).is_none()
-    {
-        return false;
-    }
+    if resource(request).is_none() { return false; }
     let Some(Site::Tuple { host: Host::Domain(site), .. }) =
         request.client.as_ref().and_then(|client| client.network_partition_key.as_ref())
     else { return false };
     let url = request.current_url();
+    if !fetch(request, url.scheme()).guard() { return false; }
     let Some(target) = url.host_str() else { return false };
-    if !matches!(url.scheme(), "http" | "https") || !guard.blocks(site, target) {
+    if !guard.blocks(site, target) {
         return false;
     }
     // Keep same-site resources even when a subdomain is on a block list.

@@ -5,10 +5,9 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use http::Method;
 use ignite_network::{Config, EnqueueError, Gate, Outcome, Priority, RequestId, Scope};
 use net_traits::pub_domains::Site;
-use net_traits::request::{Request, RequestMode};
+use net_traits::request::Request;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
@@ -22,21 +21,11 @@ pub fn enabled() -> bool {
 /// Only schedule ordinary, finite render resources with known engine-provided
 /// partition keys. Never invent a key or change the actual fetch semantics.
 pub fn classify(request: &Request) -> Option<(Scope, Priority)> {
-    if request.method != Method::GET ||
-        request.body.is_some() ||
-        request.keep_alive ||
-        request.synchronous ||
-        matches!(request.mode, RequestMode::WebSocket { .. } | RequestMode::Navigate)
-    {
-        return None;
-    }
     let Site::Tuple { scheme, host } = request.client.as_ref()?.network_partition_key.as_ref()? else {
         return None;
     };
     let url = request.current_url();
-    if !matches!(url.scheme(), "http" | "https") {
-        return None;
-    }
+    if !crate::ignite_runtime::fetch(request, url.scheme()).flow() { return None; }
     let priority = crate::ignite_runtime::rank(request)?;
     Some((
         Scope {

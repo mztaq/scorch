@@ -135,3 +135,45 @@ pub fn predict(handle: u64, key: u64, url: [u8], hinted: bool, now: u64) -> bool
         now >= hint.at && now - hint.at <= 120000
     }) ?? false
 }
+
+// The engine provides only request facts. Flow and Guard deliberately have
+// different exclusions. An internal load is outside Guard, while synchronous
+// and keepalive requests must never wait for a Flow permit.
+pub const FLOW: u8 = 1
+pub const GUARD: u8 = 2
+
+@derive(Copy)
+pub struct Fetch {
+    get: bool
+    body: bool
+    keep_alive: bool
+    synchronous: bool
+    internal: bool
+    navigation: bool
+    socket: bool
+    web: bool
+}
+
+pub fn eligibility(q: Fetch) -> u8 {
+    if !q.web || !q.get || q.body || q.navigation || q.socket { return 0 }
+    let result = 0u8
+    if !q.keep_alive && !q.synchronous { result = result | FLOW }
+    if !q.internal { result = result | GUARD }
+    result
+}
+
+test "scheduling and filtering have independent exclusions" {
+    let q = Fetch {
+        get: true, body: false, keep_alive: false, synchronous: false,
+        internal: false, navigation: false, socket: false, web: true
+    }
+    assert eligibility(q) == (FLOW | GUARD)
+    q.synchronous = true
+    assert eligibility(q) == GUARD
+    q.internal = true
+    assert eligibility(q) == 0
+    q.synchronous = false
+    assert eligibility(q) == FLOW
+    q.body = true
+    assert eligibility(q) == 0
+}

@@ -2,6 +2,8 @@
 //! Fixed-size render dependency graph. Edges point from a consumer to its
 //! prerequisites. No resource URLs, global history or speculative fetches.
 
+pub use ignite_native::decisions::Fetch;
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Rank {
     Background,

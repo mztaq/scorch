@@ -237,6 +237,18 @@ fn ignite_flow_runtime_guard_graph_and_missing_partitions() {
     use net_traits::request::{Initiator, ParserMetadata, RequestMode};
     let mut request = resource("https://shop.test", "https://a.ads.test/script");
     assert!(blocked(&request));
+    request.keep_alive = true;
+    assert!(classify(&request).is_none());
+    assert!(blocked(&request));
+    request.keep_alive = false;
+    request.synchronous = true;
+    assert!(classify(&request).is_none());
+    assert!(blocked(&request));
+    request.synchronous = false;
+    request.method = http::Method::POST;
+    assert!(classify(&request).is_none());
+    assert!(!blocked(&request));
+    request.method = http::Method::GET;
     let same = resource("https://ads.test", "https://a.ads.test/script");
     assert!(!blocked(&same));
     let exception = resource("https://news.test", "https://ads.test/script");
