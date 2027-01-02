@@ -103,7 +103,7 @@ fn prefix(a: &[u8], b: &[u8], n: usize) {
 fn readonly_inputs() {
     assert!(native::prefix_is_native());
     let kinds = [
-        Backend::Rust,
+        Backend::BloodScalar,
         Backend::Blood,
         Backend::Assembly,
         Backend::Avx2,

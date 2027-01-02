@@ -288,17 +288,7 @@ fn dispatch_and_tail_contract() {
         oracle(tail)
     });
     assert!(!opaque);
-    let native = ignite_native::pixels::available() && !ignite_render::reference();
-    assert_eq!(
-        seen,
-        if cfg!(ignite_blood) {
-            0
-        } else if native {
-            4
-        } else {
-            132
-        }
-    );
+    assert_eq!(seen, 0);
     assert_eq!(&data[128..], &[63, 63, 63, 127]);
     let mut invalid = [123; 129];
     premultiply_rgba8(&mut invalid, |all| {
@@ -307,7 +297,6 @@ fn dispatch_and_tail_contract() {
     });
 }
 
-#[cfg(ignite_blood)]
 #[test]
 fn blood_handles_short_images_and_vector_tails() {
     use ignite_render::convert::swap_red_blue;
@@ -423,7 +412,7 @@ fn rgb_expansion_matches_every_channel_and_tail() {
         for count in (0..=300).chain([2047, 2048, 2049, 65535, 65536, 65552]) {
             let rgb = &data[offset..offset + count * 3];
             let output = expand_rgb(rgb);
-            if !native || count == 0 || (count < 64 && !cfg!(ignite_blood)) {
+            if !native || count == 0 {
                 assert!(output.is_none());
                 continue;
             }
@@ -487,7 +476,7 @@ fn all_sixteen_bit_values_and_decoded_layouts() {
     for n in (1..=80).chain([words.len() / 4]) {
         let check = |source, channels| {
             let output = expand(source);
-            if !native || (n < 64 && !cfg!(ignite_blood)) {
+            if !native {
                 assert!(output.is_none());
                 return;
             }
@@ -711,7 +700,6 @@ fn packed_rows_validate_layout_and_preserve_edges() {
     assert!(pack_rows(&source, 128, 4, usize::MAX).is_none());
 }
 
-#[cfg(ignite_blood)]
 #[test]
 fn container_routes_and_vector_coverage_reach_blood() {
     use ignite_render::convert::{png_route, svg_coverage, Png};
@@ -731,7 +719,6 @@ fn container_routes_and_vector_coverage_reach_blood() {
     assert!(!svg_coverage(path, 203, 7));
 }
 
-#[cfg(ignite_blood)]
 #[test]
 fn blood_decodes_single_pixels_without_a_vector_block() {
     use ignite_native::pixels::{append_rgba8, decode_luma, decode_rgba16};

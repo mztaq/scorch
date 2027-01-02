@@ -11,11 +11,11 @@ use tokio::time::timeout;
 
 #[test]
 fn ignite_flow_backend_matches_build() {
-    let requested = std::env::var_os("SCORCH_BLOOD").map_or_else(
-        || std::env::var_os("SCORCH_BLOOD_BUNDLE").is_some(),
-        |value| value == "1",
-    );
-    assert_eq!(ignite_network::USES_BLOOD, requested);
+    let mut gate = ignite_network::Gate::new(FlowGate::profile_config(false)).unwrap();
+    let ticket = gate.try_admit(scope("https://origin.example")).unwrap();
+    assert_eq!(gate.counts(), (1, 0));
+    gate.release(ticket, Some(Outcome::Success), 1);
+    assert_eq!(gate.counts(), (0, 0));
 }
 
 // Poll exactly once without enabling extra futures crate features.

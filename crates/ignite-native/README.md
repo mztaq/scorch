@@ -8,9 +8,34 @@ Original handwritten x86-64 assembly and AArch64 Advanced SIMD kernels, accessed
 | Windows x86-64 MSVC | SSE2, AVX2, AVX-512 | AVX2, SSE2 | AVX2 |
 | Intel macOS | SSE2, AVX2, AVX-512 if supported | AVX2, SSE2 | AVX2 |
 | Apple Silicon macOS | NEON | NEON | NEON |
-| Other targets / cross-builds | Rust | Rust | Upstream/Rust |
+| Linux ARM64 GNU and supported cross-builds | Blood | Blood | Blood |
 
-Standalone builds select Blood when a bundle is configured or the pinned SDK is on PATH for native Linux GNU or Apple Silicon. Set `SCORCH_BLOOD=0` for the independent Rust comparison. Standalone hosts without either runtime retain that comparison path. Ignite Core enables native-asm by default. It also selects integer assembly for the 256-bin histogram. Disable Ignite Core default features for the portable policy. Linux and macOS require an assembler driver (cc) and ar. Windows requires clang and llvm-lib. Set LLVM_PATH or override IGNITE_CC and IGNITE_AR. No whole-program AVX compiler flags. SSE2 is baseline on x86-64; AVX2 and AVX-512 require runtime CPU and OS checks. Apple Silicon uses its baseline NEON instruction set with feature detection. The scan kernels are stackless, use caller-saved registers and bound each read to the slice; the Windows x64 path uses the Microsoft ABI and only volatile vector registers, while Mach-O exports underscore-prefixed symbols.
+## Standalone Blood library
+
+Use the Blood 0.0.28 SDK with Clang 16 or newer. From the repository root
+on Linux x86-64, build the library and test the Blood workspace directly.
+
+```sh
+cd crates
+blood run --offline --release bindings.main -- --standalone x86_64-unknown-linux-gnu "$PWD/../target/standalone" static
+blood test --offline --release
+```
+
+This produces `libignite_blood.a` and `ignite.h`. It runs without Cargo,
+rustc, the Servo overlay or the desktop shell. Choose a separate output
+directory for each target and linkage. Use `shared` for a Linux x64 shared
+library, Windows x64 DLL or Intel Mac dylib. See the [target list](platforms.txt).
+The headers expose the portable Ignite runtime. The desktop browser itself
+requires Servo. Use the desktop bundle for Cargo, which needs its generated
+Rust bindings and shell assets.
+
+## Servo adapters
+
+Cargo builds require the SDK on supported native static targets or a matching
+`SCORCH_BLOOD_BUNDLE`. Disabling default features selects portable Blood.
+Unsupported targets and requests to disable Blood fail at build time.
+
+Ignite Core enables native-asm by default. It also selects integer assembly for the 256-bin histogram. Disable Ignite Core default features for the portable policy. Linux and macOS require an assembler driver (cc) and ar. Windows requires clang and llvm-lib. Set LLVM_PATH or override IGNITE_CC and IGNITE_AR. No whole-program AVX compiler flags. SSE2 is baseline on x86-64; AVX2 and AVX-512 require runtime CPU and OS checks. Apple Silicon uses its baseline NEON instruction set with feature detection. The scan kernels are stackless, use caller-saved registers and bound each read to the slice; the Windows x64 path uses the Microsoft ABI and only volatile vector registers, while Mach-O exports underscore-prefixed symbols.
 
 ```sh
 cargo test -p ignite-native
@@ -20,9 +45,9 @@ cargo run -p ignite-native --all-features --release --example compare
 
 The provisional x86 count policy uses SSE2 below 64 bytes, AVX2 for longer buffers, and AVX-512 for 4096 bytes or more if supported (AVX-512F, AVX-512BW and POPCNT). AVX2 or NEON handles prefix comparisons from 64 bytes, with baseline assembly or the selected portable fallback. Prefix comparisons are not constant-time. AVX-512 prefix and UTF-16 kernels remain explicit-only. NEON uses bounded 16-byte vector loads and a four-vector 64-byte count block. Thresholds are not universal tuning; benchmark on each machine.
 
-The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings. Blood counts short strings. Assembly dispatch starts at 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, then the Blood implementation when enabled. Other targets retain the upstream implementation. The safe FFI wrapper accepts only valid Rust strings for this operation. The Servo fetch adapter selects Flow at build time. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
+The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings. Blood counts short strings. Assembly dispatch starts at 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, with Blood handling the remaining supported targets. The safe FFI wrapper accepts only valid Rust strings for this operation. The Servo fetch adapter selects Flow at build time. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
 
-Pull requests test Rust fallback and native assembly on Linux, Windows and Intel macOS. Linux also assembles the Apple Silicon kernels into ARM64 Mach-O objects. This checks assembly syntax and object format only.
+Pull requests test portable Blood and native assembly on Linux, Windows and Intel macOS. Linux also assembles the Apple Silicon kernels into ARM64 Mach-O objects. This checks assembly syntax and object format only.
 
 To run the tests on Apple Silicon, open **Actions → Ignite native dispatch → Run workflow** and select the branch. Choose `apple-silicon` for macOS 26 or `apple-silicon-15` for macOS 15. The `all` option runs the standard platforms plus macOS 26.
 
@@ -46,9 +71,9 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   Rust borrows the initialized slices and requests release on drop. Servo keeps
   ownership of its own WebViews, strings and decoded image vectors.
 - [Scalar Blood references](blood/reference.blood) check byte counts, common
-  prefixes and UTF-16 lengths. In Blood builds, `SCORCH_BENCH_RENDER=reference`
+  prefixes and UTF-16 lengths. `SCORCH_BENCH_RENDER=reference`
   uses scalar Blood for complete RGBA transforms. Malformed slices follow
-  Servo's original error path. The named Rust baseline is timed separately.
+  Servo's original error path. The scalar text benchmark uses Blood for all sizes.
 - [Platform definitions](bindings/platforms.blood) generate the bundle ABI,
   library names, CPU defaults and assembly inputs for each supported target.
   Cargo reads the checked-in [matrix](platforms.txt) even without an SDK.
@@ -122,12 +147,10 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
 - The integrated PNG decoder asks Blood to select the format and bound
   the filtered allocation before inflation. Blood walks at most 4,096
   RGBA chunk headers. The pinned decoder still checks the stream and CRCs.
-  Without Blood, the overlay uses Servo's normal PNG decoder. Standalone
-  assembly tests retain the row and palette kernels. For SVG, Blood checks
+  Assembly tests cover the row and palette kernels. For SVG, Blood checks
   exact corner coverage and f32 scaling before the solid-fill shortcut.
 - Blood plans image sizes, strides and buffer capacity before both assembly
-  and portable conversions. The standalone comparison build keeps independent
-  checks. Blood also processes short RGBA images and the final one to seven
+  and portable conversions. Blood also processes short RGBA images and the final one to seven
   pixels after assembly, including opacity detection.
 - Blood handles portable image expansion and alpha conversion, packed
   palette indices, tagged RGBA8 PNG scanlines, SVG fills, strided copies,
@@ -167,8 +190,7 @@ cargo test --release --no-default-features -p ignite-native -p ignite-core -p ig
 ```
 
 The second command exercises the Blood implementations without assembly.
-Set `SCORCH_BLOOD=0` for standalone reference tests. An explicit request
-with the wrong SDK or an unsupported target fails at build time. The desktop workflow stages the SDK notices under resources/blood.
+The build rejects the wrong SDK or an unsupported target. The desktop workflow stages the SDK notices under resources/blood.
 
 
 ### Shared libraries on x64

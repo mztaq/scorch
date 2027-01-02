@@ -101,7 +101,7 @@ fn backend<'a>(mode: &str, log: &'a str) -> Result<&'a str> {
     ensure!(
         matches!(
             (mode, name),
-            ("scalar", "Rust") | ("native", "Avx2" | "Neon")
+            ("scalar", "BloodScalar") | ("native", "Avx2" | "Neon")
         ),
         "Unexpected text backend for {mode}"
     );
@@ -415,9 +415,9 @@ console.log(JSON.stringify({...window.scorchResult, imageCount: 16, imagesOk: tr
     }
     #[test]
     fn backend_proof() {
-        for name in ["Rust", "Avx2", "Neon", "Unknown"] {
+        for name in ["BloodScalar", "Avx2", "Neon", "Unknown"] {
             let log = format!("Scorch text benchmark backend: {name}\n");
-            assert_eq!(backend("scalar", &log).is_ok(), name == "Rust");
+            assert_eq!(backend("scalar", &log).is_ok(), name == "BloodScalar");
             assert_eq!(
                 backend("native", &log).is_ok(),
                 matches!(name, "Avx2" | "Neon")

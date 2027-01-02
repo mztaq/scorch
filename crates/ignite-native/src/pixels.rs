@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded native conversions. Scaling takes dimensions, other kernels take block counts.
 use crate::portable::geometry;
-#[cfg(ignite_blood)]
 use crate::portable::pixels as blood;
 
 /// Assembly only. The scanner and guard-page tests use this as an ISA check.
@@ -11,11 +10,11 @@ pub fn supported() -> bool {
 
 /// Pixel conversions are also available in portable Blood builds.
 pub fn available() -> bool {
-    supported() || cfg!(ignite_blood)
+    true
 }
 
 pub fn png_available() -> bool {
-    crate::avx2_available() || cfg!(ignite_blood)
+    true
 }
 
 /// Tightly packed channels after the decoder has applied orientation.
@@ -225,28 +224,11 @@ mod ffi {
             8 => scorch_png_index8,
             _ => return None,
         };
-        #[cfg(ignite_blood)]
         let len = super::blood::indexed_size(input.len(), width, depth, palette.len()) as usize;
-        #[cfg(not(ignite_blood))]
-        let len = {
-            if width < 8 || palette.is_empty() || palette.len() > 1 << depth {
-                return None;
-            }
-            let stride = width.checked_mul(depth)?.div_ceil(8);
-            if !input.len().is_multiple_of(stride) {
-                return None;
-            }
-            let bytes = width.checked_mul(4)?.checked_mul(input.len() / stride)?;
-            if bytes > 32 * 1024 * 1024 {
-                return None;
-            }
-            bytes
-        };
         if len == 0 {
             return None;
         }
         let mut out = vec![0; len];
-        #[cfg(ignite_blood)]
         let width = super::blood::spans(input, width, depth, palette, &mut out) as usize;
         if width < 8 {
             return None;
@@ -266,15 +248,6 @@ mod ffi {
                 return None;
             }
             // Blood already filled the partial groups in one call per image.
-            #[cfg(not(ignite_blood))]
-            for x in blocks * 8..width {
-                let mask = u8::MAX >> (8 - depth);
-                let bit = x * depth;
-                let shift = 8 - depth - bit % 8;
-                let index = (src[bit / 8] >> shift) & mask;
-                let color = palette.get(usize::from(index))?;
-                dst[x * 4..x * 4 + 4].copy_from_slice(&color.to_le_bytes());
-            }
         }
         Some(out)
     }
@@ -425,45 +398,21 @@ mod ffi {
 /// Restore and compact complete tagged RGBA8 PNG rows. Reject invalid
 /// layouts and unknown filter tags before modifying any byte.
 pub fn png_rows_rgba8(data: &mut Vec<u8>, stride: usize) -> bool {
-    #[cfg(ignite_blood)]
-    if !crate::avx2_available() {
-        return blood::png_rows(data, stride);
-    }
     #[cfg(ignite_native_x86)]
-    {
-        if !crate::avx2_available() {
-            return false;
-        }
-        #[cfg(ignite_blood)]
+    if crate::avx2_available() {
         let rows = blood::checked_rows(data, stride) as usize;
-        #[cfg(not(ignite_blood))]
-        let rows = {
-            if stride == 0 || !stride.is_multiple_of(4) {
-                return false;
-            }
-            let row = stride + 1;
-            if !data.len().is_multiple_of(row) || data.chunks_exact(row).any(|line| line[0] > 4) {
-                return false;
-            }
-            data.len() / row
-        };
         if rows == 0 {
             return false;
         }
         ffi::png_rows(data, stride);
         data.truncate(rows * stride);
-        true
+        return true;
     }
-    #[cfg(not(ignite_native_x86))]
-    {
-        let _ = (data, stride);
-        false
-    }
+    blood::png_rows(data, stride)
 }
 
 /// Expand MSB-first packed rows using a premultiplied little-endian RGBA table.
 pub fn indexed_png(input: &[u8], width: usize, depth: usize, palette: &[u32]) -> Option<Vec<u8>> {
-    #[cfg(ignite_blood)]
     if !crate::avx2_available() {
         return blood::indexed(input, width, depth, palette);
     }
@@ -486,32 +435,19 @@ macro_rules! decode {
                 return Some(result);
             }
         }
-        #[cfg(ignite_blood)]
         { $portable }
-        #[cfg(not(ignite_blood))]
-        {
-            let _ = ($($arg),+);
-            None
-        }
     }};
 }
 
 // Route each operation once. If a native kernel rejects its input, keep
 // its result. Only select Blood when the host lacks the instruction set.
-// With both backends disabled, false / None asks the decoder to handle it.
 macro_rules! dispatch {
     ($kernel:ident($($arg:ident),+), $portable:expr $(,)?) => {{
         #[cfg(any(ignite_native_neon, ignite_native_x86))]
         if supported() {
             return ffi::$kernel($($arg),+);
         }
-        #[cfg(ignite_blood)]
         { $portable }
-        #[cfg(not(ignite_blood))]
-        {
-            let _ = ($($arg),+);
-            Default::default()
-        }
     }};
 }
 
@@ -661,8 +597,5 @@ pub fn flip_rgba8(bytes: &mut [u8], width: u32, height: u32) -> bool {
         ffi::flip(bytes, stride, height as usize);
         return true;
     }
-    #[cfg(ignite_blood)]
-    return blood::flip(bytes, stride);
-    #[cfg(not(ignite_blood))]
-    false
+    blood::flip(bytes, stride)
 }

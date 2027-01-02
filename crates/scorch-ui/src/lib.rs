@@ -2,19 +2,14 @@
 //! Scorch desktop UI sources. The pinned Servo overlay compiles desktop.rs
 //! with the embedder so it uses the same WebView types and GL context.
 
-#[cfg(ignite_blood)]
 mod filter;
-#[cfg(ignite_blood)]
 mod shell;
-#[cfg(ignite_blood)]
 pub use filter::Filter;
-#[cfg(ignite_blood)]
 pub use ignite_native::portable::{
     allow_clear, launcher, matches_domain, resize_edge, ByteBuffer, DesktopAction, HostAction,
     Navigation, Packet, Reply, Tab, Transfer, TransferEvent, Window, WindowEvent, WordBuffer,
     MAX_ACTIVE, MAX_RESTORED, MAX_URL, POLICY, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
-#[cfg(ignite_blood)]
 pub use shell::{shell_url, window_url};
 
 #[cfg(test)]
@@ -40,7 +35,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, ignite_blood))]
+#[cfg(test)]
 mod parity {
     use super::*;
 
@@ -109,7 +104,7 @@ mod parity {
     }
 }
 
-#[cfg(all(test, ignite_blood))]
+#[cfg(test)]
 mod desktop {
     use super::*;
 
@@ -153,7 +148,7 @@ mod desktop {
     }
 }
 
-#[cfg(all(test, ignite_blood))]
+#[cfg(test)]
 mod desktop_bridge {
     use super::*;
 
@@ -373,7 +368,7 @@ mod desktop_bridge {
     }
 }
 
-#[cfg(all(test, ignite_blood))]
+#[cfg(test)]
 mod packets {
     use super::*;
 

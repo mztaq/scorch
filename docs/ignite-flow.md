@@ -43,7 +43,7 @@ work at 70 ms. These are fixed inputs and model results, not website timings.
 Desktop builds route Flow, Graph, Recall, Guard, Cache and Memory through
 Blood. Set `SCORCH_BLOOD=1` with the pinned SDK or point
 `SCORCH_BLOOD_BUNDLE` at a [matching artifact](desktop.md#building-without-the-blood-sdk).
-Standalone reference tests still support `SCORCH_BLOOD=0`.
+Run standalone tests with `(cd crates && blood test --release --offline)`.
 The [runtime switches](ignite-runtime.md) are independent of the build setting.
 Servo still owns HTTP, security checks, partition identities, asynchronous
 waiters, cancellation acknowledgements and the request payloads. Assembly
@@ -59,16 +59,16 @@ Blood queue. It returns the original priority even when aging promoted the
 request. Rust builds the owned dispatch result after selection. Cancellation
 and queue counts use the same Blood state as dispatch.
 
-Run both adapters against the same tests from the repository root with the
+Test the Servo adapters with and without assembly from the repository root with the
 [SDK installed](../crates/ignite-native/README.md#blood-backend).
 
 ```sh
 SCORCH_BLOOD=1 cargo test --release --workspace
-SCORCH_BLOOD=0 cargo test --release --workspace
+cargo test --release --workspace --no-default-features
 ```
 
 The Servo Flow workflow builds the real network crate with Blood enabled and
-checks which scheduler the test binary linked. It exercises request windows,
+checks admission and release through the linked scheduler. It exercises request windows,
 cancellation, independent partitions, HTTP/2, metadata, cache and Guard.
 
 For direct library callers, use one scheduler per context and serialize access to its handle.

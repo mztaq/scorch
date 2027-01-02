@@ -28,7 +28,10 @@ priv fn library(target: str, kind: str) -> (str, str, str, str) fails { std.Malf
     (fields[1].clone(), "cdylib", move shared, move archive)
 }
 
-priv fn build(target: str, dir: str, kind: str, bundle: bool)
+@derive(Copy)
+priv enum Output { Standalone, Compile, Bundle }
+
+priv fn build(target: str, dir: str, kind: str, mode: Output)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process }
     fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
     let (cpu, emit, lib, other) = library(target, kind)?
@@ -41,8 +44,18 @@ priv fn build(target: str, dir: str, kind: str, bundle: bool)
     let current = std.sys.Fs.read_text("ignite-native/platforms.txt")?
     if std.text.replace(current, "\r\n", "\n") != matrix.to_str()? { fail std.Malformed { at: 1 } }
 
-    if bundle {
+    let bundle = mode is .Bundle
+    let standalone = mode is .Standalone
+    std.sys.Fs.make_dir_all(dir)?
+    if standalone {
+        for marker in ["ignite.rs", "target.txt", "abi.txt", "before.txt", "after.txt"] {
+            if std.sys.Fs.exists("$dir/$marker")? { fail std.Malformed { at: 2 } }
+        }
+    }
+    if bundle || standalone {
         if other != "-" && std.sys.Fs.exists("$dir/$other")? { fail std.Malformed { at: 2 } }
+    }
+    if bundle {
         // Invalidate any previous completion markers before starting work.
         for marker in ["target.txt", "abi.txt"] {
             if std.sys.Fs.exists("$dir/$marker")? { std.sys.Fs.remove("$dir/$marker")? }
@@ -58,6 +71,11 @@ priv fn build(target: str, dir: str, kind: str, bundle: bool)
     cmd.stderr = .Inherit
     let _ = std.sys.Process.run(cmd)?
     let header = std.sys.Fs.read_text("$dir/ignite.h")?
+    if standalone {
+        let meta = std.sys.Fs.stat("$dir/$lib")?
+        if !(meta.kind is .File) || meta.len == 0 || header == "" { fail std.Malformed { at: 5 } }
+        return
+    }
     let code = std.bytes.Bytes.new()
     rust_abi(header, mut code)?
     std.sys.Fs.write("$dir/ignite.rs", code.into_vec())?

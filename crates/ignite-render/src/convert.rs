@@ -16,23 +16,7 @@ fn optimized<T>(kernel: impl FnOnce() -> Option<T>) -> Option<T> {
 
 /// Input is fill opacity, natural dimensions, then four (x,y) pairs.
 pub fn svg_coverage(path: [f32; 11], width: u32, height: u32) -> bool {
-    #[cfg(ignite_blood)]
-    return ignite_native::portable::svg_coverage(&path.map(f32::to_bits), width, height);
-    #[cfg(not(ignite_blood))]
-    {
-        let [opacity, w, h, ax, ay, bx, by, cx, cy, dx, dy] = path;
-        let exact = |edge: f32, extent: u32| {
-            let x = extent as f32;
-            (1.0..=5000.).contains(&edge)
-                && (1..=5000).contains(&extent)
-                && edge.fract() == 0.
-                && (x / edge) * edge == x
-        };
-        opacity == 1.
-            && exact(w, width)
-            && exact(h, height)
-            && [ax, ay, bx, by, cx, cy, dx, dy] == [0., 0., w, 0., w, h, 0., h]
-    }
+    ignite_native::portable::svg_coverage(&path.map(f32::to_bits), width, height)
 }
 
 /// Only for a parsed, fully covered solid SVG with no compositing effects.
@@ -53,7 +37,7 @@ pub fn native_png_rows() -> bool {
 /// The integrated decoder requires Blood for container admission. Standalone
 /// assembly experiments still exercise the raw row and palette kernels.
 pub fn native_png_decoder() -> bool {
-    cfg!(ignite_blood) && native_png_rows()
+    native_png_rows()
 }
 
 pub enum Png {
@@ -65,24 +49,16 @@ pub enum Png {
 pub use ignite_native::decisions::PNG_LIMIT;
 
 pub fn png_route(input: &[u8]) -> Result<Png, &'static str> {
-    #[cfg(ignite_blood)]
-    {
-        use ignite_native::portable as blood;
-        match blood::png_probe(input) {
-            blood::PROBE_RGB => Ok(Png::Rgb),
-            blood::PROBE_INDEXED => Ok(Png::Indexed),
-            blood::PROBE_FORMAT => Err("png.format"),
-            blood::PROBE_LIMIT => Err("png.limit"),
-            blood::PROBE_INTERLACED => Err("png.interlaced"),
+    use ignite_native::portable as blood;
+    match blood::png_probe(input) {
+        blood::PROBE_RGB => Ok(Png::Rgb),
+        blood::PROBE_INDEXED => Ok(Png::Indexed),
+        blood::PROBE_FORMAT => Err("png.format"),
+        blood::PROBE_LIMIT => Err("png.limit"),
+        blood::PROBE_INTERLACED => Err("png.interlaced"),
 
-            n @ 256.. => Ok(Png::Rgba(n as usize)),
-            _ => Err("png.fallback"),
-        }
-    }
-    #[cfg(not(ignite_blood))]
-    {
-        let _ = input;
-        Err("png.fallback")
+        n @ 256.. => Ok(Png::Rgba(n as usize)),
+        _ => Err("png.fallback"),
     }
 }
 
@@ -101,7 +77,6 @@ pub fn indexed_png(
     if !native_png_rows() {
         return None;
     }
-    #[cfg(ignite_blood)]
     if !ignite_native::avx2_available() {
         return ignite_native::portable::decode_indexed(input, width, depth, rgb, alpha);
     }
@@ -126,16 +101,7 @@ pub fn rgb_buffer(width: u32, height: u32) -> Option<Vec<u8>> {
     if crate::reference() || !pixels::available() {
         return None;
     }
-    #[cfg(ignite_blood)]
     let capacity = ignite_native::portable::rgb_capacity(width, height)?;
-    #[cfg(not(ignite_blood))]
-    let capacity = {
-        let count = (width as usize).checked_mul(height as usize)?;
-        if !(64..=4096 * 4096).contains(&count) {
-            return None;
-        }
-        count * 4
-    };
     let mut data = Vec::new();
     data.try_reserve_exact(capacity).ok()?;
     data.resize(capacity / 4 * 3, 0);
@@ -181,14 +147,9 @@ pub fn transform(bytes: &mut [u8], op: Transform, scalar: impl FnOnce(&mut [u8])
         return scalar(bytes);
     }
     if crate::reference() {
-        #[cfg(ignite_blood)]
-        {
-            ignite_native::portable::reference_transform(bytes, Some(op))
-                .expect("complete RGBA pixels");
-            return;
-        }
-        #[cfg(not(ignite_blood))]
-        return scalar(bytes);
+        ignite_native::portable::reference_transform(bytes, Some(op))
+            .expect("complete RGBA pixels");
+        return;
     }
     let finish = |rest: &mut [u8]| {
         crate::finish_pixels(rest, Some(op), |data| {

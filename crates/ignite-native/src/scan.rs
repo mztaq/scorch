@@ -85,13 +85,7 @@ pub fn glyph_run(
         let run = ffi::glyphs(words, slots, origin);
         return (run != u64::MAX).then_some((run as i32, (run >> 32) as i32));
     }
-    #[cfg(ignite_blood)]
-    return crate::portable::glyphs(words, slots, x, y);
-    #[cfg(not(ignite_blood))]
-    {
-        let _ = y;
-        None
-    }
+    crate::portable::glyphs(words, slots, x, y)
 }
 
 /// Locate an HTML delimiter without reading past a network buffer.
@@ -117,7 +111,6 @@ pub fn html_end(data: &[u8]) -> Option<usize> {
 /// Leave encoding declarations, BOMs and non-ASCII sheets to Stylo.
 /// The loader separately checks the transport encoding.
 pub fn ascii_css(data: &[u8]) -> Option<&str> {
-    #[cfg(ignite_blood)]
     if data.len() < 128 || !crate::pixels::supported() {
         return crate::portable::ascii_css(data);
     }
@@ -159,7 +152,6 @@ pub fn strip_edges(a: &[u8], b: &[u8], stride: usize) -> Option<(usize, usize)> 
 pub fn rgba_bounds(old: &[u8], new: &[u8], stride: usize) -> Option<[usize; 4]> {
     assert!(old.len() == new.len() && old.len() <= 4 * 1_048_576);
     assert!(stride > 0 && stride.is_multiple_of(4) && old.len().is_multiple_of(stride));
-    #[cfg(ignite_blood)]
     if !crate::pixels::supported() {
         return crate::portable::rgba_bounds(old, new, stride);
     }

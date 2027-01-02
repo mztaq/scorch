@@ -10,6 +10,32 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  standalone:
+    name: Standalone Blood (Linux x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-blood
+      - name: Test standalone Blood without the Servo host
+        working-directory: crates
+        run: |
+          blood check --offline
+          blood lint
+          blood test --offline --release
+          out="$RUNNER_TEMP/standalone"
+          blood run --offline --release bindings.main -- --standalone x86_64-unknown-linux-gnu "$out" static
+          test -s "$out/ignite.h"
+          test -s "$out/libignite_blood.a"
+          test ! -e "$out/ignite.rs"
+          test ! -e "$out/abi.txt"
+          cp "$RUNNER_TEMP/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$out/"
+          cp ../LICENSE "$out/SCORCH-LICENSE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scorch-standalone-Linux-X64
+          path: ${{ runner.temp }}/standalone/
+          if-no-files-found: error
+          retention-days: 14
   intel-blood:
     uses: ./.github/workflows/intel-runtime.yml
   rust:
@@ -38,13 +64,6 @@ jobs:
           }
           "LLVM_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - uses: ./.github/actions/setup-blood
-      - name: Test standalone Blood without the Servo host
-        if: runner.os == 'Linux' && runner.arch == 'X64'
-        working-directory: crates
-        run: |
-          blood check --offline
-          blood lint
-          blood test --offline --release
       - name: Formatting
         run: cargo +stable fmt --all -- --check
       - name: Check

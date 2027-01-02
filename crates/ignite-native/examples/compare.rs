@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use ignite_native::{
-    count_with, prefix_asm, prefix_avx2, prefix_avx512, prefix_neon, prefix_rust, Backend,
-};
+use ignite_native::{count_with, prefix_asm, prefix_avx2, prefix_avx512, prefix_neon, Backend};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -10,14 +8,11 @@ fn main() {
     println!("NEON available: {}", ignite_native::neon_available());
     for size in [16, 64, 4096, 1_048_576] {
         let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
-        #[cfg(ignite_blood)]
         let expected = ignite_native::portable::reference_count(&data, 10);
-        #[cfg(not(ignite_blood))]
-        let expected = data.iter().filter(|&&byte| byte == 10).count();
         let iterations = (16_777_216 / size).max(128);
         let mut samples: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::new());
         let backends = [
-            Backend::Rust,
+            Backend::BloodScalar,
             Backend::Blood,
             Backend::Assembly,
             Backend::Avx2,
@@ -58,8 +53,13 @@ fn main() {
 type PrefixFn = fn(&[u8], &[u8]) -> Option<usize>;
 
 fn compare_prefix() {
-    let implementations: [(&str, PrefixFn); 5] = [
-        ("Rust", |a, b| Some(prefix_rust(a, b))),
+    let implementations: [(&str, PrefixFn); 6] = [
+        ("BloodScalar", |a, b| {
+            Some(ignite_native::portable::reference_prefix(a, b))
+        }),
+        ("Dispatched", |a, b| {
+            Some(ignite_native::common_prefix(a, b))
+        }),
         ("Assembly", prefix_asm),
         ("Avx2", prefix_avx2),
         ("Avx512", prefix_avx512),
@@ -72,13 +72,10 @@ fn compare_prefix() {
             if mismatch < size {
                 b[mismatch] ^= 1;
             }
-            #[cfg(ignite_blood)]
             let expected = ignite_native::portable::reference_prefix(&a, &b);
-            #[cfg(not(ignite_blood))]
-            let expected = mismatch;
             assert_eq!(expected, mismatch);
             let iterations = (8_388_608 / size).max(32);
-            let mut samples: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::new());
+            let mut samples: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::new());
             for trial in 0..7 {
                 for offset in 0..implementations.len() {
                     let i = (trial + offset) % implementations.len();
@@ -109,31 +106,14 @@ fn compare_prefix() {
     }
 }
 
-// Mirror the pinned Servo scalar byte-counting algorithm, in addition to
-// the standard library reference. Do not conflate the two baselines.
-#[inline(never)]
-#[cfg(not(ignite_blood))]
-fn servo_scalar_utf16(text: &str) -> usize {
-    text.bytes()
-        .map(|byte| match byte {
-            0x80..=0xbf => 0,
-            0xf0..=0xff => 2,
-            _ => 1,
-        })
-        .sum::<u32>() as usize
-}
-
 fn compare_utf16() {
     use ignite_native::utf16_len_with;
     type TextFn = fn(&str) -> Option<usize>;
     let implementations: [(&str, TextFn); 5] = [
-        #[cfg(ignite_blood)]
         ("BloodScalar", |s| {
             Some(ignite_native::portable::reference_utf16(s))
         }),
-        #[cfg(not(ignite_blood))]
-        ("ServoScalar", |s| Some(servo_scalar_utf16(s))),
-        ("Rust", |s| utf16_len_with(Backend::Rust, s)),
+        ("Blood", |s| utf16_len_with(Backend::Blood, s)),
         ("Avx2", |s| utf16_len_with(Backend::Avx2, s)),
         ("Avx512", |s| utf16_len_with(Backend::Avx512, s)),
         ("Neon", |s| utf16_len_with(Backend::Neon, s)),

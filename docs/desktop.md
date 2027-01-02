@@ -59,8 +59,8 @@ install_name_tool -id "$lib" "$lib"
 codesign --force --sign - "$lib"
 ```
 
-Setting `SCORCH_BLOOD=0` selects the standalone reference tests. A Servo
-desktop build rejects this setting. Servo still requires its Rust toolchain.
+The [standalone runtime](../crates/ignite-native/README.md#standalone-blood-library)
+builds directly with Blood. Servo requires its Rust toolchain and the Blood runtime.
 
 ## UI and isolation
 

@@ -15,21 +15,9 @@ pub enum Damage {
     },
 }
 
-#[cfg(not(ignite_blood))]
-type Transition = (usize, usize, Damage);
-
 #[derive(Default)]
 pub struct Animation {
-    #[cfg(ignite_blood)]
     track: ignite_native::portable::FrameTrack,
-    #[cfg(not(ignite_blood))]
-    previous: Option<usize>,
-    // Two-frame loops switch direction on every update. Damage is symmetric.
-    #[cfg(not(ignite_blood))]
-    pair: Option<Transition>,
-    // Only allocate for longer loops. Store rectangles, never pixel buffers.
-    #[cfg(not(ignite_blood))]
-    history: Vec<Transition>,
 }
 
 impl Animation {
@@ -39,14 +27,10 @@ impl Animation {
 
     #[cfg(test)]
     fn history_len(&self) -> usize {
-        #[cfg(ignite_blood)]
-        return self.track.history_len();
-        #[cfg(not(ignite_blood))]
-        self.history.len()
+        self.track.history_len()
     }
 
     /// Reset on descriptor changes or replacement of the backing image.
-    #[cfg(ignite_blood)]
     pub fn advance(&mut self, bytes: &[u8], width: i32, height: i32, offset: i32) -> Damage {
         match self.track.advance(bytes, width, height, offset) {
             None => Damage::Full,
@@ -60,56 +44,9 @@ impl Animation {
             },
         }
     }
-
-    #[cfg(not(ignite_blood))]
-    /// Reset on descriptor changes or replacement of the backing image.
-    pub fn advance(&mut self, bytes: &[u8], width: i32, height: i32, offset: i32) -> Damage {
-        // Bound CPU work on the paint thread. Large or malformed inputs stay
-        // on WebRender's original full upload path.
-        let area = i64::from(width) * i64::from(height);
-        if width <= 0 || height <= 0 || offset < 0 || area > 1_048_576 {
-            self.reset();
-            return Damage::Full;
-        }
-        let stride = width as usize * 4;
-        let len = stride * height as usize;
-        let next = offset as usize;
-        let Some(frame) = bytes.get(next..next + len) else {
-            self.reset();
-            return Damage::Full;
-        };
-        let Some(prev) = self.previous.replace(next) else {
-            return Damage::Full;
-        };
-        if prev == next {
-            return Damage::Unchanged;
-        }
-        let (lo, hi) = (prev.min(next), prev.max(next));
-        if let Some((a, b, damage)) = self.pair {
-            if a == lo && b == hi {
-                return damage;
-            }
-        }
-        if let Some(&(_, _, damage)) = self.history.iter().find(|&&(a, b, _)| a == lo && b == hi) {
-            return damage;
-        }
-        let Some(old) = bytes.get(prev..prev + len) else {
-            self.reset();
-            return Damage::Full;
-        };
-        let damage = difference(old, frame, stride);
-        if let Some(last) = self.pair.replace((lo, hi, damage)) {
-            // Keep at most eight transitions including the inline entry.
-            if self.history.len() == 7 {
-                self.history.remove(0);
-            }
-            self.history.push(last);
-        }
-        damage
-    }
 }
 
-#[cfg(any(test, not(ignite_blood)))]
+#[cfg(test)]
 fn difference(old: &[u8], new: &[u8], stride: usize) -> Damage {
     let Some([left, top, right, bottom]) = ignite_native::scan::rgba_bounds(old, new, stride)
     else {

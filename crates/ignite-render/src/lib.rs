@@ -29,11 +29,8 @@ pub fn premultiply_rgba8(pixels: &mut [u8], scalar: impl FnOnce(&mut [u8]) -> bo
         if pixels.len() >= 128 {
             report_pixels("scalar");
         }
-        #[cfg(ignite_blood)]
         return ignite_native::portable::reference_transform(pixels, None)
             .expect("complete RGBA pixels");
-        #[cfg(not(ignite_blood))]
-        return scalar(pixels);
     }
     if pixels.len() >= 128 && ignite_native::pixels::supported() {
         let (blocks, tail) = pixels.as_chunks_mut::<32>();
@@ -48,30 +45,23 @@ pub fn premultiply_rgba8(pixels: &mut [u8], scalar: impl FnOnce(&mut [u8]) -> bo
         }
     }
     if pixels.len() >= 128 {
-        report_pixels(if cfg!(ignite_blood) {
-            "blood"
-        } else {
-            "scalar"
-        });
+        report_pixels("blood");
     }
     finish_pixels(pixels, None, scalar)
 }
 
 // A portable build submits the entire slice in one call. Assembly leaves
-// at most seven pixels. Standalone builds still use the supplied decoder.
+// at most seven pixels. Blood handles the tail.
 fn finish_pixels(
     data: &mut [u8],
     op: Option<convert::Transform>,
     scalar: impl FnOnce(&mut [u8]) -> bool,
 ) -> bool {
-    #[cfg(ignite_blood)]
     if data.is_empty() {
         return true;
     } else if let Some(opaque) = ignite_native::portable::transform_pixels(data, op) {
         return opaque;
     }
-    #[cfg(not(ignite_blood))]
-    let _ = op;
     scalar(data)
 }
 

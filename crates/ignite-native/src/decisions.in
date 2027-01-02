@@ -57,20 +57,6 @@ pub(super) const FIND_MIN: usize = 16;
 pub(super) const HTML_MIN: usize = 32;
 #[cfg(ignite_native_x86)]
 pub(super) const SMALL_PALETTE: usize = 24;
-#[cfg(not(ignite_blood))]
-pub(super) const MIN_ROWS: usize = 4;
-#[cfg(not(ignite_blood))]
-pub(super) const ROW_MIN: usize = 32;
-#[cfg(not(ignite_blood))]
-pub(super) const COPY_MAX: usize = 128;
-#[cfg(not(ignite_blood))]
-pub(super) const PACK_MAX: usize = 256;
-#[cfg(not(ignite_blood))]
-pub(super) const PAGE_ROW_MIN: usize = 128;
-#[cfg(not(ignite_blood))]
-pub(super) const HALF_MAX: usize = 8388608;
-#[cfg(not(ignite_blood))]
-pub(super) const DOUBLE_INPUT_MAX: usize = 67108864;
 const KERNELS: [Kernels; 10] = [
     Kernels { count: [PORTABLE, PORTABLE, PORTABLE], prefix: [PORTABLE, PORTABLE], text: PORTABLE },
     Kernels { count: [Backend::Neon, Backend::Neon, Backend::Neon], prefix: [Backend::Assembly, Backend::Neon], text: Backend::Neon },

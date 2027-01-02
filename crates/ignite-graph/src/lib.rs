@@ -24,20 +24,25 @@ pub enum Node {
     Prefetch,
 }
 
+// The test oracle is independent of the generated Blood priority tables.
+#[cfg(test)]
 const COUNT: usize = 8;
 
+#[cfg(test)]
 #[derive(Clone)]
 pub struct Graph {
     dependencies: [u8; COUNT],
     ranks: [Rank; COUNT],
 }
 
+#[cfg(test)]
 impl Default for Graph {
     fn default() -> Self {
         Self::empty()
     }
 }
 
+#[cfg(test)]
 impl Graph {
     const fn empty() -> Self {
         Self {
@@ -69,7 +74,6 @@ impl Graph {
         self.ranks[node as usize]
     }
 
-    #[cfg(test)]
     const fn page(parser_script: bool) -> Self {
         use Node::*;
         let mut graph = Self::empty();

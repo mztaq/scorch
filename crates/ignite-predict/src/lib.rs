@@ -3,27 +3,19 @@
 //! A match only changes priority for a request the browser already selected.
 use std::hash::{BuildHasher, Hash, RandomState};
 
-#[cfg(not(ignite_blood))]
-const SLOTS: usize = 128;
-#[cfg(any(not(ignite_blood), test))]
+#[cfg(test)]
 const LIFETIME_MS: u64 = 120_000;
 
 pub struct Recall {
     keys: RandomState,
-    #[cfg(ignite_blood)]
     hints: ignite_native::portable::policies::Hints,
-    #[cfg(not(ignite_blood))]
-    hints: [Option<(u64, u64)>; SLOTS],
 }
 
 impl Default for Recall {
     fn default() -> Self {
         Self {
             keys: RandomState::new(),
-            #[cfg(ignite_blood)]
             hints: Default::default(),
-            #[cfg(not(ignite_blood))]
-            hints: [None; SLOTS],
         }
     }
 }
@@ -43,28 +35,8 @@ impl Recall {
         if url.len() > 2048 {
             return false;
         }
-        #[cfg(ignite_blood)]
-        {
-            self.hints
-                .predict(self.keys.hash_one((scope, kind, url)), url, hinted, now_ms)
-        }
-        #[cfg(not(ignite_blood))]
-        {
-            if !url.starts_with("https://") || url.contains(['?', '#']) {
-                return false;
-            }
-            let key = self.keys.hash_one((scope, kind, url));
-            let slot = &mut self.hints[key as usize % SLOTS];
-            if hinted {
-                *slot = Some((key, now_ms));
-            } else if let Some((stored, time)) = *slot {
-                if stored == key {
-                    *slot = None;
-                    return now_ms >= time && now_ms - time <= LIFETIME_MS;
-                }
-            }
-            false
-        }
+        self.hints
+            .predict(self.keys.hash_one((scope, kind, url)), url, hinted, now_ms)
     }
 }
 

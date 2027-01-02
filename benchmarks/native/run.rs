@@ -61,7 +61,7 @@ fn scan(kind: Backend, data: &[u8], needle: u8, offset: usize, reps: u32) -> Res
 
 fn name(kind: &Backend) -> &'static str {
     match kind {
-        Backend::Rust => "rust",
+        Backend::BloodScalar => "blood_scalar",
         Backend::Blood => "blood",
         Backend::Assembly => "asm",
         Backend::Avx2 => "avx2",
@@ -120,7 +120,7 @@ fn timings(kinds: &[Backend], rng: &mut Rng) -> Result<Vec<Value>> {
 fn main() -> Result<()> {
     let opts = parse(env::args().skip(1))?;
     let kinds: Vec<_> = [
-        Backend::Rust,
+        Backend::BloodScalar,
         Backend::Blood,
         Backend::Assembly,
         Backend::Avx2,
