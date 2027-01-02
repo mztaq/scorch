@@ -20,29 +20,55 @@ pub fn reference() -> bool {
     })
 }
 
-/// Use Servo's original function for short images, unsupported targets, and
-/// the last zero to seven pixels. Preserve its assertion for malformed input.
+/// Preserve Servo's assertion for malformed input and its reference path.
 pub fn premultiply_rgba8(pixels: &mut [u8], scalar: impl FnOnce(&mut [u8]) -> bool) -> bool {
-    if pixels.len() < 128 || !pixels.len().is_multiple_of(4) {
+    if !pixels.len().is_multiple_of(4) {
         return scalar(pixels);
     }
-    let (blocks, tail) = pixels.as_chunks_mut::<32>();
-    if !reference() {
+    if reference() {
+        if pixels.len() >= 128 {
+            report_pixels("scalar");
+        }
+        return scalar(pixels);
+    }
+    if pixels.len() >= 128 && ignite_native::pixels::supported() {
+        let (blocks, tail) = pixels.as_chunks_mut::<32>();
         if let Some(opaque) = ignite_native::premultiply_rgba8_blocks(blocks) {
-            let backend = if ignite_native::neon_available() {
+            report_pixels(if ignite_native::neon_available() {
                 "neon"
-            } else if ignite_native::avx2_available() {
-                "avx2"
             } else {
-                "blood"
-            };
-            report_pixels(backend);
-            // The tail must still be written when the prefix is translucent.
-            return scalar(tail) && opaque;
+                "avx2"
+            });
+            // Always write the tail, even when the prefix is translucent.
+            return finish_pixels(tail, None, scalar) && opaque;
         }
     }
-    report_pixels("scalar");
-    scalar(pixels)
+    if pixels.len() >= 128 {
+        report_pixels(if cfg!(ignite_blood) {
+            "blood"
+        } else {
+            "scalar"
+        });
+    }
+    finish_pixels(pixels, None, scalar)
+}
+
+// A portable build submits the entire slice in one call. Assembly leaves
+// at most seven pixels. Standalone builds still use the supplied decoder.
+fn finish_pixels(
+    data: &mut [u8],
+    op: Option<convert::Transform>,
+    scalar: impl FnOnce(&mut [u8]) -> bool,
+) -> bool {
+    #[cfg(ignite_blood)]
+    if data.is_empty() {
+        return true;
+    } else if let Some(opaque) = ignite_native::portable::transform_pixels(data, op) {
+        return opaque;
+    }
+    #[cfg(not(ignite_blood))]
+    let _ = op;
+    scalar(data)
 }
 
 fn report_pixels(backend: &str) {

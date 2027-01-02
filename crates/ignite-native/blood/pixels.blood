@@ -184,3 +184,11 @@ pub fn rgb_buffer(width: u32, height: u32) -> u64 {
     if n < 64 || n > 16777216 { return 0 }
     n * 4
 }
+
+// Both backends expand from the end of the caller's allocation. Require
+// exact triples and enough spare capacity before exposing a longer slice.
+@export("ignite_rgb_size")
+pub fn rgb_size(length: u64, capacity: u64) -> u64 {
+    let bytes = expand_size(length, 3, false)
+    if bytes > capacity { 0 } else { bytes }
+}

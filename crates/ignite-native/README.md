@@ -98,6 +98,10 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
 - It handles HTML byte and token searches, changed row bounds, common prefixes,
   byte counts, histograms and UTF-16 lengths when the associated assembly
   routine is unavailable or the input is below its dispatch threshold.
+- Blood plans image sizes, strides and buffer capacity before both assembly
+  and portable conversions. The standalone comparison build keeps independent
+  checks. Blood also processes short RGBA images and the final one to seven
+  pixels after assembly, including opacity detection.
 - Blood handles portable image expansion and alpha conversion, packed
   palette indices, tagged RGBA8 PNG scanlines, SVG fills, strided copies,
   vertical flips and exact 2× resampling. These operations prefer the

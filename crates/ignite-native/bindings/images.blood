@@ -48,6 +48,7 @@ priv fn slice_export(name: str) -> bool {
         "ignite_memory_victim" | "ignite_damage" | "ignite_edges" | "ignite_histogram" |
         "ignite_frame_probe" | "ignite_frame_record" |
         "ignite_palette" | "ignite_workers" | "ignite_delay" |
+        "ignite_flip_stride" | "ignite_copy_plan" | "ignite_rgb_size" |
         "ignite_copy_rect" | "ignite_double" | "ignite_duplicate" |
         "ignite_expand16" | "ignite_expand8" | "ignite_expand_size" |
         "ignite_fill" | "ignite_flip_rows" | "ignite_half" | "ignite_opaque" |
@@ -139,16 +140,26 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
     } else if name == "ignite_png_rows" || name == "ignite_png_spans" {
         "#[cfg(ignite_native_x86)]\n"
     } else { "" }
-    let size = name == "ignite_count" || name == "ignite_prefix" || name == "ignite_utf16" || name == "ignite_workers"
+    let geometry = match name {
+        "ignite_flip_stride" | "ignite_copy_plan" | "ignite_rgb_size" | "ignite_expand_size" |
+        "ignite_svg_size" | "ignite_pack_size" | "ignite_scale_size" => true
+        _ => false
+    }
+    let size = (geometry && name != "ignite_copy_plan") || name == "ignite_count" ||
+               name == "ignite_prefix" || name == "ignite_utf16" || name == "ignite_workers"
     if size && result != "u64" { fail std.Malformed { at: 0 } }
     let suffix = if size { " -> usize" } else if result == "()" { "" } else { " -> $result" }
     let cast = if size { " as usize" } else { "" }
-    let visibility = match name {
-        "ignite_png_rows" | "ignite_png_spans" | "ignite_png_size" |
-        "ignite_count" | "ignite_utf16" | "ignite_prefix" => "pub(crate)"
-        "ignite_shell_url" | "ignite_workers" | "ignite_delay" |
-        "ignite_desktop_block" | "ignite_desktop_domain" | "ignite_desktop_resource" => "pub"
-        _ => if std.text.starts_with(name, "ignite_launcher_") { "pub" } else { "pub(super)" }
+    let visibility = if geometry {
+        "pub(crate)"
+    } else {
+        match name {
+            "ignite_png_rows" | "ignite_png_spans" | "ignite_png_size" |
+            "ignite_count" | "ignite_utf16" | "ignite_prefix" => "pub(crate)"
+            "ignite_shell_url" | "ignite_workers" | "ignite_delay" |
+            "ignite_desktop_block" | "ignite_desktop_domain" | "ignite_desktop_resource" => "pub"
+            _ => if std.text.starts_with(name, "ignite_launcher_") { "pub" } else { "pub(super)" }
+        }
     }
     "${guard}${visibility} fn ${name}($formal)${suffix} {\n${IMPORT}unsafe extern \"C\" { $raw }\ncall(|| unsafe { ${name}($actual) })$cast\n}\n"
 }

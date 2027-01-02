@@ -107,3 +107,25 @@ test "halving samples the bottom right of each group, including the last pixel" 
     assert !double(dst, mut src[0..95], 3)
     assert !duplicate(dst, mut src[0..47])
 }
+
+test "native copy checks both final rows and rejects overflowing strides" {
+    assert copy_plan(224, 128, 32, 4, 64, 32)
+    assert !copy_plan(223, 128, 32, 4, 64, 32)
+    assert !copy_plan(224, 127, 32, 4, 64, 32)
+    assert !copy_plan(4096, 4096, 31, 4, 64, 32)
+    assert !copy_plan(4096, 4096, 32, 3, 64, 32)
+    assert !copy_plan(4096, 4096, 129, 4, 256, 256)
+    assert copy_plan(512, 512, 128, 4, 128, 128)
+    assert !copy_plan(std.u64.MAX, 128, 32, 4, std.u64.MAX, 32)
+    assert !copy_plan(4096, 4096, 128, std.u64.MAX, 128, 128)
+}
+
+test "row reversal requires complete tightly packed RGBA images" {
+    assert flip_stride(64, 8, 2) == 32
+    assert flip_stride(65, 8, 2) == 0
+    assert flip_stride(63, 8, 2) == 0
+    assert flip_stride(56, 7, 2) == 0
+    assert flip_stride(32, 8, 1) == 0
+    assert flip_stride(0, 0, 0) == 0
+    assert flip_stride(std.u64.MAX, 4294967295, 4294967295) == 0
+}

@@ -5,7 +5,7 @@
 
 #[path = "blood_pixels.rs"]
 pub(crate) mod pixels;
-pub use pixels::{decode_indexed, rgb_capacity};
+pub use pixels::{decode_indexed, rgb_capacity, transform as transform_pixels};
 #[path = "policies.rs"]
 pub mod policies;
 
@@ -23,6 +23,14 @@ pub use ffi::{
 };
 pub use packet::{read_text, Packet, Tab};
 pub use window::{Navigation, Window};
+
+pub(crate) mod geometry {
+    pub(crate) use super::ffi::{
+        ignite_copy_plan as copy, ignite_expand_size as expand, ignite_flip_stride as flip,
+        ignite_pack_size as pack, ignite_rgb_size as rgb, ignite_scale_size as scale,
+        ignite_svg_size as svg,
+    };
+}
 
 mod ffi {
     include!(concat!(env!("OUT_DIR"), "/ignite.rs"));

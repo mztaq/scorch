@@ -289,13 +289,54 @@ fn dispatch_and_tail_contract() {
     });
     assert!(!opaque);
     let native = ignite_native::pixels::available() && !ignite_render::reference();
-    assert_eq!(seen, if native { 4 } else { 132 });
+    assert_eq!(
+        seen,
+        if native && cfg!(ignite_blood) {
+            0
+        } else if native {
+            4
+        } else {
+            132
+        }
+    );
     assert_eq!(&data[128..], &[63, 63, 63, 127]);
     let mut invalid = [123; 129];
     premultiply_rgba8(&mut invalid, |all| {
         assert_eq!(all, &[123; 129]);
         false
     });
+}
+
+#[cfg(ignite_blood)]
+#[test]
+fn blood_handles_short_images_and_vector_tails() {
+    use ignite_render::convert::swap_red_blue;
+    if ignite_render::reference() {
+        return;
+    }
+    for count in 0..=48 {
+        let mut data = [27, 68, 241, 255].repeat(count);
+        if count > 0 {
+            data[count * 4 - 1] = 121;
+        }
+        let mut expected = data.clone();
+        assert_eq!(
+            premultiply_rgba8(&mut data, |_| panic!("unexpected scalar premultiply")),
+            oracle(&mut expected)
+        );
+        assert_eq!(data, expected);
+        swap_red_blue(&mut data, |_| panic!("unexpected scalar swap"));
+        for pixel in expected.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        assert_eq!(data, expected);
+    }
+    let mut invalid = [101; 131];
+    swap_red_blue(&mut invalid, |bytes| {
+        assert_eq!(bytes, &[101; 131]);
+        bytes[0] = 0;
+    });
+    assert_eq!(invalid[0], 0);
 }
 
 #[test]

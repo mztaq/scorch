@@ -120,14 +120,22 @@ pub fn swap_red_blue(bytes: &mut [u8], scalar: impl FnOnce(&mut [u8])) {
 }
 
 pub fn transform(bytes: &mut [u8], op: Transform, scalar: impl FnOnce(&mut [u8])) {
-    if bytes.len() >= 128 && bytes.len().is_multiple_of(4) && !crate::reference() {
-        let (blocks, rest) = bytes.as_chunks_mut::<32>();
+    if !bytes.len().is_multiple_of(4) || crate::reference() {
+        return scalar(bytes);
+    }
+    let finish = |rest: &mut [u8]| {
+        crate::finish_pixels(rest, Some(op), |data| {
+            scalar(data);
+            true
+        });
+    };
+    if bytes.len() >= 128 && pixels::supported() {
+        let (blocks, tail) = bytes.as_chunks_mut::<32>();
         if pixels::transform(blocks, op) {
-            scalar(rest);
-            return;
+            return finish(tail);
         }
     }
-    scalar(bytes);
+    finish(bytes);
 }
 
 /// The image decoder consumes premultiplied pixels and an opacity flag.

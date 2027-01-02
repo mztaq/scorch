@@ -35,19 +35,19 @@ pub(super) const FIND_MIN: usize = 16;
 pub(super) const HTML_MIN: usize = 32;
 #[cfg(ignite_native_x86)]
 pub(super) const SMALL_PALETTE: usize = 24;
-#[cfg(any(ignite_native_x86, ignite_native_neon, ignite_blood))]
+#[cfg(not(ignite_blood))]
 pub(super) const MIN_ROWS: usize = 4;
-#[cfg(any(ignite_native_x86, ignite_native_neon, ignite_blood))]
+#[cfg(not(ignite_blood))]
 pub(super) const ROW_MIN: usize = 32;
-#[cfg(any(ignite_native_x86, ignite_native_neon, ignite_blood))]
+#[cfg(not(ignite_blood))]
 pub(super) const COPY_MAX: usize = 128;
-#[cfg(any(ignite_native_x86, ignite_native_neon))]
+#[cfg(not(ignite_blood))]
 pub(super) const PACK_MAX: usize = 256;
-#[cfg(any(ignite_native_x86, ignite_native_neon))]
+#[cfg(not(ignite_blood))]
 pub(super) const PAGE_ROW_MIN: usize = 128;
-#[cfg(any(ignite_native_x86, ignite_native_neon))]
+#[cfg(not(ignite_blood))]
 pub(super) const HALF_MAX: usize = 8388608;
-#[cfg(any(ignite_native_x86, ignite_native_neon))]
+#[cfg(not(ignite_blood))]
 pub(super) const DOUBLE_INPUT_MAX: usize = 67108864;
 const KERNELS: [Kernels; 10] = [
     Kernels { count: [PORTABLE, PORTABLE, PORTABLE], prefix: [PORTABLE, PORTABLE], text: PORTABLE },

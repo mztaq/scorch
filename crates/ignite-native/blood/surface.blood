@@ -128,3 +128,20 @@ pub fn scale_size(length: u64, width: u64, height: u64, reduce: bool) -> u64 {
     if pixels % width != 0 || pixels / width != height { return 0 }
     length * 4
 }
+
+// Plans validate the entire source and destination before a native leaf
+// receives either pointer. The general portable copy also serves packing,
+// so its primitive accepts a wider set of rows than this fast path.
+@export("ignite_copy_plan")
+pub fn copy_plan(src: u64, dst: u64, row: u64, rows: u64, ss: u64, ds: u64) -> bool {
+    rows >= MIN_ROWS && row >= ROW_MIN && row <= COPY_MAX &&
+    fits(src, row, rows, ss) && fits(dst, row, rows, ds)
+}
+
+@export("ignite_flip_stride")
+pub fn flip_stride(length: u64, width: u32, height: u32) -> u64 {
+    if width < 8 || height < 2 { return 0 }
+    let stride = width.to_u64() * 4
+    if length % stride != 0 || length / stride != height.to_u64() { return 0 }
+    stride
+}

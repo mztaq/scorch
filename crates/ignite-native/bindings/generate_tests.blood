@@ -11,6 +11,14 @@ test "C pointer qualifiers and slice lengths survive generation" {
         "pub(super) fn blood_thread_enter() -> i32;\n"
 }
 
+test "image plans expose native lengths and a boolean copy decision" {
+    let header = r#"extern uint64_t ignite_rgb_size(uint64_t length, uint64_t capacity);
+extern bool ignite_copy_plan(uint64_t src, uint64_t dst, uint64_t row, uint64_t rows, uint64_t ss, uint64_t ds);"#
+    let output = generate(header)?
+    assert std.text.contains(output, "pub(crate) fn ignite_rgb_size(p0: usize, p1: usize) -> usize {")
+    assert std.text.contains(output, "pub(crate) fn ignite_copy_plan(p0: usize, p1: usize, p2: usize, p3: usize, p4: usize, p5: usize) -> bool {")
+}
+
 test "scheduler record keeps header order and public count names" {
     let header = r#"typedef struct ignite_flow_Limits {
     uint64_t active;

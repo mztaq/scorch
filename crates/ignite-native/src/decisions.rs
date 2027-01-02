@@ -29,7 +29,9 @@ pub(super) const PREFIX: [Backend; 2] = KERNELS[0].prefix;
 // Generated policy must respect the fixed widths of the assembly kernels.
 const _: () = assert!(VECTOR_MIN <= BULK_MIN);
 #[cfg(any(ignite_native_x86, ignite_native_neon))]
-const _: () = assert!(FIND_MIN >= 16 && HTML_MIN >= 32 && ROW_MIN >= 32 && MIN_ROWS >= 1);
+const _: () = assert!(FIND_MIN >= 16 && HTML_MIN >= 32);
+#[cfg(all(not(ignite_blood), any(ignite_native_x86, ignite_native_neon)))]
+const _: () = assert!(ROW_MIN >= 32 && MIN_ROWS >= 1);
 #[cfg(ignite_native_x86)]
 const _: () = assert!(SMALL_PALETTE <= 24);
 
