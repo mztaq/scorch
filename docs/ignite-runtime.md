@@ -86,16 +86,14 @@ batching with Servo's original map for one, two and eight painters. Times cover
 50,000 batches per sample. They do not measure browser FPS.
 
 Ignite Render uses AVX2 on supported x86-64 Linux, Intel macOS and Windows
-hosts and NEON on Apple Silicon for RGBA8 premultiplication. With
-`SCORCH_BLOOD=1`, Blood handles full blocks when assembly is unavailable.
-Servo calls this path
-while decoding static and animated images. It skips stores for opaque blocks,
-preserves alpha, and returns the same whole-image opacity flag. Servo handles
-buffers under 32 pixels, trailing pixels and unsupported targets in Rust.
-Set `SCORCH_BENCH_RENDER=reference` to force the original decoder and painter.
+hosts and NEON on Apple Silicon for RGBA8 premultiplication. Blood handles
+short images, partial blocks and the full buffer when assembly is unavailable.
+Servo calls this path while decoding static and animated images.
+Set `SCORCH_BENCH_RENDER=reference` for scalar Blood on complete RGBA
+buffers and Servo's original decoder for the remaining formats.
 
 Run `cargo run --release -p ignite-render --example rgba` to compare 12 pairs
-per alpha pattern on 1080p buffers. A scalar/SIMD ratio above one favors SIMD.
+per alpha pattern on 1080p buffers. The baseline uses scalar Blood. A ratio above one favors the selected backend.
 The comparison checks pixel bytes and opacity on every trial. It excludes
 buffer setup, image decompression, GPU uploads and display timing.
 
@@ -110,14 +108,13 @@ RGBA16 uses eight-pixel blocks for images of at least 32 pixels.
 A partial tail reuses the final block and overwrites only identical output. The 16-bit paths round each channel
 with the equivalent of `(x + 128) / 257`. LA8, LA16 and RGBA16 combine conversion,
 premultiplication and opacity detection in one pass. RGBA8 retains the original buffer.
-Blood builds also support these layouts without native assembly. For PNG data,
+Blood supports these layouts without native assembly. For PNG data,
 Blood reconstructs tagged RGBA8 rows and expands packed 1-, 2-, 4- and
 8-bit indices when AVX2 is unavailable. The portable decoder checks
 opacity while expanding visible indices, excluding row padding and
 unused palette entries. Servo still owns container validation and
 decompression. Invalid filter tags leave all rows untouched.
-Small images, other formats, unsupported builds and reference mode keep
-Servo's conversion. The Linux test compares eight PNG layouts against the
+Other formats and reference-mode expansion use Servo's conversion. The Linux test compares eight PNG layouts against the
 original conversion and checks native RGB8, LA8, LA16, RGBA16
 and animated RGBA8 on AVX2 runners.
 

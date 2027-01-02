@@ -34,13 +34,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args> {
     Ok(opts)
 }
 
-// Independent oracle for all available byte counters.
+// Check the dispatched kernels against the scalar Blood implementation.
 fn expected(bytes: &[u8], needle: u8) -> usize {
-    let mut bins = [0usize; 256];
-    for &byte in bytes {
-        bins[usize::from(byte)] += 1;
-    }
-    bins[usize::from(needle)]
+    ignite_native::portable::reference_count(bytes, needle)
 }
 
 fn scan(kind: Backend, data: &[u8], needle: u8, offset: usize, reps: u32) -> Result<f64> {

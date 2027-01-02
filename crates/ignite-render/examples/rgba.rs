@@ -3,26 +3,8 @@
 use std::hint::black_box;
 use std::time::Instant;
 
-// Same branches and fixed-point rounding as pinned Servo's image decoder.
-#[inline(always)]
-fn multiply(c: u8, a: u8) -> u8 {
-    let n = u32::from(c) * u32::from(a) + 128;
-    ((n + (n >> 8)) >> 8) as u8
-}
-
 fn scalar(buf: &mut [u8]) -> bool {
-    assert!(buf.len().is_multiple_of(4));
-    let mut opaque = true;
-    for pixel in buf.as_chunks_mut::<4>().0 {
-        let [r, g, b, a] = *pixel;
-        match a {
-            255 => continue,
-            0 => *pixel = [0; 4],
-            _ => *pixel = [multiply(r, a), multiply(g, a), multiply(b, a), a],
-        }
-        opaque = false;
-    }
-    opaque
+    ignite_native::portable::reference_transform(buf, None).expect("complete RGBA pixels")
 }
 
 fn measure(src: &[u8], work: &mut [u8], native: bool) -> (bool, f64) {
@@ -84,7 +66,7 @@ fn main() {
         let reference = median(&mut scalar_ms);
         let simd = median(&mut native_ms);
         println!(
-            "RGBA8 {kind} 1080p: Rust {reference:.3} ms, {backend} {simd:.3} ms, {speedup:.3}x"
+            "RGBA8 {kind} 1080p: BloodScalar {reference:.3} ms, {backend} {simd:.3} ms, {speedup:.3}x"
         );
     }
 }

@@ -279,5 +279,5 @@ order checksum. It times the scheduler, including admission, completion,
 and cancellation where applicable. Each run starts with an empty scheduler.
 Compare checksums before comparing times. The second command disables
 handwritten assembly to isolate portable conversion. It checks pixel bytes
-and opacity against the scalar decoder and times the conversion of 1080p
+and opacity against scalar Blood and times the conversion of 1080p
 buffers. Neither measurement includes page loading or network transfer.
