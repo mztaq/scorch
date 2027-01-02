@@ -154,9 +154,24 @@ priv fn generate(header: str) -> str fails { std.Malformed } {
     definitions.to_str()?
 }
 
-pub fn main() fails { std.sys.IoError, std.Malformed } {
+priv fn rust_abi(header: str, mut output: std.bytes.Bytes) fails { std.Malformed } {
+    output.push_str(generate(header)?)
+    output.push_str(runtime(header)?)
+    launch_constants(mut output)
+    write_window_abi(mut output)
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.sys.Nonzero } {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if args.len() == 4 && args[0] == "--shell" {
+            shell_assets.pack(args[1], args[2], args[3])?
+            return
+        }
+        if args.len() == 4 && (args[0] == "--bundle" || args[0] == "--compile") {
+            build(args[1], args[2], args[3], args[0] == "--bundle")?
+            return
+        }
         if args.len() != 2 { fail std.Malformed { at: 0 } }
         let output = std.bytes.Bytes.new()
         if args[0] == "--tables" {
@@ -165,10 +180,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
             write_platforms(mut output)?
         } else {
             let header = std.sys.Fs.read_text(args[0])?
-            output.push_str(generate(header)?)
-            output.push_str(runtime(header)?)
-            launch_constants(mut output)
-            write_window_abi(mut output)
+            rust_abi(header, mut output)?
         }
         std.sys.Fs.write(args[1], output.into_vec())?
     }

@@ -103,10 +103,11 @@ priv fn duplicate(jobs: [Job], dest: [u8]) -> bool needs { std.sys.Fs } {
 }
 
 @export("ignite_launcher_desktop")
-pub fn desktop(private_window: bool, native: [u8]) -> u64 {
+pub fn desktop(private_window: bool) -> u64 {
     if private_window { return open(true, "") }
-    let xdg = provide { std.sys.SystemEnv } { ignite.settings.xdg_root() }
-    let base = ignite.settings.config(std.os.target(), native, xdg)
+    let base = provide { std.sys.SystemFs, std.sys.SystemEnv, ignite.settings.KnownFolders } {
+        ignite.settings.system_dir(false)
+    }
     open(false, std.bytes.of_str(base))
 }
 

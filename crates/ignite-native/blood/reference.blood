@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.reference
+
+// Independent scalar baselines. Keep these paths free of block kernels,
+// lookup tables and runtime CPU dispatch.
+@export("ignite_reference_count")
+pub fn count(data: [u8], needle: u8) -> u64 {
+    let total = 0u64
+    for byte in data {
+        if byte == needle { total += 1 }
+    }
+    total
+}
+
+@export("ignite_reference_prefix")
+pub fn prefix(a: [u8], b: [u8]) -> u64 {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] { return i }
+    }
+    n
+}
+
+// The caller supplies valid UTF-8. A four-byte scalar needs a surrogate pair.
+@export("ignite_reference_utf16")
+pub fn utf16(data: [u8]) -> u64 {
+    let total = 0u64
+    for byte in data {
+        if byte < 128 || byte >= 192 { total += 1 }
+        if byte >= 240 { total += 1 }
+    }
+    total
+}
+
+@export("ignite_reference_transform")
+pub fn transform(mut data: [u8], mode: u8, flags: u8) -> u64 {
+    if data.len() % 4 != 0 || mode > 2 || flags > 3 { return 0 }
+    let status = 2u64
+    for i in 0..(data.len() / 4) {
+        let base = 4 * i
+        let a = data[base + 3].to_u32()
+        for j in 0..3 {
+            let value = data[base + j].to_u32()
+            if mode == 1 {
+                data[base + j] = ((value * a + 127) / 255).to_u8()
+            } else if mode == 2 && a != 0 {
+                // Match Servo's byte truncation on unassociated input.
+                data[base + j] = (((255 * value + a / 2) / a) & 255).to_u8()
+            }
+        }
+        if (flags & 1) != 0 { std.slice.swap(mut data, base, base + 2) }
+        if (flags & 2) != 0 { data[base + 3] = 255 }
+        if data[base + 3] != 255 { status = 1 }
+    }
+    status
+}
+
+test "scalar references handle unequal lengths and supplementary characters" {
+    let a = std.bytes.of_str("abc😀")
+    let b = std.bytes.of_str("abca")
+    assert count(a, 97) == 1 && prefix(a, b) == 3 && prefix(b[0..2], a) == 2
+    assert utf16(a) == 5
+    let invalid = Vec.filled<u8>(7, 125u8)
+    assert transform(mut invalid, 1, 3) == 0
+    for byte in invalid { assert byte == 125 }
+}
+
+test "scalar and block transformations agree for all modes" (seed: u64, mut tape: std.Tape) {
+    let n = 4 * tape.pick(129)
+    let scalar = Vec.filled<u8>(n, 0u8)
+    let actual = Vec.filled<u8>(n, 0u8)
+    for mode in 0..3 {
+        for flags in 0..4 {
+            for i in 0..n { scalar[i] = tape.pick(256).to_u8() }
+            let _ = std.slice.copy_bytes(mut actual, scalar)
+            let expected = transform(mut scalar, mode.to_u8(), flags.to_u8())
+            assert ignite.pixels.transform(mut actual, mode.to_u8(), flags.to_u8()) == expected
+            for i in 0..n { assert scalar[i] == actual[i] }
+        }
+    }
+}

@@ -4,7 +4,7 @@ namespace bindings
 // One reviewed matrix for the packager and for Cargo on SDK-free hosts.
 // Fields are target, minimum CPU, assembly cfg, static and shared library
 // names, then the assembly inputs relative to the ignite-native crate.
-priv const ABI: str = "ignite-desktop-v11"
+priv const ABI: str = "ignite-desktop-v12"
 priv const TARGETS: [str; 5] = [
     "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
     "x86_64-pc-windows-msvc", "x86_64-apple-darwin", "aarch64-apple-darwin"
@@ -22,12 +22,12 @@ priv fn platform_row(target: str) -> str fails { std.Malformed } {
     }
     let cfg = if x86 { "ignite_native_x86" }
               else if target == "aarch64-apple-darwin" { "ignite_native_neon" }
-              else { "-" }
+              else { "ignite_storage" }
     let row = "$target $cpu $cfg $libraries"
-    if cfg == "-" { return row }
+    if cfg == "ignite_storage" { return "$row src/storage_aarch64.S" }
     let arch = if x86 { "x86_64" } else { "aarch64" }
     let extra = if x86 { " src/premultiply_x86_64.S" } else { "" }
-    "${row}${extra} src/pixels_${arch}.S src/scan_${arch}.S ../../benchmarks/native/count_${arch}.S"
+    "${row}${extra} src/storage_${arch}.S src/pixels_${arch}.S src/scan_${arch}.S ../../benchmarks/native/count_${arch}.S"
 }
 
 priv fn write_platforms(mut out: std.bytes.Bytes) fails { std.Malformed } {
@@ -43,11 +43,11 @@ test "bundles and assembly inputs match each supported platform" {
         let fields = std.text.split_whitespace(platform_row(target)?)
         assert fields[0] == target
         if target == "aarch64-unknown-linux-gnu" {
-            assert fields.len() == 5 && fields[2] == "-"
+            assert fields.len() == 6 && fields[2] == "ignite_storage"
         } else if target == "aarch64-apple-darwin" {
-            assert fields.len() == 8 && fields[2] == "ignite_native_neon"
+            assert fields.len() == 9 && fields[2] == "ignite_native_neon"
         } else {
-            assert fields.len() == 9 && fields[1] == "x86-64"
+            assert fields.len() == 10 && fields[1] == "x86-64"
             assert fields[2] == "ignite_native_x86"
         }
         if target == "x86_64-pc-windows-msvc" { assert fields[3] == "-" && fields[4] == "ignite_blood.dll" }

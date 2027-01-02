@@ -10,7 +10,13 @@ fn main() {
             "Scorch desktop needs SCORCH_BLOOD_BUNDLE pointing to a matching build artifact or SCORCH_BLOOD=1 with the pinned SDK");
         return;
     }
-    for path in ["desktop", "assets", "codec", "../workspace.blood"] {
+    for path in [
+        "desktop",
+        "assets",
+        "codec",
+        "../ignite-native/bindings",
+        "../workspace.blood",
+    ] {
         println!("cargo:rerun-if-changed={path}");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -26,8 +32,15 @@ fn main() {
     }
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let status = Command::new("blood")
-        .current_dir(root.join("assets"))
-        .args(["run", "--offline", "--release", "shell_assets.main", "--"])
+        .current_dir(root.join(".."))
+        .args([
+            "run",
+            "--offline",
+            "--release",
+            "bindings.main",
+            "--",
+            "--shell",
+        ])
         .arg(root.join("desktop"))
         .arg(out.join("before.txt"))
         .arg(out.join("after.txt"))

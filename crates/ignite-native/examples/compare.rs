@@ -10,11 +10,15 @@ fn main() {
     println!("NEON available: {}", ignite_native::neon_available());
     for size in [16, 64, 4096, 1_048_576] {
         let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        #[cfg(ignite_blood)]
+        let expected = ignite_native::portable::reference_count(&data, 10);
+        #[cfg(not(ignite_blood))]
         let expected = data.iter().filter(|&&byte| byte == 10).count();
         let iterations = (16_777_216 / size).max(128);
-        let mut samples: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::new());
+        let mut samples: [Vec<f64>; 6] = std::array::from_fn(|_| Vec::new());
         let backends = [
             Backend::Rust,
+            Backend::Blood,
             Backend::Assembly,
             Backend::Avx2,
             Backend::Avx512,
@@ -68,6 +72,11 @@ fn compare_prefix() {
             if mismatch < size {
                 b[mismatch] ^= 1;
             }
+            #[cfg(ignite_blood)]
+            let expected = ignite_native::portable::reference_prefix(&a, &b);
+            #[cfg(not(ignite_blood))]
+            let expected = mismatch;
+            assert_eq!(expected, mismatch);
             let iterations = (8_388_608 / size).max(32);
             let mut samples: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::new());
             for trial in 0..7 {
@@ -77,11 +86,11 @@ fn compare_prefix() {
                     let Some(value) = call(&a, &b) else {
                         continue;
                     };
-                    assert_eq!(value, mismatch);
+                    assert_eq!(value, expected);
                     let start = Instant::now();
                     for _ in 0..iterations {
                         let value = black_box(call(black_box(&a), black_box(&b)));
-                        assert_eq!(value, Some(mismatch));
+                        assert_eq!(value, Some(expected));
                     }
                     samples[i].push(start.elapsed().as_nanos() as f64 / iterations as f64);
                 }
@@ -103,6 +112,7 @@ fn compare_prefix() {
 // Mirror the pinned Servo scalar byte-counting algorithm, in addition to
 // the standard library reference. Do not conflate the two baselines.
 #[inline(never)]
+#[cfg(not(ignite_blood))]
 fn servo_scalar_utf16(text: &str) -> usize {
     text.bytes()
         .map(|byte| match byte {
@@ -117,6 +127,11 @@ fn compare_utf16() {
     use ignite_native::utf16_len_with;
     type TextFn = fn(&str) -> Option<usize>;
     let implementations: [(&str, TextFn); 5] = [
+        #[cfg(ignite_blood)]
+        ("BloodScalar", |s| {
+            Some(ignite_native::portable::reference_utf16(s))
+        }),
+        #[cfg(not(ignite_blood))]
         ("ServoScalar", |s| Some(servo_scalar_utf16(s))),
         ("Rust", |s| utf16_len_with(Backend::Rust, s)),
         ("Avx2", |s| utf16_len_with(Backend::Avx2, s)),

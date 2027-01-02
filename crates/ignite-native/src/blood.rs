@@ -5,9 +5,16 @@
 
 #[path = "blood_pixels.rs"]
 pub(crate) mod pixels;
-pub use pixels::{decode_indexed, rgb_capacity, transform as transform_pixels};
+pub use pixels::{
+    decode_indexed, reference_transform, rgb_capacity, transform as transform_pixels,
+};
 #[path = "policies.rs"]
 pub mod policies;
+
+#[path = "storage.rs"]
+mod storage;
+pub type ByteBuffer = storage::Buffer<u8>;
+type Words = storage::Buffer<u64>;
 
 #[path = "packet.rs"]
 mod packet;
@@ -18,11 +25,13 @@ pub use ffi::{
     ignite_delay as frame_delay, ignite_desktop_block as desktop_block,
     ignite_desktop_clear as allow_clear, ignite_desktop_domain as matches_domain,
     ignite_desktop_resize as resize_edge, ignite_desktop_resource as resource,
-    ignite_png_probe as png_probe, ignite_shell_url as build_shell_url,
-    ignite_svg_coverage as svg_coverage, ignite_workers as render_workers, launcher, DesktopAction,
-    HostAction, Reply, Transfer, TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL,
-    POLICY, PROBE_FORMAT, PROBE_INDEXED, PROBE_INTERLACED, PROBE_LIMIT, PROBE_RGB, RELOAD,
-    SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+    ignite_png_probe as png_probe, ignite_reference_count as reference_count,
+    ignite_reference_prefix as reference_prefix, ignite_reference_utf16 as reference_utf16,
+    ignite_shell_url as build_shell_url, ignite_svg_coverage as svg_coverage,
+    ignite_workers as render_workers, launcher, DesktopAction, HostAction, Reply, Transfer,
+    TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, POLICY, PROBE_FORMAT,
+    PROBE_INDEXED, PROBE_INTERLACED, PROBE_LIMIT, PROBE_RGB, RELOAD, SETTINGS_LIMIT, TOGGLE,
+    VISIBLE_TAB,
 };
 pub use packet::{read_text, Packet, Tab};
 pub use window::{Navigation, Window};

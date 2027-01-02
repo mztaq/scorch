@@ -8,7 +8,7 @@ pub mod pacing;
 use std::collections::HashMap;
 use std::hash::Hash;
 
-/// The headless comparison uses the original Servo paths in a separate process.
+/// The headless comparison runs scalar RGBA and Servo fallbacks in a separate process.
 pub fn reference() -> bool {
     static REFERENCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *REFERENCE.get_or_init(|| {
@@ -29,6 +29,10 @@ pub fn premultiply_rgba8(pixels: &mut [u8], scalar: impl FnOnce(&mut [u8]) -> bo
         if pixels.len() >= 128 {
             report_pixels("scalar");
         }
+        #[cfg(ignite_blood)]
+        return ignite_native::portable::reference_transform(pixels, None)
+            .expect("complete RGBA pixels");
+        #[cfg(not(ignite_blood))]
         return scalar(pixels);
     }
     if pixels.len() >= 128 && ignite_native::pixels::supported() {

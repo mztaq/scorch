@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MPL-2.0
+namespace ignite.settings
+
+// Known folders follow Windows redirection and Group Policy. The shell
+// allocates the UTF-16 string. Its allocator must also release it.
+pub extern service KnownFolders {
+    fn lookup(@ptr id: [u32], flags: u32, token: u64, mut path: u64) -> i32 = "SHGetKnownFolderPath"
+    fn convert(page: u32, flags: u32, path: u64, units: i32, @ptr mut dst: [u8],
+               capacity: i32, replacement: u64, used: u64) -> i32 = "WideCharToMultiByte"
+    fn release(address: u64) = "CoTaskMemFree"
+}
+
+priv fn windows_dir(download: bool) -> str needs { KnownFolders } {
+    let id = if download {
+        [0x374de290u32, 0x4565123f, 0xc4396491, 0x7b465e92]
+    } else {
+        [0x3eb685dbu32, 0x4cf665f9, 0xefe33aa0, 0x3d9f7265]
+    }
+    let path = 0u64
+    let status = KnownFolders.lookup(id, 0, 0, mut path)
+    if path == 0 { return "" }
+    defer KnownFolders.release(path)
+    if status < 0 { return "" }
+    let buf = Vec.filled<u8>(131072, 0)
+    // CP_UTF8, WC_ERR_INVALID_CHARS. -1 includes the terminating NUL.
+    let n = KnownFolders.convert(65001, 128, path, -1, mut buf.view_of_mut(), 131072, 0, 0)
+    if n <= 1 { return "" }
+    std.bytes.to_str(buf.view_of()[0..n.to_u64() - 1]) ?? ""
+}
+
+// XDG user directories are quoted assignments, never shell commands.
+// Decode backslash escapes, but expand only the literal leading $HOME/.
+priv fn download_line(line: str, home: str) -> str {
+    let raw = std.text.strip_prefix(line.trim(), "XDG_DOWNLOAD_DIR=") ?? { return "" }
+    let value = std.text.strip_prefix(raw, "\"") ?? { return "" }
+    let body = std.text.strip_suffix(value, "\"") ?? { return "" }
+    let buf = std.bytes.Bytes.new()
+    let path = if body.starts_with("$$HOME/") {
+        let relative = std.text.strip_prefix(body, "$$HOME/") ?? { return "" }
+        if relative.len() == 0 || !valid_dir(std.bytes.of_str(home)) { return "" }
+        buf.push_str(home)
+        buf.push_str("/")
+        relative.clone()
+    } else { body.clone() }
+    let escaped = false
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if !escaped {
+            if c == 92 { escaped = true; continue }
+            if c == 36 || c == 96 || c == 34 { return "" }
+        }
+        escaped = false
+        buf.push_byte(c)
+    }
+    if escaped || !valid_dir(buf.view_of()) { return "" }
+    buf.to_str() ?? ""
+}
+
+priv fn unix_dir(download: bool) -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    let os = std.os.target()
+    let root = config(os, std.bytes.of_str(home), xdg_root())
+    if !download { return root }
+    if os is .MacOs && valid_dir(std.bytes.of_str(home)) {
+        return std.path.join_in(.Posix, home, "Downloads")
+    }
+    if !(os is .Linux) || root.len() == 0 { return "" }
+    let file = std.path.join_in(.Posix, root, "user-dirs.dirs")
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file, 65536) ?? { return "" }
+    let text = data.to_str() ?? { return "" }
+    for line in text.split("\n") {
+        let path = download_line(line, home)
+        if path.len() != 0 { return path }
+    }
+    ""
+}
+
+pub fn system_dir(download: bool) -> str needs { std.sys.Fs, std.sys.Env, KnownFolders } {
+    if std.os.target() is .Windows { return windows_dir(download) }
+    unix_dir(download)
+}
+
+@export("ignite_launcher_download_dir")
+pub fn download_dir(mut out: [u8]) -> u64 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, KnownFolders } {
+        let path = system_dir(true)
+        if path.len() > out.len { return path.len() }
+        std.slice.copy_bytes(mut out[0..path.len()], std.bytes.of_str(path))
+    }
+}
+
+test "XDG download locations decode only quoted paths and a leading home" {
+    if !(std.os.target() is .Linux) { return }
+    let home = "/home/user"
+    assert download_line(r#"XDG_DOWNLOAD_DIR="$HOME/Downloads""#, home) == "/home/user/Downloads"
+    assert download_line(r#"XDG_DOWNLOAD_DIR="/mnt/My\ Files""#, home) == "/mnt/My Files"
+    assert download_line(r#"XDG_DOWNLOAD_DIR="$HOME/""#, home) == ""
+    assert download_line(r#"XDG_DOWNLOAD_DIR="$HOME/Downloads""#, "") == ""
+    assert download_line(r#"XDG_DOWNLOAD_DIR="relative""#, home) == ""
+    assert download_line(r#"XDG_DOWNLOAD_DIR="/tmp/$(bad)""#, home) == ""
+    assert download_line(r#"XDG_DOWNLOAD_DIR="/tmp/ok" extra"#, home) == ""
+    assert download_line(r#"XDG_MUSIC_DIR="$HOME/Songs""#, home) == ""
+}

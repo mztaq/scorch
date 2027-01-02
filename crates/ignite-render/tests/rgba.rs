@@ -291,7 +291,7 @@ fn dispatch_and_tail_contract() {
     let native = ignite_native::pixels::available() && !ignite_render::reference();
     assert_eq!(
         seen,
-        if native && cfg!(ignite_blood) {
+        if cfg!(ignite_blood) {
             0
         } else if native {
             4
@@ -311,9 +311,6 @@ fn dispatch_and_tail_contract() {
 #[test]
 fn blood_handles_short_images_and_vector_tails() {
     use ignite_render::convert::swap_red_blue;
-    if ignite_render::reference() {
-        return;
-    }
     for count in 0..=48 {
         let mut data = [27, 68, 241, 255].repeat(count);
         if count > 0 {

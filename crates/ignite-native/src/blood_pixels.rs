@@ -72,7 +72,18 @@ pub(crate) fn rgb_in_place(data: &mut Vec<u8>, len: usize) -> bool {
 /// None for the operation requests premultiplication with opacity detection.
 /// A partial pixel rejects the entire slice before any writes.
 pub fn transform(data: &mut [u8], op: Option<Transform>) -> Option<bool> {
-    let (mode, flags) = match op {
+    let (mode, flags) = mode_flags(op);
+    opacity(ignite_transform(data, mode, flags))
+}
+
+/// Independent scalar implementation for renderer comparisons.
+pub fn reference_transform(data: &mut [u8], op: Option<Transform>) -> Option<bool> {
+    let (mode, flags) = mode_flags(op);
+    opacity(ignite_reference_transform(data, mode, flags))
+}
+
+fn mode_flags(op: Option<Transform>) -> (u8, u8) {
+    match op {
         None => (1, 0),
         Some(Transform::Swap) => (0, 1),
         Some(Transform::SwapPremultiply) => (1, 1),
@@ -81,8 +92,7 @@ pub fn transform(data: &mut [u8], op: Option<Transform>) -> Option<bool> {
         Some(Transform::Unmultiply { swap, opaque }) => {
             (2, u8::from(swap) | (u8::from(opaque) << 1))
         }
-    };
-    opacity(ignite_transform(data, mode, flags))
+    }
 }
 
 pub(crate) fn fill(len: usize, rgba: [u8; 4]) -> Option<Vec<u8>> {

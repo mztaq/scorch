@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+default = ["native"]
+native = ["ignite-native/native-asm"]
 servo-host = []
 
 [dependencies]

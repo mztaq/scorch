@@ -14,8 +14,8 @@ pub enum Navigation<'a> {
 pub struct Window {
     handle: u64,
     state: Cell<[u64; 5]>,
-    frame: RefCell<Vec<[u64; ffi::FRAME]>>,
-    updates: RefCell<Vec<[u64; 2]>>,
+    frame: RefCell<super::Words>,
+    updates: RefCell<super::Words>,
     // The Blood registry and Servo views share one event-loop thread.
     thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
@@ -71,9 +71,17 @@ impl Window {
         let Ok(mut frame) = self.frame.try_borrow_mut() else {
             return;
         };
-        frame.resize(1 + self.state.get()[4] as usize, [0; ffi::FRAME]);
-        let count = ffi::ignite_window_frame(self.handle, &viewport, frame.as_flattened_mut());
-        for row in &frame[..count as usize] {
+        let Some(size) = (self.state.get()[4] as usize)
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(ffi::FRAME))
+        else {
+            return;
+        };
+        let Some(out) = frame.output(size) else {
+            return;
+        };
+        let count = ffi::ignite_window_frame(self.handle, &viewport, out);
+        for row in &out.as_chunks::<{ ffi::FRAME }>().0[..count as usize] {
             let edges = std::array::from_fn(|i| f32::from_bits(row[i + 1] as u32));
             draw(row[0], edges, row[5] as u32, row[6] as u32);
         }
@@ -87,15 +95,15 @@ impl Window {
         let Ok(mut rows) = self.updates.try_borrow_mut() else {
             return;
         };
-        let read = |rows: &mut [[u64; 2]]| {
-            ffi::ignite_window_drain(self.handle, rows.as_flattened_mut()) as usize
-        };
+        let read = |out: &mut [u64]| ffi::ignite_window_drain(self.handle, out) as usize;
         let n = read(&mut rows);
-        if n > rows.len() {
-            rows.resize(n, [0; 2]);
-            assert_eq!(read(&mut rows), n);
+        if n > rows.len() / 2 {
+            let Some(out) = n.checked_mul(2).and_then(|size| rows.output(size)) else {
+                return;
+            };
+            assert_eq!(read(out), n);
         }
-        for &[id, flags] in &rows[..n] {
+        for &[id, flags] in &rows.as_chunks::<2>().0[..n] {
             visit(id, flags & ffi::CHANGED != 0, flags & ffi::APPLY != 0);
         }
     }
@@ -144,7 +152,7 @@ impl Window {
             self.handle,
             &mut state,
             packet.rows(),
-            packet.text.as_bytes(),
+            &packet.text,
             actions,
             retired
         ));

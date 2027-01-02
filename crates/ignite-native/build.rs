@@ -26,7 +26,7 @@ fn tool(variable: &str, default: &str, windows: bool) -> OsString {
 }
 
 fn main() {
-    for cfg in ["ignite_native_x86", "ignite_native_neon"] {
+    for cfg in ["ignite_native_x86", "ignite_native_neon", "ignite_storage"] {
         println!("cargo:rustc-check-cfg=cfg({cfg})");
     }
     for variable in ["CC", "AR", "LLVM_PATH", "IGNITE_CC", "IGNITE_AR"] {
@@ -38,6 +38,8 @@ fn main() {
         "blood",
         "bindings",
         "../scorch-ui/codec",
+        "../scorch-ui/assets",
+        "src/storage.rs",
         "../workspace.blood",
     ] {
         println!("cargo:rerun-if-changed={path}");
@@ -53,7 +55,7 @@ fn main() {
         return;
     };
     let fields: Vec<_> = line.split_whitespace().collect();
-    let [_, cpu, cfg, archive, shared, sources @ ..] = fields.as_slice() else {
+    let [_, _, cfg, archive, shared, sources @ ..] = fields.as_slice() else {
         panic!("invalid Blood platform matrix");
     };
     if blood {
@@ -85,7 +87,20 @@ fn main() {
                 native && *archive != "-",
                 "this target requires SCORCH_BLOOD_BUNDLE"
             );
-            build_blood(&out, cpu, archive);
+            run(Command::new("blood")
+                .current_dir("..")
+                .args([
+                    "run",
+                    "--offline",
+                    "bindings.main",
+                    "--",
+                    "--compile",
+                    &target,
+                ])
+                .arg(&out)
+                .arg("static"));
+            println!("cargo:rustc-link-search=native={}", out.display());
+            println!("cargo:rustc-link-lib=static=ignite_blood");
         }
         println!("cargo:rustc-cfg=ignite_blood");
     }
@@ -133,43 +148,10 @@ fn main() {
         command.arg(object);
     }
     run(&mut command);
-    println!("cargo:rustc-cfg={cfg}");
+    println!("cargo:rustc-cfg=ignite_storage");
+    if *cfg != "ignite_storage" {
+        println!("cargo:rustc-cfg={cfg}");
+    }
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=ignite_scan");
-}
-
-fn build_blood(out: &std::path::Path, cpu: &str, archive: &str) {
-    let version = Command::new("blood")
-        .arg("--version")
-        .output()
-        .expect("install Blood 0.0.28");
-    assert!(
-        version.status.success() && version.stdout.starts_with(b"blood 0.0.28 "),
-        "expected Blood 0.0.28"
-    );
-    // Use baseline code generation. Only the assembly dispatcher selects AVX2.
-    run(Command::new("blood")
-        .current_dir("blood")
-        .env("BLOOD_CPU", cpu)
-        .args([
-            "build",
-            "ignite",
-            "--offline",
-            "--release",
-            "--opt",
-            "3",
-            "--emit",
-            "staticlib",
-            "--emit-header",
-        ])
-        .arg(out.join("ignite.h"))
-        .arg("-o")
-        .arg(out.join(archive)));
-    run(Command::new("blood")
-        .current_dir("bindings")
-        .args(["run", "--offline", "bindings.main", "--"])
-        .arg(out.join("ignite.h"))
-        .arg(out.join("ignite.rs")));
-    println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=static=ignite_blood");
 }

@@ -23,7 +23,7 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-This checkout requires the `ignite-desktop-v11` ABI. Rebuild older bundles and
+This checkout requires the `ignite-desktop-v12` ABI. Rebuild older bundles and
 regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |
@@ -82,8 +82,9 @@ URLs parsed by Servo. Servo owns WebViews, native events and graphics surfaces.
 The [packet decoder](../crates/ignite-native/blood/packet.blood) reads the
 isolated shell's JSON batches in Blood. Each batch needs a positive integer
 sequence. A missing layout keeps the current tabs. An empty layout retires
-them. Malformed command IDs never target download zero. The Rust adapter owns
-the buffers and lends typed rows to the Servo event loop. Blood writes
+them. Malformed command IDs never target download zero. Assembly manages
+the packet, frame, event and transfer buffers on native builds. The Rust
+adapter lends typed rows to the Servo event loop. Blood writes
 [replies](../crates/ignite-native/blood/reply.blood) and complete transfer
 updates directly. The host passes those messages to the shell without a
 second JSON conversion.
@@ -142,10 +143,11 @@ folder opens the destination directory. Scorch never launches saved files.
 [Blood launcher policy](../crates/ignite-native/blood/launcher.blood) selects
 the bundled helper first, then a copy beside the browser. It checks the
 destination and defines the options for the native save and resume dialogs.
-Blood chooses whether a native directory lookup is needed. Private windows
-skip the lookup, as do Linux profiles with an absolute XDG override.
-Servo supplies the requested native home or roaming folder, displays the
-file picker in the OS download directory and holds one thread-bound handle
+[Blood folder lookup](../crates/ignite-native/blood/folders.blood) reads
+Windows known folders, macOS home paths and Linux XDG configuration.
+On Linux the download directory comes from a quoted XDG_DOWNLOAD_DIR
+entry. If lookup fails, the picker uses its default location. Private windows
+skip settings lookup. Servo displays the picker and holds one thread-bound handle
 per window. Blood routes shell commands, validates resize requests and
 requires an exact committed host match before site data is cleared.
 The [Blood job list](../crates/ignite-native/blood/jobs.blood) scans the

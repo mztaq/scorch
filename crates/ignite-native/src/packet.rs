@@ -3,8 +3,8 @@
 use super::ffi::{self, DesktopAction, Reply, COMMAND, HEADER, TAB};
 
 pub struct Packet {
-    words: Vec<u64>,
-    pub(super) text: String,
+    words: super::Words,
+    pub(super) text: super::ByteBuffer,
 }
 
 pub struct Tab<'a> {
@@ -23,26 +23,25 @@ impl Packet {
             return None;
         }
         let body = title.as_bytes().get(title.len().checked_sub(size)?..)?;
-        let mut words = vec![0; HEADER + 4 * TAB + 4 * COMMAND];
-        let mut bytes = vec![0; body.len()];
+        let mut words = super::Words::new(HEADER + 4 * TAB + 4 * COMMAND)?;
+        let mut bytes = super::ByteBuffer::new(body.len())?;
         let mut n = ffi::ignite_shell_packet(body, &mut words, &mut bytes) as usize;
         if n > words.len() {
-            words.resize(n, 0);
+            words.output(n)?;
             n = ffi::ignite_shell_packet(body, &mut words, &mut bytes) as usize;
         }
         if !(HEADER..=words.len()).contains(&n) || !(HEADER..=n).contains(&(words[3] as usize)) {
             return None;
         }
         words.truncate(n);
-        Some(Self {
-            words,
-            text: String::from_utf8(bytes).ok()?,
-        })
+        std::str::from_utf8(&bytes).ok()?;
+        Some(Self { words, text: bytes })
     }
 
     fn field(&self, span: u64) -> &str {
         let start = (span >> 32) as usize;
-        &self.text[start..start + span as u32 as usize]
+        std::str::from_utf8(&self.text[start..start + span as u32 as usize])
+            .expect("valid Blood field")
     }
 
     pub fn sequence(&self) -> u64 {

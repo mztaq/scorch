@@ -428,7 +428,7 @@ pub fn publish(
         .chars()
         .take(12)
         .collect::<String>();
-    write!(html,"<footer>Servo is unmodified. Default runs Scorch as shipped. Reference uses the original paint path. Flow and Cache build on reference. Graph includes Flow. Combined enables Flow, Graph and Cache with the default renderer. Hosted runners and live pages vary. These tests do not measure GPU speed or display FPS.<p>Servo revision {}</p></footer></html>",escape(&revision))?;
+    write!(html,"<footer>Servo is unmodified. Default runs Scorch as shipped. Reference uses scalar RGBA transforms and the original paint path for other operations. Flow and Cache build on reference. Graph includes Flow. Combined enables Flow, Graph and Cache with the default renderer. Hosted runners and live pages vary. These tests do not measure GPU speed or display FPS.<p>Servo revision {}</p></footer></html>",escape(&revision))?;
     writeln!(md,"\n{} unsuccessful visits. A dash marks unavailable data or fewer than five pairs. See the artifact for screenshots and raw samples.",errors.len())?;
     fs::write(dir.join("report.md"), md)?;
     fs::write(dir.join("Scorch-comparison.html"), html)?;

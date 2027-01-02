@@ -3,6 +3,11 @@ use ignite_native::{count_byte, count_with, selected_backend, Backend};
 
 fn compare(data: &[u8], needle: u8) {
     let expected = data.iter().filter(|&&byte| byte == needle).count();
+    #[cfg(ignite_blood)]
+    assert_eq!(
+        ignite_native::portable::reference_count(data, needle),
+        expected
+    );
     assert_eq!(count_byte(data, needle), expected);
     for backend in [
         Backend::Rust,
@@ -96,6 +101,8 @@ fn avx2_bulk_counts_and_prefix_masks() {
         assert_eq!(prefix_neon(data, &b), neon_available().then_some(size));
         for i in 0..size {
             b[i] ^= 1;
+            #[cfg(ignite_blood)]
+            assert_eq!(ignite_native::portable::reference_prefix(data, &b), i);
             assert_eq!(prefix_rust(data, &b), i);
             assert_eq!(prefix_avx2(data, &b), avx2_available().then_some(i));
             assert_eq!(prefix_avx512(data, &b), avx512_available().then_some(i));
@@ -137,6 +144,8 @@ fn utf16_lengths_match_standard_library() {
         for n in 0..=257 {
             let text = seed.repeat(n);
             let expected = text.encode_utf16().count();
+            #[cfg(ignite_blood)]
+            assert_eq!(ignite_native::portable::reference_utf16(&text), expected);
             assert_eq!(utf16_len_with(Backend::Rust, &text), Some(expected));
             for backend in [
                 Backend::Avx2,

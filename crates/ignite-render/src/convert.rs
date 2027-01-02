@@ -177,7 +177,17 @@ pub fn swap_red_blue(bytes: &mut [u8], scalar: impl FnOnce(&mut [u8])) {
 }
 
 pub fn transform(bytes: &mut [u8], op: Transform, scalar: impl FnOnce(&mut [u8])) {
-    if !bytes.len().is_multiple_of(4) || crate::reference() {
+    if !bytes.len().is_multiple_of(4) {
+        return scalar(bytes);
+    }
+    if crate::reference() {
+        #[cfg(ignite_blood)]
+        {
+            ignite_native::portable::reference_transform(bytes, Some(op))
+                .expect("complete RGBA pixels");
+            return;
+        }
+        #[cfg(not(ignite_blood))]
         return scalar(bytes);
     }
     let finish = |rest: &mut [u8]| {

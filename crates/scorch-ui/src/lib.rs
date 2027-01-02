@@ -10,12 +10,18 @@ mod shell;
 pub use filter::Filter;
 #[cfg(ignite_blood)]
 pub use ignite_native::portable::{
-    allow_clear, launcher, matches_domain, resize_edge, DesktopAction, HostAction, Navigation,
-    Packet, Reply, Tab, Transfer, TransferEvent, Window, WindowEvent, MAX_ACTIVE, MAX_RESTORED,
-    MAX_URL, POLICY, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+    allow_clear, launcher, matches_domain, resize_edge, ByteBuffer, DesktopAction, HostAction,
+    Navigation, Packet, Reply, Tab, Transfer, TransferEvent, Window, WindowEvent, MAX_ACTIVE,
+    MAX_RESTORED, MAX_URL, POLICY, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 #[cfg(ignite_blood)]
 pub use shell::{shell_url, window_url};
+
+/// The picker borrows a path resolved by the platform implementation in Blood.
+#[cfg(ignite_blood)]
+pub fn download_directory() -> Option<String> {
+    ignite_native::portable::read_text(512, launcher::download_dir)
+}
 
 #[cfg(test)]
 mod tests {
@@ -384,8 +390,10 @@ mod packets {
     use super::*;
 
     #[test]
-    fn shell_dispatch_uses_blood_routes_and_native_folder_requests() {
-        assert_eq!(launcher::folder(true), 0);
+    fn shell_dispatch_uses_blood_routes_and_private_window_handle() {
+        let handle = launcher::desktop(true);
+        assert_ne!(handle, 0);
+        assert!(launcher::close(handle));
         let message = Packet::decode(r#"Scorch/{"seq":1,"layout":[],"commands":[["incognito"],["downloadStatus"],["reload",5],["resize","ne"]]}"#).unwrap();
         assert!(message.initial_layout());
         let mut actions = message.commands().map(|(op, id, _)| (op.host(), id));

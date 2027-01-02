@@ -10,7 +10,7 @@ Original handwritten x86-64 assembly and AArch64 Advanced SIMD kernels, accessed
 | Apple Silicon macOS | NEON | NEON | NEON |
 | Other targets / cross-builds | Rust | Rust | Upstream/Rust |
 
-Standalone Ignite Native defaults to Rust. Ignite Core enables native-asm by default. It also selects integer assembly for the 256-bin histogram. Disable Ignite Core default features for the portable policy. Linux and macOS require an assembler driver (cc) and ar. Windows requires clang and llvm-lib. Set LLVM_PATH or override IGNITE_CC and IGNITE_AR. No whole-program AVX compiler flags. SSE2 is baseline on x86-64; AVX2 and AVX-512 require runtime CPU and OS checks. Apple Silicon uses its baseline NEON instruction set with feature detection. All kernels are stackless, use caller-saved registers and bound each read to the slice; the Windows x64 path uses the Microsoft ABI and only volatile vector registers, while Mach-O exports underscore-prefixed symbols.
+Standalone Ignite Native defaults to Rust. Ignite Core enables native-asm by default. It also selects integer assembly for the 256-bin histogram. Disable Ignite Core default features for the portable policy. Linux and macOS require an assembler driver (cc) and ar. Windows requires clang and llvm-lib. Set LLVM_PATH or override IGNITE_CC and IGNITE_AR. No whole-program AVX compiler flags. SSE2 is baseline on x86-64; AVX2 and AVX-512 require runtime CPU and OS checks. Apple Silicon uses its baseline NEON instruction set with feature detection. The scan kernels are stackless, use caller-saved registers and bound each read to the slice; the Windows x64 path uses the Microsoft ABI and only volatile vector registers, while Mach-O exports underscore-prefixed symbols.
 
 ```sh
 cargo test -p ignite-native
@@ -36,6 +36,19 @@ and Intel macOS load a shared library built from the same Blood package. Existin
 Rust connects Servo's WebViews to the generated bindings. The desktop
 requires either the SDK or a [tested bundle](../../docs/desktop.md#building-without-the-blood-sdk). The assembly download helper is independent.
 
+- The [Blood build tool](bindings/build.blood) checks the SDK version and
+  platform matrix, runs the compiler, generates bindings and packages the
+  desktop shell. It writes completion markers only after checking the outputs.
+  Cargo still links the library and invokes the native assembler and archiver.
+- Native builds use [x86-64](src/storage_x86_64.S) or [AArch64](src/storage_aarch64.S)
+  assembly to acquire, reuse and release packet, frame, event and transfer
+  scratch storage. Growth discards previous bytes only after allocation succeeds.
+  Rust borrows the initialized slices and requests release on drop. Servo keeps
+  ownership of its own WebViews, strings and decoded image vectors.
+- [Scalar Blood references](blood/reference.blood) check byte counts, common
+  prefixes and UTF-16 lengths. In Blood builds, `SCORCH_BENCH_RENDER=reference`
+  uses scalar Blood for complete RGBA transforms. Malformed slices follow
+  Servo's original error path. The named Rust baseline is timed separately.
 - [Platform definitions](bindings/platforms.blood) generate the bundle ABI,
   library names, CPU defaults and assembly inputs for each supported target.
   Cargo reads the checked-in [matrix](platforms.txt) even without an SDK.
