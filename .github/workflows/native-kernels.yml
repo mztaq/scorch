@@ -2,6 +2,8 @@ name: Native kernel experiments
 on:
   pull_request:
     paths:
+      - '.github/workflows/intel-runtime.yml'
+      - '.github/actions/setup-blood/action.yml'
       - 'benchmarks/native/**'
       - '.github/workflows/native-kernels.yml'
   workflow_dispatch:
@@ -13,7 +15,12 @@ on:
 permissions:
   contents: read
 jobs:
+  intel-blood:
+    if: ${{ !inputs.apple_silicon }}
+    uses: ./.github/workflows/intel-runtime.yml
   kernels:
+    needs: intel-blood
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -25,6 +32,7 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt
+      - uses: ./.github/actions/setup-blood
       - name: Check native harness formatting
         run: cargo +stable fmt --manifest-path benchmarks/native/Cargo.toml -- --check
       - name: Check the standalone Rust runner

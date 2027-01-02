@@ -5,6 +5,8 @@ on:
       - 'crates/ignite-native/**'
       - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
+      - '.github/workflows/intel-runtime.yml'
+      - '.github/actions/setup-blood/action.yml'
       - 'benchmarks/native/**'
       - '.github/workflows/native-dispatch.yml'
       - 'Cargo.toml'
@@ -14,6 +16,8 @@ on:
       - 'crates/ignite-native/**'
       - 'crates/ignite-render/**'
       - 'crates/ignite-core/**'
+      - '.github/workflows/intel-runtime.yml'
+      - '.github/actions/setup-blood/action.yml'
       - 'benchmarks/native/**'
       - '.github/workflows/native-dispatch.yml'
       - 'Cargo.toml'
@@ -30,7 +34,12 @@ concurrency:
   group: native-dispatch-${{ github.event_name }}-${{ github.ref }}-${{ inputs.platform || 'auto' }}
   cancel-in-progress: true
 jobs:
+  intel-blood:
+    if: inputs.platform != 'apple-silicon' && inputs.platform != 'apple-silicon-15'
+    uses: ./.github/workflows/intel-runtime.yml
   dispatch:
+    needs: intel-blood
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -67,10 +76,11 @@ jobs:
             throw "Windows native kernels require clang and llvm-lib"
           }
           "LLVM_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Safe Rust fallback
+      - uses: ./.github/actions/setup-blood
+      - name: Portable Blood runtime
         run: cargo +stable test -p ignite-native --release
         env:
-          IGNITE_EXPECT_RUST: '1'
+          IGNITE_EXPECT_BLOOD: '1'
       - name: Feature-enabled native build
         run: cargo +stable clippy -p ignite-native --all-features --all-targets -- -D warnings
       - name: Assembly backends
@@ -84,7 +94,7 @@ jobs:
       - name: Core explicit portable fallback
         run: cargo +stable test -p ignite-core --no-default-features --release
         env:
-          IGNITE_CORE_EXPECT_RUST: '1'
+          IGNITE_CORE_EXPECT_BLOOD: '1'
       - name: Verify RGBA8 fallback and native output
         shell: bash
         run: |

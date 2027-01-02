@@ -67,8 +67,8 @@ fn selected_backend_is_available() {
         }
         assert!(ignite_native::prefix_is_native());
     }
-    if std::env::var_os("IGNITE_EXPECT_RUST").is_some() {
-        assert_eq!(selected_backend(), Backend::Rust);
+    if std::env::var_os("IGNITE_EXPECT_BLOOD").is_some() {
+        assert_eq!(selected_backend(), Backend::Blood);
     }
 }
 

@@ -10,7 +10,11 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  intel-blood:
+    uses: ./.github/workflows/intel-runtime.yml
   rust:
+    needs: intel-blood
+    if: ${{ !cancelled() }}
     name: Rust (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -33,6 +37,14 @@ jobs:
             throw "Windows native kernels require clang and llvm-lib"
           }
           "LLVM_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: ./.github/actions/setup-blood
+      - name: Test standalone Blood without the Servo host
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        working-directory: crates
+        run: |
+          blood check --offline
+          blood lint
+          blood test --offline --release
       - name: Formatting
         run: cargo +stable fmt --all -- --check
       - name: Check
@@ -46,9 +58,6 @@ jobs:
       - name: Compare single and multi-painter frame batching
         if: runner.os == 'Linux'
         run: cargo +stable run --release -p ignite-render --example frame_batch
-      - name: Set up Blood for the developer bundle
-        if: matrix.os != 'macos-15-intel'
-        uses: ./.github/actions/setup-blood
       - name: Prepare the native static bundle
         if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
         shell: bash
@@ -58,7 +67,6 @@ jobs:
           bash scripts/blood_shared.sh "$host" "$RUNNER_TEMP/ignite-shared" static
           echo "SCORCH_BLOOD_BUNDLE=$RUNNER_TEMP/ignite-shared" >> "$GITHUB_ENV"
       - name: Test the precompiled runtime with and without assembly
-        if: matrix.os != 'macos-15-intel'
         shell: bash
         run: |
           set -eo pipefail
@@ -66,12 +74,13 @@ jobs:
           test -n "$SCORCH_BLOOD_BUNDLE"
           temp="$RUNNER_TEMP"
           if [[ "$RUNNER_OS" == Windows ]]; then temp=$(cygpath -u "$temp"); fi
-          cp "$temp/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$temp/ignite-shared/"
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" != macOS-X64 ]]; then
+            cp "$temp/ignite-blood/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$temp/ignite-shared/"
+          fi
           git rev-parse HEAD > "$temp/ignite-shared/revision.txt"
           cargo +stable test --workspace --release --features scorch-ui/servo-host
           cargo +stable test --workspace --release --features scorch-ui/servo-host --no-default-features
       - uses: actions/upload-artifact@v4
-        if: matrix.os != 'macos-15-intel'
         with:
           name: scorch-blood-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/ignite-shared/

@@ -27,7 +27,7 @@ runs:
         echo "SCORCH_BLOOD_BUNDLE=$(cygpath -w "$dir")" >> "$GITHUB_ENV"
         echo "SCORCH_BLOOD=1" >> "$GITHUB_ENV"
     - name: Install Blood 0.0.28
-      if: runner.os != 'Windows'
+      if: runner.os != 'Windows' && !(runner.os == 'macOS' && runner.arch == 'X64')
       shell: bash
       run: |
         set -eo pipefail
@@ -52,3 +52,20 @@ runs:
         echo "SCORCH_BLOOD=1" >> "$GITHUB_ENV"
         export PATH="$sdk:$PATH" SCORCH_BLOOD=1
         blood --version
+    - uses: actions/download-artifact@v4
+      if: runner.os == 'macOS' && runner.arch == 'X64'
+      with:
+        name: intel-blood
+        path: ${{ runner.temp }}/ignite-shared
+    - name: Link the precompiled Intel macOS runtime
+      if: runner.os == 'macOS' && runner.arch == 'X64'
+      shell: bash
+      run: |
+        set -eo pipefail
+        dir="$RUNNER_TEMP/ignite-shared"
+        lib="$dir/libignite_blood.dylib"
+        lipo "$lib" -verify_arch x86_64
+        install_name_tool -id "$lib" "$lib"
+        codesign --force --sign - "$lib"
+        echo "SCORCH_BLOOD_BUNDLE=$dir" >> "$GITHUB_ENV"
+        echo "SCORCH_BLOOD=1" >> "$GITHUB_ENV"

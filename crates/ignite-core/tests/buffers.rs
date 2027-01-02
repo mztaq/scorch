@@ -14,9 +14,9 @@ fn policy() {
         assert_eq!(histogram_backend(), Backend::Assembly);
         assert!(prefix_is_native());
     }
-    if std::env::var_os("IGNITE_CORE_EXPECT_RUST").is_some() {
-        assert_eq!(count_backend(), Backend::Rust);
-        assert_eq!(histogram_backend(), Backend::Rust);
+    if std::env::var_os("IGNITE_CORE_EXPECT_BLOOD").is_some() {
+        assert_eq!(count_backend(), Backend::Blood);
+        assert_eq!(histogram_backend(), Backend::Blood);
         assert!(!prefix_is_native());
     }
 }
