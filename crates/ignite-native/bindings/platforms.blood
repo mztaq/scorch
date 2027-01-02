@@ -27,7 +27,7 @@ priv fn platform_row(target: str) -> str fails { std.Malformed } {
     if cfg == "ignite_storage" { return "$row src/storage_aarch64.S" }
     let arch = if x86 { "x86_64" } else { "aarch64" }
     let extra = if x86 { " src/premultiply_x86_64.S" } else { "" }
-    "${row}${extra} src/storage_${arch}.S src/pixels_${arch}.S src/scan_${arch}.S ../../benchmarks/native/count_${arch}.S"
+    "${row}${extra} src/storage_${arch}.S src/pixels_${arch}.S src/scan_${arch}.S src/count_${arch}.S"
 }
 
 priv fn write_platforms(mut out: std.bytes.Bytes) fails { std.Malformed } {

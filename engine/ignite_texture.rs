@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The cache entry owns exactly the same immutable bytes as Servo's original.
 //! Track the descriptor and up to eight reversible transitions without pixel copies.
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use euclid::{Box2D, Point2D};
 use ignite_render::damage::{Animation, Damage};
@@ -28,8 +28,7 @@ impl AnimatedTexture {
     pub(crate) fn update(&mut self, desc: ImageDescriptor) -> Option<ImageDirtyRect> {
         static ENABLED: OnceLock<bool> = OnceLock::new();
         let enabled = ENABLED.get_or_init(|| {
-            !ignite_render::reference() &&
-                std::env::var_os("SCORCH_EXPERIMENTAL_DAMAGE").is_none_or(|v| v == "1")
+            std::env::var_os("SCORCH_EXPERIMENTAL_DAMAGE").is_none_or(|v| v == "1")
         });
         if !*enabled || desc.stride.is_some() ||
             !matches!(desc.format, ImageFormat::RGBA8 | ImageFormat::BGRA8)
@@ -45,12 +44,6 @@ impl AnimatedTexture {
             Damage::Full => Some(DirtyRect::All),
             Damage::Unchanged => None,
             Damage::Rect { left, top, right, bottom } => {
-                static PROOF: Once = Once::new();
-                PROOF.call_once(|| {
-                    if std::env::var_os("SCORCH_BENCH_RENDER").is_some() {
-                        eprintln!("Scorch texture damage: {left},{top},{right},{bottom}");
-                    }
-                });
                 Some(DirtyRect::Partial(Box2D::new(
                     Point2D::new(left, top), Point2D::new(right, bottom),
                 )))

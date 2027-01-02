@@ -40,10 +40,11 @@ Ignite Core enables native-asm by default. It also selects integer assembly for 
 ```sh
 cargo test -p ignite-native
 cargo test -p ignite-native --all-features --release
-cargo run -p ignite-native --all-features --release --example compare
+cargo test --release --locked --manifest-path tests/native/Cargo.toml
+cargo test --release --locked --manifest-path tests/native/Cargo.toml --no-default-features
 ```
 
-The provisional x86 count policy uses SSE2 below 64 bytes, AVX2 for longer buffers, and AVX-512 for 4096 bytes or more if supported (AVX-512F, AVX-512BW and POPCNT). AVX2 or NEON handles prefix comparisons from 64 bytes, with baseline assembly or the selected portable fallback. Prefix comparisons are not constant-time. AVX-512 prefix and UTF-16 kernels remain explicit-only. NEON uses bounded 16-byte vector loads and a four-vector 64-byte count block. Thresholds are not universal tuning; benchmark on each machine.
+The provisional x86 count policy uses SSE2 below 64 bytes, AVX2 for longer buffers, and AVX-512 for 4096 bytes or more if supported (AVX-512F, AVX-512BW and POPCNT). AVX2 or NEON handles prefix comparisons from 64 bytes, with baseline assembly or the selected portable fallback. Prefix comparisons are not constant-time. AVX-512 prefix and UTF-16 kernels remain explicit-only. NEON uses bounded 16-byte vector loads and a four-vector 64-byte count block. Thresholds depend on the CPU.
 
 The pinned Servo desktop overlay calls Ignite for the UTF-16 length of valid UTF-8 strings. Blood counts short strings. Assembly dispatch starts at 64 bytes. It uses AVX2 plus POPCNT on supported x86 hosts and NEON on Apple Silicon, with Blood handling the remaining supported targets. The safe FFI wrapper accepts only valid Rust strings for this operation. The Servo fetch adapter selects Flow at build time. The overlay preserves the pinned dependency lockfile and adds only a local dependency.
 
@@ -51,7 +52,7 @@ Pull requests test portable Blood and native assembly on Linux, Windows and Inte
 
 To run the tests on Apple Silicon, open **Actions → Ignite native dispatch → Run workflow** and select the branch. Choose `apple-silicon` for macOS 26 or `apple-silicon-15` for macOS 15. The `all` option runs the standard platforms plus macOS 26.
 
-The experimental Servo desktop workflow runs a quick Linux integration check on relevant PRs and production Unicode checks during full platform builds. Guard pages detect accesses across page boundaries, not all possible memory-safety bugs. The same-process comparison reports available backends with seven rotated samples; unavailable instruction sets are skipped. Apple Silicon and Windows results must be verified on their native runners. Neither local kernel timings nor CI builds establish a browser-level speedup.
+The experimental Servo desktop workflow runs a quick Linux integration check on relevant PRs and production Unicode checks during full platform builds. Guard pages detect accesses across page boundaries, not all possible memory-safety bugs. Apple Silicon and Windows results require their native runners.
 
 ## Blood backend
 
@@ -71,9 +72,7 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
   Rust borrows the initialized slices and requests release on drop. Servo keeps
   ownership of its own WebViews, strings and decoded image vectors.
 - [Scalar Blood references](blood/reference.blood) check byte counts, common
-  prefixes and UTF-16 lengths. `SCORCH_BENCH_RENDER=reference`
-  uses scalar Blood for complete RGBA transforms. Malformed slices follow
-  Servo's original error path. The scalar text benchmark uses Blood for all sizes.
+  prefixes, UTF-16 lengths and RGBA transformations in the test suite.
 - [Platform definitions](bindings/platforms.blood) generate the bundle ABI,
   library names, CPU defaults and assembly inputs for each supported target.
   Cargo reads the checked-in [matrix](platforms.txt) even without an SDK.
@@ -266,18 +265,3 @@ timestamp switches only the affected queue to a full scan until it has
 at most one member. Cancelled and dispatched entries return their slots
 to a shared pool bounded by the configured queue limit. Direct admission
 still waits behind any queued request.
-
-Run the measurements from the repository root with the pinned SDK on PATH.
-
-```sh
-(cd crates && blood run --offline --release flow_bench.main)
-SCORCH_BLOOD=1 cargo run --release -p ignite-render --no-default-features --example rgba
-```
-
-The first command prints nanoseconds per submitted request and a dispatch
-order checksum. It times the scheduler, including admission, completion,
-and cancellation where applicable. Each run starts with an empty scheduler.
-Compare checksums before comparing times. The second command disables
-handwritten assembly to isolate portable conversion. It checks pixel bytes
-and opacity against scalar Blood and times the conversion of 1080p
-buffers. Neither measurement includes page loading or network transfer.

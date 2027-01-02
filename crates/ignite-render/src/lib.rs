@@ -8,44 +8,17 @@ pub mod pacing;
 use std::collections::HashMap;
 use std::hash::Hash;
 
-/// The headless comparison runs scalar RGBA and Servo fallbacks in a separate process.
-pub fn reference() -> bool {
-    static REFERENCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *REFERENCE.get_or_init(|| {
-        let mode = std::env::var("SCORCH_BENCH_RENDER").unwrap_or_default();
-        if matches!(mode.as_str(), "reference" | "optimized") {
-            eprintln!("Scorch Render benchmark: {mode}");
-        }
-        mode == "reference"
-    })
-}
-
-/// Preserve Servo's assertion for malformed input and its reference path.
+/// Preserve Servo's assertion for malformed input.
 pub fn premultiply_rgba8(pixels: &mut [u8], scalar: impl FnOnce(&mut [u8]) -> bool) -> bool {
     if !pixels.len().is_multiple_of(4) {
         return scalar(pixels);
     }
-    if reference() {
-        if pixels.len() >= 128 {
-            report_pixels("scalar");
-        }
-        return ignite_native::portable::reference_transform(pixels, None)
-            .expect("complete RGBA pixels");
-    }
     if pixels.len() >= 128 && ignite_native::pixels::supported() {
         let (blocks, tail) = pixels.as_chunks_mut::<32>();
         if let Some(opaque) = ignite_native::premultiply_rgba8_blocks(blocks) {
-            report_pixels(if ignite_native::neon_available() {
-                "neon"
-            } else {
-                "avx2"
-            });
             // Always write the tail, even when the prefix is translucent.
             return finish_pixels(tail, None, scalar) && opaque;
         }
-    }
-    if pixels.len() >= 128 {
-        report_pixels("blood");
     }
     finish_pixels(pixels, None, scalar)
 }
@@ -63,15 +36,6 @@ fn finish_pixels(
         return opaque;
     }
     scalar(data)
-}
-
-fn report_pixels(backend: &str) {
-    static LOG: std::sync::Once = std::sync::Once::new();
-    LOG.call_once(|| {
-        if std::env::var_os("SCORCH_BENCH_RENDER").is_some() {
-            eprintln!("Scorch RGBA8 backend: {backend}");
-        }
-    });
 }
 
 /// All frames must still be acknowledged upstream, including non-damaging frames.

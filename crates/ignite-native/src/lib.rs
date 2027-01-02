@@ -315,53 +315,13 @@ pub fn utf16_len_with(backend: Backend, text: &str) -> Option<usize> {
 
 /// Optional text acceleration; None preserves the caller's original implementation.
 /// AVX2 on x86 or NEON on ARM64; AVX-512 remains explicit until measured.
-/// The scalar benchmark selects the independent Blood reference.
 /// Short input uses Blood without entering the assembly backend.
 pub fn utf16_len_accelerated(text: &str) -> Option<usize> {
-    type TextKernel = fn(&str) -> usize;
-    static TEXT_BACKEND: std::sync::OnceLock<(Option<TextKernel>, TextKernel, bool)> =
-        std::sync::OnceLock::new();
-    let (kernel, short, proof) = TEXT_BACKEND.get_or_init(|| {
-        let mode = std::env::var_os("SCORCH_BENCH_TEXT_BACKEND");
-        let backend = if mode.as_deref() == Some(std::ffi::OsStr::new("scalar")) {
-            Backend::BloodScalar
-        } else {
-            decisions::kernels().text
-        };
-        if mode.is_some() {
-            eprintln!("Scorch text benchmark backend: {backend:?}");
-        }
-        let proof =
-            mode.is_some() && std::env::var_os("SCORCH_BENCH_TEXT_PROOF").is_some_and(|v| v == "1");
-        let short: TextKernel = if backend == Backend::BloodScalar {
-            portable::reference_utf16
-        } else {
-            portable::utf16
-        };
-        (ffi::text_kernel(backend), short, proof)
-    });
-    if *proof {
-        // The harness runs this instrumentation in separate processes,
-        // never in the timed comparison. No text content is logged.
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static CALLS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
-        let slot = match text.len() {
-            4096 => Some(0),
-            4090 => Some(1),
-            65536 => Some(2),
-            65530 => Some(3),
-            _ => None,
-        };
-        if let Some(slot) = slot {
-            let count = CALLS[slot].fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-            if count.is_power_of_two() {
-                eprintln!("Scorch text benchmark calls: {} {}", text.len(), count);
-            }
-        }
-    }
-    let kernel = (*kernel)?;
     if text.len() < decisions::VECTOR_MIN {
-        return Some(short(text));
+        return Some(portable::utf16(text));
     }
-    Some(kernel(text))
+    type TextKernel = fn(&str) -> usize;
+    static KERNEL: std::sync::OnceLock<Option<TextKernel>> = std::sync::OnceLock::new();
+    let kernel = KERNEL.get_or_init(|| ffi::text_kernel(decisions::kernels().text));
+    kernel.map(|count| count(text))
 }

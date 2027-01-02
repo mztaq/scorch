@@ -46,19 +46,7 @@ pub struct FlowGate {
 
 impl Default for FlowGate {
     fn default() -> Self {
-        // A four-request starting window serialized the delayed image
-        // fixture. Give uncongested origins a larger, still bounded window.
-        // Keep the global cap and let real congestion reduce the window.
-        // Legacy is available only for same-binary benchmark comparisons.
-        let benchmark = enabled() &&
-            std::env::var_os("SCORCH_BENCH_FLOW").is_some_and(|v| v == "1");
-        let legacy = benchmark &&
-            std::env::var_os("SCORCH_BENCH_FLOW_PROFILE").is_some_and(|v| v == "legacy");
-        let profile = if legacy { "legacy" } else { "tuned" };
-        if benchmark {
-            eprintln!("Scorch Flow benchmark: profile={profile}");
-        }
-        Self::with_config(Self::profile_config(legacy))
+        Self::with_config(Self::profile_config(false))
     }
 }
 
@@ -121,13 +109,9 @@ impl FlowGate {
     /// queue means backpressure; the caller's existing fetch future waits for
     /// space instead of dropping or starting an extra network request.
     pub async fn acquire(self: &Arc<Self>, scope: Scope, priority: Priority) -> Option<Permit> {
-        static BENCHMARK: OnceLock<bool> = OnceLock::new();
-        let started = BENCHMARK.get_or_init(|| {
-            std::env::var_os("SCORCH_BENCH_FLOW").is_some_and(|v| v == "1")
-        }).then(Instant::now);
         let direct = self.state.lock().try_admit(scope);
         let scope = match direct {
-            Ok(id) => return Some(self.permit(id, started)),
+            Ok(id) => return Some(self.permit(id)),
             Err(scope) => scope,
         };
         let mut registration = Registration {
@@ -157,16 +141,13 @@ impl FlowGate {
                 claimed
             };
             if granted {
-                return Some(self.permit(registration.id.take().expect("granted request"), started));
+                return Some(self.permit(registration.id.take().expect("granted request")));
             }
             notified.await;
         }
     }
 
-    fn permit(self: &Arc<Self>, id: RequestId, started: Option<Instant>) -> Permit {
-        if let Some(started) = started {
-            eprintln!("Scorch Flow benchmark: admitted wait_us={}", started.elapsed().as_micros());
-        }
+    fn permit(self: &Arc<Self>, id: RequestId) -> Permit {
         Permit { gate: self.clone(), id: Some(id) }
     }
 

@@ -1,6 +1,6 @@
 ignite-desktop-v13
-x86_64-unknown-linux-gnu x86-64 ignite_native_x86 libignite_blood.a libignite_blood.so src/premultiply_x86_64.S src/storage_x86_64.S src/pixels_x86_64.S src/scan_x86_64.S ../../benchmarks/native/count_x86_64.S
+x86_64-unknown-linux-gnu x86-64 ignite_native_x86 libignite_blood.a libignite_blood.so src/premultiply_x86_64.S src/storage_x86_64.S src/pixels_x86_64.S src/scan_x86_64.S src/count_x86_64.S
 aarch64-unknown-linux-gnu generic ignite_storage libignite_blood.a - src/storage_aarch64.S
-x86_64-pc-windows-msvc x86-64 ignite_native_x86 - ignite_blood.dll src/premultiply_x86_64.S src/storage_x86_64.S src/pixels_x86_64.S src/scan_x86_64.S ../../benchmarks/native/count_x86_64.S
-x86_64-apple-darwin x86-64 ignite_native_x86 - libignite_blood.dylib src/premultiply_x86_64.S src/storage_x86_64.S src/pixels_x86_64.S src/scan_x86_64.S ../../benchmarks/native/count_x86_64.S
-aarch64-apple-darwin generic ignite_native_neon libignite_blood.a - src/storage_aarch64.S src/pixels_aarch64.S src/scan_aarch64.S ../../benchmarks/native/count_aarch64.S
+x86_64-pc-windows-msvc x86-64 ignite_native_x86 - ignite_blood.dll src/premultiply_x86_64.S src/storage_x86_64.S src/pixels_x86_64.S src/scan_x86_64.S src/count_x86_64.S
+x86_64-apple-darwin x86-64 ignite_native_x86 - libignite_blood.dylib src/premultiply_x86_64.S src/storage_x86_64.S src/pixels_x86_64.S src/scan_x86_64.S src/count_x86_64.S
+aarch64-apple-darwin generic ignite_native_neon libignite_blood.a - src/storage_aarch64.S src/pixels_aarch64.S src/scan_aarch64.S src/count_aarch64.S

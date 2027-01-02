@@ -7,7 +7,7 @@ on:
       - 'crates/ignite-core/**'
       - '.github/workflows/intel-runtime.yml'
       - '.github/actions/setup-blood/action.yml'
-      - 'benchmarks/native/**'
+      - 'tests/native/**'
       - '.github/workflows/native-dispatch.yml'
       - 'Cargo.toml'
   push:
@@ -18,7 +18,7 @@ on:
       - 'crates/ignite-core/**'
       - '.github/workflows/intel-runtime.yml'
       - '.github/actions/setup-blood/action.yml'
-      - 'benchmarks/native/**'
+      - 'tests/native/**'
       - '.github/workflows/native-dispatch.yml'
       - 'Cargo.toml'
   workflow_dispatch:
@@ -61,7 +61,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for src in benchmarks/native/*_aarch64.S crates/ignite-native/src/*_aarch64.S; do
+          for src in crates/ignite-native/src/*_aarch64.S; do
             obj="$RUNNER_TEMP/${src##*/}.o"
             clang --target=arm64-apple-darwin -fPIC -c "$src" -o "$obj"
             file "$obj" | grep -F 'Mach-O 64-bit arm64'
@@ -102,19 +102,14 @@ jobs:
           cargo +stable test -p ignite-render --release --no-default-features --test rgba
           cargo +stable test -p ignite-render --release --test rgba
           cargo +stable test -p ignite-render --release --lib damage::
-          cargo +stable run -p ignite-render --release --example rgba | tee render-rgba.txt
-      - name: Buffer guard pages
-        run: cargo +stable test --release --locked --manifest-path benchmarks/native/Cargo.toml --test guard_pages -- --nocapture
-      - name: Same-process backend comparison
+      - name: Buffer guard pages with and without assembly
         shell: bash
         run: |
-          set -o pipefail
-          cargo +stable run -p ignite-native --release --all-features --example compare | tee native-dispatch.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: native-dispatch-timings-${{ matrix.os }}
-          path: |
-            native-dispatch.txt
-            render-rgba.txt
-          if-no-files-found: warn
+          cargo +stable fmt --manifest-path tests/native/Cargo.toml -- --check
+          cargo +stable test --release --locked --manifest-path tests/native/Cargo.toml
+          cargo +stable test --release --locked --manifest-path tests/native/Cargo.toml --no-default-features
+      - name: Check native tests with AddressSanitizer
+        if: runner.os == 'Linux'
+        run: |
+          rustup toolchain install nightly --profile minimal
+          RUSTFLAGS="-Zsanitizer=address" cargo +nightly test --target x86_64-unknown-linux-gnu --locked --manifest-path tests/native/Cargo.toml

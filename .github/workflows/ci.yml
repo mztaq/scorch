@@ -74,9 +74,6 @@ jobs:
         run: cargo +stable test --workspace
       - name: Build
         run: cargo +stable build --workspace
-      - name: Compare single and multi-painter frame batching
-        if: runner.os == 'Linux'
-        run: cargo +stable run --release -p ignite-render --example frame_batch
       - name: Prepare the native static bundle
         if: runner.os == 'Linux' || (runner.os == 'macOS' && runner.arch == 'ARM64')
         shell: bash

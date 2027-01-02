@@ -1,0 +1,16 @@
+[package]
+name = "scorch-native-tests"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+# Isolate the guard-page dependency from Servo and the browser workspace.
+[workspace]
+
+[features]
+default = ["native-asm"]
+native-asm = ["ignite-native/native-asm"]
+
+[dev-dependencies]
+ignite-native = { path = "../../crates/ignite-native" }
+region = "3"

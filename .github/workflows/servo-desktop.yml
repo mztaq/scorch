@@ -22,9 +22,6 @@ on:
       - 'scripts/blood_shared.sh'
       - 'scripts/bootstrap_macos.sh'
       - 'scripts/package_and_test.sh'
-      - 'benchmarks/Cargo.toml'
-      - 'benchmarks/Cargo.lock'
-      - 'benchmarks/src/**'
       - 'crates/workspace.blood'
       - 'crates/ignite-network/**'
       - 'crates/scorch-overlay/**'
@@ -33,9 +30,7 @@ on:
       - 'crates/ignite-native/blood/**'
       - 'crates/ignite-native/bindings/**'
       - 'crates/ignite-native/src/**'
-      - 'benchmarks/native/*.S'
-      - 'benchmarks/fixtures/**'
-      - 'benchmarks/fixture/**'
+      - 'tests/native/**'
       - 'assets/icons/**'
       - '.github/workflows/servo-desktop.yml'
   push:
@@ -60,9 +55,6 @@ on:
       - 'scripts/blood_shared.sh'
       - 'scripts/bootstrap_macos.sh'
       - 'scripts/package_and_test.sh'
-      - 'benchmarks/Cargo.toml'
-      - 'benchmarks/Cargo.lock'
-      - 'benchmarks/src/**'
       - 'crates/workspace.blood'
       - 'crates/ignite-network/**'
       - 'crates/scorch-overlay/**'
@@ -71,9 +63,7 @@ on:
       - 'crates/ignite-native/blood/**'
       - 'crates/ignite-native/bindings/**'
       - 'crates/ignite-native/src/**'
-      - 'benchmarks/native/*.S'
-      - 'benchmarks/fixtures/**'
-      - 'benchmarks/fixture/**'
+      - 'tests/native/**'
       - 'assets/icons/**'
       - '.github/workflows/servo-desktop.yml'
   workflow_dispatch:
@@ -187,7 +177,6 @@ jobs:
             blood test --offline --release
             blood test --offline --release --seeds 64
             blood run --offline --release flow_model.main
-            blood run --offline --release flow_bench.main
           )
           rustup toolchain install stable --profile minimal --component rustfmt
           rustfmt +stable --edition 2021 --check crates/ignite-native/src/blood.rs
@@ -195,8 +184,8 @@ jobs:
           args=(-p scorch-ui -p ignite-native -p ignite-core -p ignite-render -p ignite-network -p ignite-graph -p ignite-predict -p ignite-memory -p ignite-cache -p scorch-shields)
           cargo +stable test --release "${args[@]}"
           cargo +stable test --release --no-default-features "${args[@]}"
-          cargo +stable test --release --locked --manifest-path benchmarks/native/Cargo.toml --test guard_pages
-          cargo +stable test --release --locked --manifest-path benchmarks/native/Cargo.toml --no-default-features --test guard_pages
+          cargo +stable test --release --locked --manifest-path tests/native/Cargo.toml --test guard_pages
+          cargo +stable test --release --locked --manifest-path tests/native/Cargo.toml --no-default-features --test guard_pages
       - name: Test the desktop UI and select a full native build for UI changes
         if: runner.os == 'Linux'
         run: |
@@ -421,71 +410,6 @@ jobs:
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Windows'
         working-directory: upstream-servo
         run: cargo test --locked -p servo-base --lib --profile production test_utf16_length
-      - name: Compile headless A/B fixture (Linux)
-        id: ab_fixture
-        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
-        run: |
-          (cd benchmarks/fixture && blood build fixture.main --offline --release -o /tmp/scorch-fixture)
-          cargo +stable build --manifest-path benchmarks/Cargo.toml --locked --release
-          cargo +stable test --manifest-path benchmarks/Cargo.toml --locked
-      - name: Compare integrated text backends (Linux)
-        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
-        env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: |
-          xvfb-run -a benchmarks/target/release/run \
-            --binary upstream-servo/target/production/servoshell \
-            --cwd upstream-servo --fixture /tmp/scorch-fixture \
-            --revision "$(cat engine/servo-revision.txt)" --runs 7 \
-            --compare-text-backends --output scorch-text-ab-results
-      - name: Upload text A/B measurements
-        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux' && always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: scorch-integrated-text-ab
-          path: scorch-text-ab-results/
-          if-no-files-found: warn
-      - name: Compare experimental Flow admission (Linux)
-        # Preserve independent Flow data even when the text proof or timing fails.
-        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux' && !cancelled() && steps.ab_fixture.outcome == 'success'
-        env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: |
-          xvfb-run -a benchmarks/target/release/run \
-            --binary upstream-servo/target/production/servoshell \
-            --cwd upstream-servo --fixture /tmp/scorch-fixture \
-            --revision "$(cat engine/servo-revision.txt)" --runs 7 \
-            --compare-flow --output scorch-flow-ab-results
-      - name: Upload Flow A/B measurements
-        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux' && always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: scorch-integrated-flow-ab
-          path: scorch-flow-ab-results/
-          if-no-files-found: warn
-      - name: Compare Render frame intervals and screenshots (Linux)
-        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux' && !cancelled() && steps.ab_fixture.outcome == 'success'
-        env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: |
-          xvfb-run -a benchmarks/target/release/render \
-            --binary upstream-servo/target/production/servoshell \
-            --cwd upstream-servo --output scorch-render-results
-      - name: Upload Render measurements and screenshots
-        if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux' && always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: scorch-render-comparison
-          path: scorch-render-results/
-          if-no-files-found: warn
-      - name: Keep Cargo build timings
-        if: env.SCORCH_FULL_DESKTOP == 'true' && !cancelled()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: servo-timings-${{ matrix.os }}
-          path: upstream-servo/target/cargo-timings/cargo-timing-*.html
-          if-no-files-found: warn
       - name: Upload Linux package
         if: env.SCORCH_FULL_DESKTOP == 'true' && runner.os == 'Linux'
         uses: actions/upload-artifact@v4

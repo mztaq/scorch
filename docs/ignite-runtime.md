@@ -81,21 +81,14 @@ reuse one URL, origin and CORS key. SVG cache hits avoid copying the source tree
 
 ## Validation
 
-`cargo run --release -p ignite-render --example frame_batch` compares notification
-batching with Servo's original map for one, two and eight painters. Times cover
-50,000 batches per sample. They do not measure browser FPS.
+Run `cargo test --release -p ignite-render` with assembly enabled and repeat
+with `--no-default-features` for the Blood path. The tests cover frame batching,
+damage tracking, pixel conversions and image layout checks.
 
 Ignite Render uses AVX2 on supported x86-64 Linux, Intel macOS and Windows
 hosts and NEON on Apple Silicon for RGBA8 premultiplication. Blood handles
 short images, partial blocks and the full buffer when assembly is unavailable.
 Servo calls this path while decoding static and animated images.
-Set `SCORCH_BENCH_RENDER=reference` for scalar Blood on complete RGBA
-buffers and Servo's original decoder for the remaining formats.
-
-Run `cargo run --release -p ignite-render --example rgba` to compare 12 pairs
-per alpha pattern on 1080p buffers. The baseline uses scalar Blood. A ratio above one favors the selected backend.
-The comparison checks pixel bytes and opacity on every trial. It excludes
-buffer setup, image decompression, GPU uploads and display timing.
 
 The same dispatch handles red/blue swaps and exact 2× nearest-neighbor
 doubling. Each input row produces two output rows directly. Canvas conversion combines swapping with premultiplication or
@@ -114,7 +107,7 @@ Blood reconstructs tagged RGBA8 rows and expands packed 1-, 2-, 4- and
 opacity while expanding visible indices, excluding row padding and
 unused palette entries. Servo still owns container validation and
 decompression. Invalid filter tags leave all rows untouched.
-Other formats and reference-mode expansion use Servo's conversion. The Linux test compares eight PNG layouts against the
+Other formats use Servo's conversion. The Linux test compares eight PNG layouts against the
 original conversion and checks native RGB8, LA8, LA16, RGBA16
 and animated RGBA8 on AVX2 runners.
 
@@ -157,42 +150,9 @@ raster on supported CPUs. Other frames use the original two steps.
   quarter period away, the timer waits a quarter period and realigns on the
   following tick. Hardware refresh and non-animation timers are unchanged.
 
-The full Linux job uses the Rust render runner in `benchmarks/src/bin/render.rs`. Each of five rounds uses four fresh browser profiles. The
-`reference` and `optimized` controls disable partial updates and use the
-same stock timer. The `paced` and `damage` profiles each enable one experiment on the
-optimized painter. Logs must confirm the timer used in every trial. Compare
-each experiment against `optimized`. Earlier reports through PR #13 enabled
-both experiments in `optimized`, so their ratios measure different configurations.
-
-Each trial decodes a translucent 127 by 83 PNG before timing and
-checks the selected RGBA8 backend in the logs. Each animates 192 elements over 90 measured animation frame
-intervals after warmup, checks final geometry and compares decoded screenshot
-pixels. Logs must identify the selected path via `SCORCH_BENCH_RENDER`.
-Then the browser scrolls 3,600 CSS pixels through 200 image rows. The test
-checks each scroll offset, compares final screenshots and records callback
-intervals, slow frames, and Linux main-process RSS and high water mark in KiB.
-The first round also checks both states of an animated GIF and a return to
-the initial state. Only the `damage` log must confirm a 16×16 dirty rectangle
-inside the 128×128 image. The test measures requested update area. GPU transfer
-bandwidth is unmeasured. A timing ratio below one means shorter intervals. No timing threshold is used.
-Software rendering and animation callbacks do not measure actual display
-presentation or physical GPU performance.
-
 The net test job enables the HTTP experiments with test domains, exercises
 multiplexed Hyper HTTP/2 streams, and tests missing partitions, site exceptions,
 priority, cache hits, cross-site misses, oversize responses and no-store.
-
-For an optional live-site check, use a development machine with the built
-prototype in an isolated test environment. This contacts servo.org and
-www.w3.org with fresh profiles and compares four pairs per site. It records
-title, origin, page measurements and Flow admission counts. It excludes
-browser logs from the report. Page or network changes may invalidate pairs.
-
-```sh
-cargo +stable build --release --locked --manifest-path benchmarks/Cargo.toml --bin flow_sites
-benchmarks/target/release/flow_sites --binary upstream-servo/target/production/servoshell \
-    --cwd upstream-servo --output live-flow
-```
 
 ## macOS build
 
@@ -200,4 +160,3 @@ The pinned Brewfile requests only cmake and pkg-config. Reuse working installed
 copies or install missing tools without routine upgrades. Use the pinned Rust
 toolchain and Mach's GStreamer installer. A changed Brewfile selects upstream
 bootstrap. Production builds, packaging, text verification and uploads still run.
-Compare bootstrap duration and complete job time on matching Intel runners.

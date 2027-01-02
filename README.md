@@ -40,7 +40,7 @@ cargo test --workspace
 cargo build --workspace
 ```
 
-CI checks Windows, Linux and macOS. See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md) and [benchmarks](benchmarks/README.md).
+CI checks Windows, Linux and macOS. See [architecture](docs/architecture.md) and the [roadmap](docs/roadmap.md).
 
 ## License
 

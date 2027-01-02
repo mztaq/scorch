@@ -53,12 +53,6 @@ pub fn rank(request: &Request) -> Option<Priority> {
     if !*ENABLED.get_or_init(|| flag("SCORCH_EXPERIMENTAL_GRAPH")) {
         return Some(priority(ignite_graph::priority(node, false, false, false)));
     }
-    static PROOF: std::sync::Once = std::sync::Once::new();
-    PROOF.call_once(|| {
-        if flag("SCORCH_BENCH_POLICIES") {
-            eprintln!("Scorch Graph: ranked resource");
-        }
-    });
     Some(priority(ignite_graph::priority(
         node,
         request.parser_metadata == ParserMetadata::ParserInserted,

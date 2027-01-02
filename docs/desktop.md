@@ -14,8 +14,7 @@ cargo run -p scorch-overlay -- upstream-servo
 
 Start without a URL for the Scorch desktop. Set `SCORCH_CLASSIC_UI=1` for
 the upstream debugging shell. Explicit URLs, headless and WebDriver sessions
-retain the original path. Existing browser benchmarks therefore do not
-measure this desktop's overhead.
+retain the original path.
 
 ## Building without the Blood SDK
 
