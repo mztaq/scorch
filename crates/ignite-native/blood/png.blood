@@ -201,3 +201,67 @@ pub fn spans(src: [u8], width: u64, depth: u64, colors: [u32], mut dst: [u8]) ->
     }
     pixels
 }
+
+// Decide whether to attempt native decoding before constructing a decoder.
+// The pinned PNG library still parses the stream, checks CRCs and inflates
+// the payload. Only walk chunk headers here, never their contents.
+pub const BYTE_LIMIT: u64 = 33554432
+pub const FORMAT: u64 = 0
+pub const LIMIT: u64 = 1
+pub const INTERLACED: u64 = 2
+priv const FALLBACK: u64 = 3
+pub const RGB: u64 = 4
+pub const INDEXED: u64 = 5
+
+priv fn rgba_chunks(input: [u8]) -> bool {
+    let pos = 8u64
+    let data = false
+    for index in 0..4096 {
+        if input.len - pos < 12 { return false }
+        let size = std.bytes.load_u32_be(input, pos).to_u64()
+        if size > input.len - pos - 12 { return false }
+        let tag = input[pos + 4..pos + 8]
+        pos += size + 12
+        if index == 0 { continue }
+        if std.bytes.eq(tag, "IDAT") {
+            data = true
+        } else if std.bytes.eq(tag, "IEND") {
+            return data && size == 0 && pos == input.len
+        } else if !std.bytes.eq(tag, "sRGB") && !std.bytes.eq(tag, "gAMA") &&
+                  !std.bytes.eq(tag, "cHRM") && !std.bytes.eq(tag, "pHYs") &&
+                  !std.bytes.eq(tag, "sBIT") && !std.bytes.eq(tag, "bKGD") &&
+                  !std.bytes.eq(tag, "tEXt") && !std.bytes.eq(tag, "iTXt") &&
+                  !std.bytes.eq(tag, "zTXt") && !std.bytes.eq(tag, "tIME") &&
+                  !std.bytes.eq(tag, "iCCP") { return false }
+    }
+    false
+}
+
+// Values >= 256 are the exact filtered RGBA byte count. Packed paths
+// return a format tag and continue through the decoder's checked reader.
+@export("ignite_png_probe")
+pub fn probe(input: [u8]) -> u64 {
+    if input.len > BYTE_LIMIT { return LIMIT }
+    if input.len < 29 || std.bytes.load_u32_be(input, 0) != 0x89504e47 ||
+       std.bytes.load_u32_be(input, 4) != 0x0d0a1a0a ||
+       std.bytes.load_u32_be(input, 8) != 13 || !std.bytes.eq(input[12..16], "IHDR") {
+        return FORMAT
+    }
+    if input[28] == 1 { return INTERLACED }
+    if input[26] != 0 || input[27] != 0 || input[28] != 0 { return FORMAT }
+    let depth = input[24]
+    let color = input[25]
+    if color == 3 {
+        if depth != 1 && depth != 2 && depth != 4 && depth != 8 { return FORMAT }
+    } else if depth != 8 || (color != 2 && color != 6) { return FORMAT }
+    let width = std.bytes.load_u32_be(input, 16).to_u64()
+    let height = std.bytes.load_u32_be(input, 20).to_u64()
+    if width < 8 || width > 16384 || height == 0 || height > 16384 { return FALLBACK }
+    if color != 6 {
+        if width * height > BYTE_LIMIT / 4 { return FALLBACK }
+        return if color == 3 { INDEXED } else { RGB }
+    }
+    let expected = (width * 4 + 1) * height
+    if expected < 256 || expected > BYTE_LIMIT || !rgba_chunks(input) { return FALLBACK }
+    expected
+}

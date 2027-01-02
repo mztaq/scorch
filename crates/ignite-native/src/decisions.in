@@ -27,6 +27,7 @@ const HINTS: [[Hint; 8]; 8] = [
     [Some((0, 1, false)), Some((0, 1, false)), Some((0, 1, true)), Some((0, 1, true)), None, None, None, None],
     [None, None, None, None, None, None, None, None],
 ];
+pub const PNG_LIMIT: usize = 33554432;
 pub(super) const VECTOR_MIN: usize = 64;
 pub(super) const BULK_MIN: usize = 4096;
 #[cfg(any(ignite_native_x86, ignite_native_neon))]

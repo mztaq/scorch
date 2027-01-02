@@ -18,10 +18,11 @@ pub struct Tab<'a> {
 
 impl Packet {
     pub fn decode(title: &str) -> Option<Self> {
-        let body = title.strip_prefix(ffi::PACKET_PREFIX)?.as_bytes();
-        if body.len() > ffi::PACKET_LIMIT {
+        let size = ffi::ignite_shell_length(title.as_bytes()) as usize;
+        if size == 0 {
             return None;
         }
+        let body = title.as_bytes().get(title.len().checked_sub(size)?..)?;
         let mut words = vec![0; HEADER + 4 * TAB + 4 * COMMAND];
         let mut bytes = vec![0; body.len()];
         let mut n = ffi::ignite_shell_packet(body, &mut words, &mut bytes) as usize;
@@ -54,6 +55,10 @@ impl Packet {
 
     pub(super) fn rows(&self) -> &[u64] {
         &self.words[HEADER..self.words[3] as usize]
+    }
+
+    pub fn initial_layout(&self) -> bool {
+        self.words[2] == ffi::FIRST_LAYOUT
     }
 
     pub fn layout(&self) -> Option<impl ExactSizeIterator<Item = Tab<'_>>> {

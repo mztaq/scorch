@@ -100,3 +100,42 @@ test "configuration honors only absolute XDG paths and never retains private roo
     assert directory("/home/me/.config", true) == ""
     assert directory("/home/me/.config", false) == "/home/me/.config/scorch"
 }
+
+// The native adapter supplies only the requested known folder. A private
+// session never asks the OS for any persistent profile directory.
+pub const HOME: u8 = 1
+pub const ROAMING: u8 = 2
+priv fn native_folder(os: std.os.Os, private_window: bool, xdg: str) -> u8 {
+    if private_window { return 0 }
+    match os {
+        .Windows => ROAMING
+        .MacOs => HOME
+        .Linux => if valid_dir(std.bytes.of_str(xdg)) { 0u8 } else { HOME }
+        _ => 0
+    }
+}
+
+pub fn xdg_root() -> str needs { std.sys.Env } {
+    if !(std.os.target() is .Linux) { return "" }
+    std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+}
+
+@export("ignite_launcher_folder")
+pub fn folder(private_window: bool) -> u8 {
+    if private_window { return 0 }
+    provide { std.sys.SystemEnv } { native_folder(std.os.target(), false, xdg_root()) }
+}
+
+test "only regular windows consult native user directories" {
+    for os in [std.os.Os.Windows, std.os.Os.MacOs, std.os.Os.Linux] {
+        assert native_folder(os, true, "") == 0
+    }
+    assert native_folder(.Windows, false, "") == ROAMING
+    assert native_folder(.MacOs, false, "/custom") == HOME
+    assert native_folder(.Linux, false, "relative") == HOME
+    if std.os.target() is .Linux {
+        assert native_folder(.Linux, false, "/custom") == 0
+        assert config(.Linux, "", "/custom") == "/custom"
+    }
+    assert folder(true) == 0
+}

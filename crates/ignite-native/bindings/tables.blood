@@ -106,6 +106,7 @@ priv fn backend(k: ignite.dispatch.Kernel) -> str {
 }
 
 priv fn write_dispatch(mut out: std.bytes.Bytes) {
+    out.push_str("pub const PNG_LIMIT: usize = ${ignite.png.BYTE_LIMIT};\n")
     out.push_str("pub(super) const VECTOR_MIN: usize = ${ignite.dispatch.VECTOR_MIN};\n")
     out.push_str("pub(super) const BULK_MIN: usize = ${ignite.dispatch.BULK_MIN};\n")
     out.push_str("#[cfg(any(ignite_native_x86, ignite_native_neon))]\n")

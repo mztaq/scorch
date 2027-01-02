@@ -713,3 +713,23 @@ fn packed_rows_validate_layout_and_preserve_edges() {
     assert!(pack_rows(&source, 128, usize::MAX, 256).is_none());
     assert!(pack_rows(&source, 128, 4, usize::MAX).is_none());
 }
+
+#[cfg(ignite_blood)]
+#[test]
+fn container_routes_and_vector_coverage_reach_blood() {
+    use ignite_render::convert::{png_route, svg_coverage, Png};
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x08\0\0\0\x08\x08\x06\0\0\0....\0\0\0\0IDAT....\0\0\0\0IEND....".to_vec();
+    // Probe only. These placeholder CRCs must never substitute for decoder validation.
+    assert!(matches!(png_route(&png), Ok(Png::Rgba(264))));
+    png[25] = 2;
+    assert!(matches!(png_route(&png), Ok(Png::Rgb)));
+    png[25] = 3;
+    assert!(matches!(png_route(&png), Ok(Png::Indexed)));
+    png[28] = 1;
+    assert!(matches!(png_route(&png), Err("png.interlaced")));
+    assert!(matches!(png_route(&png[..24]), Err("png.format")));
+    let mut path = [1., 32., 16., 0., 0., 32., 0., 32., 16., 0., 16.];
+    assert!(svg_coverage(path, 203, 7));
+    path[7] = 31.5;
+    assert!(!svg_coverage(path, 203, 7));
+}

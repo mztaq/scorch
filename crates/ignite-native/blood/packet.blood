@@ -7,6 +7,7 @@ namespace ignite.packet
 // omitted layout leaves them alone.
 pub const PREFIX: str = "Scorch/"
 pub const LIMIT: u64 = ignite.settings.LIMIT * 3
+pub const FIRST_LAYOUT: u64 = 2
 pub const HEADER: u64 = 4
 pub const TAB: u64 = 9
 pub const COMMAND: u64 = 3
@@ -114,7 +115,7 @@ pub fn decode(body: [u8], mut words: [u64], mut text: [u8]) -> u64 {
         if words[1] == 0 { words[1] = store(raw, mut text, mut used) }
     }
     if root.get("layout") is .Some(layout) && layout.is_array() {
-        words[2] = 1
+        words[2] = if seq == 1 { FIRST_LAYOUT } else { 1u64 }
         let tabs = layout.elems()
         while tabs.next(layout) is .Some(item) {
             if tab(item, mut words[at..at + TAB], mut text, mut used) { at += TAB }
@@ -128,4 +129,22 @@ pub fn decode(body: [u8], mut words: [u64], mut text: [u8]) -> u64 {
         }
     }
     at
+}
+
+// Reject unrelated title changes before the host allocates packet storage.
+@export("ignite_shell_length")
+pub fn length(title: [u8]) -> u64 {
+    if title.len <= PREFIX.len() || title.len - PREFIX.len() > LIMIT ||
+       !std.bytes.starts_with(title, PREFIX) { return 0 }
+    title.len - PREFIX.len()
+}
+
+test "only an initial layout starts a native shell" {
+    assert length("Scorch/{}") == 2 && length("Scorch/") == 0 && length("Other/{}") == 0
+    let words = [0u64, 0, 0, 0]
+    let text = Vec.filled<u8>(64, 0)
+    assert decode(r#"{"seq":1}"#, mut words, mut text.view_of_mut()) == HEADER
+    assert words[2] == 0
+    assert decode(r#"{"seq":1,"layout":[]}"#, mut words, mut text.view_of_mut()) == HEADER
+    assert words[2] == FIRST_LAYOUT
 }

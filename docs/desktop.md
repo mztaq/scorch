@@ -23,7 +23,7 @@ Get a tested `scorch-blood-<OS>-<ARCH>` artifact from a trusted workflow run
 for your checkout. The bundle contains executable code, generated Rust bindings
 and the packed UI. Compare `revision.txt` with the workflow checkout and select
 the architecture in `target.txt`. A pull request run builds its merge revision.
-This checkout requires the `ignite-desktop-v10` ABI. Rebuild older bundles and
+This checkout requires the `ignite-desktop-v11` ABI. Rebuild older bundles and
 regenerate them whenever Blood sources, the generator or packed UI assets change.
 
 | Target | Workflow | Library |
@@ -142,8 +142,12 @@ folder opens the destination directory. Scorch never launches saved files.
 [Blood launcher policy](../crates/ignite-native/blood/launcher.blood) selects
 the bundled helper first, then a copy beside the browser. It checks the
 destination and defines the options for the native save and resume dialogs.
-Servo supplies the operating system's configuration and download directories,
-displays the native picker and holds one thread-bound handle per window.
+Blood chooses whether a native directory lookup is needed. Private windows
+skip the lookup, as do Linux profiles with an absolute XDG override.
+Servo supplies the requested native home or roaming folder, displays the
+file picker in the OS download directory and holds one thread-bound handle
+per window. Blood routes shell commands, validates resize requests and
+requires an exact committed host match before site data is cleared.
 The [Blood job list](../crates/ignite-native/blood/jobs.blood) scans the
 regular window's job directory on startup, ignores malformed entries and
 restores at most 64 jobs. Private windows skip the scan. Blood checks for

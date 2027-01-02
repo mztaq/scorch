@@ -98,6 +98,12 @@ requires either the SDK or a [tested bundle](../../docs/desktop.md#building-with
 - It handles HTML byte and token searches, changed row bounds, common prefixes,
   byte counts, histograms and UTF-16 lengths when the associated assembly
   routine is unavailable or the input is below its dispatch threshold.
+- The integrated PNG decoder asks Blood to select the format and bound
+  the filtered allocation before inflation. Blood walks at most 4,096
+  RGBA chunk headers. The pinned decoder still checks the stream and CRCs.
+  Without Blood, the overlay uses Servo's normal PNG decoder. Standalone
+  assembly tests retain the row and palette kernels. For SVG, Blood checks
+  exact corner coverage and f32 scaling before the solid-fill shortcut.
 - Blood plans image sizes, strides and buffer capacity before both assembly
   and portable conversions. The standalone comparison build keeps independent
   checks. Blood also processes short RGBA images and the final one to seven

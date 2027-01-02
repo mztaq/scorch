@@ -108,3 +108,40 @@ test "save offers are isolated from navigation and resize edges are exact" {
     assert edge("ss") == 0 && edge("N") == 0 && edge("") == 0
     for i in 0..EDGES.len() { assert edge(std.bytes.of_str(EDGES[i])) == i + 1 }
 }
+
+// Build the typed host actions from this classification. The native host
+// only executes actions and passes native handles back to Blood.
+pub fn route(verb: str) -> str {
+    match verb {
+        "incognito" => "Private"
+        "download" | "resumeDownload" | "continueDownload" | "pauseDownload" |
+        "cancelDownload" | "openFolder" | "downloadStatus" => "Transfer"
+        "back" | "next" | "reload" | "print" | "clearSite" => "Page"
+        _ => "Window"
+    }
+}
+
+@export("ignite_desktop_resize")
+pub fn resize(id: u64, maximized: bool) -> u8 {
+    if maximized || id == 0 || id > EDGES.len() { return 0 }
+    id.to_u8()
+}
+
+// Clear only when the site requested by the trusted UI still equals the
+// canonical host of the committed WebView, even after a navigation.
+@export("ignite_desktop_clear")
+pub fn clear(committed: [u8], requested: [u8]) -> bool {
+    committed.len > 0 && std.bytes.eq(committed, requested)
+}
+
+test "only exact committed origins and live resize edges reach native controls" {
+    assert clear("example.org", "example.org")
+    assert !clear("", "") && !clear("example.org", "org")
+    assert !clear("other.org", "example.org")
+    assert resize(0, false) == 0 && resize(std.u64.MAX, false) == 0
+    for i in 1..9 {
+        assert resize(i, false).to_u64() == i && resize(i, true) == 0
+    }
+    assert route("incognito") == "Private" && route("downloadStatus") == "Transfer"
+    assert route("print") == "Page" && route("drag") == "Window"
+}

@@ -193,3 +193,66 @@ test "assembly tails reject a missing color in either half of a pair or the fina
         }
     }
 }
+
+test "PNG routing limits packed formats and sizes before allocation" {
+    let h = Vec.filled<u8>(29, 0)
+    assert probe(h.view_of()) == FORMAT
+    h[0] = 137
+    let header = "PNG\r\n\x1a\n\0\0\0\rIHDR"
+    for i in 0..header.len() { h[i+1] = header.byte(i) }
+    h[19] = 8
+    h[23] = 8
+    h[24] = 8
+    h[25] = 2
+    assert probe(h.view_of()) == RGB
+    h[25] = 3
+    for depth in [1u8, 2, 4, 8] {
+        h[24] = depth
+        assert probe(h.view_of()) == INDEXED
+    }
+    h[24] = 3
+    assert probe(h.view_of()) == FORMAT
+    h[24] = 8
+    h[28] = 1
+    assert probe(h.view_of()) == INTERLACED
+    h[28] = 0
+    h[16] = 255
+    assert probe(h.view_of()) == FALLBACK
+    h[16] = 0
+    h[18] = 64
+    h[19] = 0
+    h[22] = 2
+    h[23] = 0
+    assert probe(h.view_of()) == INDEXED
+    h[23] = 1
+    assert probe(h.view_of()) == FALLBACK
+}
+
+test "RGBA admission requires a complete bounded stream with known chunk semantics" {
+    let stream = std.bytes.Bytes.new()
+    stream.push_str("xPNG\r\n\x1a\n")
+    stream.push_str("\0\0\0\rIHDR")
+    stream.push_str("\0\0\0\x08\0\0\0\x08\x08\x06\0\0\0....")
+    stream.push_str("\0\0\0\0tEXt....")
+    stream.push_str("\0\0\0\0IDAT....")
+    stream.push_str("\0\0\0\0IEND....")
+    let bytes = Vec.filled<u8>(stream.len(), 0)
+    let _ = std.slice.copy_bytes(mut bytes.view_of_mut(), stream.view_of())
+    bytes[0] = 137
+    let raw = bytes.view_of()
+    assert probe(raw) == 264
+    for i in 0..raw.len { assert probe(raw[0..i]) < 256 }
+    let buf = Vec.filled<u8>(raw.len, 0)
+    let _ = std.slice.copy_bytes(mut buf.view_of_mut(), raw)
+    for tag in ["acTL", "eXIf", "tRNS", "zzZZ", "IHDR"] {
+        for i in 0..4 { buf[37+i] = tag.byte(i) }
+        assert probe(buf.view_of()) == FALLBACK
+    }
+    for i in 0..4 { buf[37+i] = "iTXt".byte(i) }
+    assert probe(buf.view_of()) == 264
+    buf[33] = 255
+    assert probe(buf.view_of()) == FALLBACK
+    buf[33] = 0
+    buf.push(0)
+    assert probe(buf.view_of()) == FALLBACK
+}

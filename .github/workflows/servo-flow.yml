@@ -117,12 +117,15 @@ jobs:
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - name: Bootstrap pinned Servo
         uses: ./.github/actions/servo-linux
+      - name: Set up Blood for Servo decoding and networking
+        uses: ./.github/actions/setup-blood
       - name: Verify native RGB and grayscale-alpha PNG decoding in Servo
         working-directory: upstream-servo
         env:
           SCORCH_VERIFY_RGB: "1"
         run: |
           set -o pipefail
+          test "$SCORCH_BLOOD" = 1
           cargo test --locked -p servo-pixels --lib --release scorch_rgb_decode_preserves_pixels -- --nocapture 2>&1 | tee "$RUNNER_TEMP/rgb.log"
           grep -F 'scorch_rgb_decode_preserves_pixels ... ok' "$RUNNER_TEMP/rgb.log"
           if grep -qw avx2 /proc/cpuinfo; then
@@ -133,8 +136,6 @@ jobs:
             grep -F 'Scorch Render: fused Rgba16' "$RUNNER_TEMP/rgb.log"
             grep -F 'Scorch Render: fused animated RGBA8' "$RUNNER_TEMP/rgb.log"
           fi
-      - name: Set up Blood for Servo networking
-        uses: ./.github/actions/setup-blood
       - name: Build real net crate and run Flow, Recall, H2, Guard, Graph and cache tests
         env:
           SCORCH_EXPERIMENTAL_FLOW: "1"

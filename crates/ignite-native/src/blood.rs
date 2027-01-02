@@ -16,9 +16,12 @@ mod window;
 pub(crate) use ffi::{ignite_count as count, ignite_prefix as prefix, ignite_utf16 as utf16};
 pub use ffi::{
     ignite_delay as frame_delay, ignite_desktop_block as desktop_block,
-    ignite_desktop_domain as matches_domain, ignite_desktop_resource as resource,
-    ignite_shell_url as build_shell_url, ignite_workers as render_workers, launcher, DesktopAction,
-    Reply, Transfer, TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, POLICY, RELOAD,
+    ignite_desktop_clear as allow_clear, ignite_desktop_domain as matches_domain,
+    ignite_desktop_resize as resize_edge, ignite_desktop_resource as resource,
+    ignite_png_probe as png_probe, ignite_shell_url as build_shell_url,
+    ignite_svg_coverage as svg_coverage, ignite_workers as render_workers, launcher, DesktopAction,
+    HostAction, Reply, Transfer, TransferEvent, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL,
+    POLICY, PROBE_FORMAT, PROBE_INDEXED, PROBE_INTERLACED, PROBE_LIMIT, PROBE_RGB, RELOAD,
     SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 pub use packet::{read_text, Packet, Tab};

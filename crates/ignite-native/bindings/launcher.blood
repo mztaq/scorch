@@ -5,6 +5,8 @@ priv fn launch_constants(mut out: std.bytes.Bytes) {
     out.push_str("pub mod launcher {\n")
     out.push_str("pub const DEST_SIZE: usize = ${ignite.transfer.DEST_SIZE};\n")
     out.push_str("pub const DISPLAY_SIZE: usize = ${ignite.launcher.DISPLAY_SIZE};\n")
+    out.push_str("pub const HOME: u8 = ${ignite.settings.HOME};\n")
+    out.push_str("pub const ROAMING: u8 = ${ignite.settings.ROAMING};\n")
     for item in [
         ("PICK", ignite.jobs.PICK), ("SKIP", ignite.launcher.SKIP),
         ("INSPECT", ignite.launcher.INSPECT), ("CLAIM", ignite.launcher.CLAIM),
@@ -42,7 +44,7 @@ pub fn picker(step: u8) -> Result<Picker, &'static str> {
     out.push_str("pub const ERRORS: &[&str] = &[\n")
     for message in ignite.jobs.ERRORS { out.push_str("\"$message\",\n") }
     out.push_str("];\n")
-    for name in ["desktop", "shell", "save", "dispatch", "snapshot", "output", "ticket", "restore", "request",
+    for name in ["folder", "desktop", "shell", "save", "dispatch", "snapshot", "output", "ticket", "restore", "request",
                  "private_root", "release", "record", "open", "close", "tick", "incognito",
                  "prepare", "submit", "list", "update", "control"] {
         out.push_str("pub use super::ignite_launcher_${name} as $name;\n")

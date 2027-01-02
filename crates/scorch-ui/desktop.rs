@@ -231,7 +231,7 @@ impl Desktop {
                 self.emit(&Reply::StorageError.encode(0, "", "", 0));
             }
             if let Some(layout) = msg.layout() {
-                if msg.sequence() == 1 {
+                if msg.initial_layout() {
                     trace_startup("received initial layout");
                     if self.private && layout.len() == 0 {
                         trace_startup("private shell ready");
@@ -244,36 +244,37 @@ impl Desktop {
             }
             for (action, id, argument) in msg.commands() {
                 let win = head.winit_window();
-                match action {
-                    Action::Ignore => continue,
-                    Action::Minimize => win.set_minimized(true),
-                    Action::Maximize => win.set_maximized(!win.is_maximized()),
-                    Action::Drag => {
+                use scorch_ui::HostAction;
+                match action.host() {
+                    HostAction::Ignore => continue,
+                    HostAction::Minimize => win.set_minimized(true),
+                    HostAction::Maximize => win.set_maximized(!win.is_maximized()),
+                    HostAction::Drag => {
                         self.input.event(WindowEvent::Release);
                         let _ = win.drag_window();
                     }
-                    Action::Resize => {
-                        if win.is_maximized() { continue; }
+                    HostAction::Resize => {
                         use ResizeDirection::*;
-                        let edges = [North, South, East, West, NorthEast, NorthWest, SouthEast, SouthWest];
-                        let Some(index) = id.checked_sub(1) else { continue };
-                        let Some(direction) = edges.into_iter().nth(index as usize) else { continue };
+                        let direction = match scorch_ui::resize_edge(id, win.is_maximized()) {
+                            1 => North, 2 => South, 3 => East, 4 => West,
+                            5 => NorthEast, 6 => NorthWest, 7 => SouthEast, 8 => SouthWest,
+                            _ => continue,
+                        };
                         self.input.event(WindowEvent::Release);
                         let _ = win.drag_resize_window(direction);
                     }
-                    Action::Incognito | Action::Download | Action::Resume | Action::Pause |
-                    Action::Continue | Action::Cancel | Action::Folder | Action::Status => {
+                    HostAction::Launch(action, refresh) => {
                         let url = if argument.is_empty() { None } else { external(argument) };
                         let mut launcher = self.launcher.borrow_mut();
                         if let Err(message) = launcher.dispatch(action, id, url) {
                             self.emit(&Reply::Notice.encode(0, message, "", 0));
                         }
-                        if action != Action::Incognito { self.emit(launcher.snapshot()); }
+                        if refresh { self.emit(launcher.snapshot()); }
                     }
-                    Action::Close => {
+                    HostAction::Close => {
                         if let Some(window) = self.inbox.window.upgrade() { window.schedule_close(); }
                     }
-                    Action::Back | Action::Forward | Action::Reload | Action::Print | Action::ClearSite => {
+                    HostAction::Page(action) => {
                         let pages = self.pages.borrow();
                         let Some(page) = pages.get(&id) else { continue };
                         match action {
@@ -285,7 +286,7 @@ impl Desktop {
                             Action::ClearSite => {
                                 // Resolve against the actual committed page, never a web-supplied list.
                                 if let Some(url) = page.view.url() && let Some(host) = url.host_str() &&
-                                    host == argument
+                                    scorch_ui::allow_clear(host, argument)
                                 {
                                     let manager = state.servo().site_data_manager();
                                     let kinds = servo::StorageType::all();

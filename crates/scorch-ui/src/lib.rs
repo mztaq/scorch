@@ -10,9 +10,9 @@ mod shell;
 pub use filter::Filter;
 #[cfg(ignite_blood)]
 pub use ignite_native::portable::{
-    launcher, matches_domain, DesktopAction, Navigation, Packet, Reply, Tab, Transfer,
-    TransferEvent, Window, WindowEvent, MAX_ACTIVE, MAX_RESTORED, MAX_URL, POLICY, RELOAD,
-    SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
+    allow_clear, launcher, matches_domain, resize_edge, DesktopAction, HostAction, Navigation,
+    Packet, Reply, Tab, Transfer, TransferEvent, Window, WindowEvent, MAX_ACTIVE, MAX_RESTORED,
+    MAX_URL, POLICY, RELOAD, SETTINGS_LIMIT, TOGGLE, VISIBLE_TAB,
 };
 #[cfg(ignite_blood)]
 pub use shell::{shell_url, window_url};
@@ -382,6 +382,32 @@ mod desktop_bridge {
 #[cfg(all(test, ignite_blood))]
 mod packets {
     use super::*;
+
+    #[test]
+    fn shell_dispatch_uses_blood_routes_and_native_folder_requests() {
+        assert_eq!(launcher::folder(true), 0);
+        let message = Packet::decode(r#"Scorch/{"seq":1,"layout":[],"commands":[["incognito"],["downloadStatus"],["reload",5],["resize","ne"]]}"#).unwrap();
+        assert!(message.initial_layout());
+        let mut actions = message.commands().map(|(op, id, _)| (op.host(), id));
+        assert!(matches!(
+            actions.next(),
+            Some((HostAction::Launch(DesktopAction::Incognito, false), 0))
+        ));
+        assert!(matches!(
+            actions.next(),
+            Some((HostAction::Launch(DesktopAction::Status, true), 0))
+        ));
+        assert!(matches!(
+            actions.next(),
+            Some((HostAction::Page(DesktopAction::Reload), 5))
+        ));
+        assert!(matches!(actions.next(), Some((HostAction::Resize, 5))));
+        assert_eq!(resize_edge(5, false), 5);
+        assert_eq!(resize_edge(5, true), 0);
+        assert_eq!(resize_edge(u64::MAX, false), 0);
+        assert!(allow_clear("example.org", "example.org"));
+        assert!(!allow_clear("www.example.org", "example.org"));
+    }
 
     #[test]
     fn shell_batch_preserves_escaped_fields_and_routes_actions() {

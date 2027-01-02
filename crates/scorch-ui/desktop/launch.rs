@@ -31,11 +31,11 @@ impl Drop for Launcher {
 
 impl Launcher {
     pub(super) fn new(private: bool) -> Self {
-        #[cfg(windows)]
-        let native = dirs::config_dir;
-        #[cfg(not(windows))]
-        let native = dirs::home_dir;
-        let base = (!private).then(native).flatten();
+        let base = match plan::folder(private) {
+            plan::ROAMING => dirs::config_dir(),
+            plan::HOME => dirs::home_dir(),
+            _ => None,
+        };
         let id = plan::desktop(private, base.as_deref().map_or(&[], bytes));
         Self { id, buffer: vec![0; 4096], thread: std::marker::PhantomData }
     }

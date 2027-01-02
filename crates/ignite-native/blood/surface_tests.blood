@@ -129,3 +129,22 @@ test "row reversal requires complete tightly packed RGBA images" {
     assert flip_stride(0, 0, 0) == 0
     assert flip_stride(std.u64.MAX, 4294967295, 4294967295) == 0
 }
+
+test "SVG coverage requires all four corners, whole dimensions and opaque paint" {
+    let w = 32.0f32.to_bits()
+    let h = 16.0f32.to_bits()
+    let bits = [1.0f32.to_bits(), w, h, 0, 0, w, 0, w, h, 0, h]
+    assert coverage(bits, 203, 7)
+    assert !coverage(bits, 0, 7) && !coverage(bits, 1, 5001)
+    assert !coverage([], 203, 7)
+    for i in 0..11 {
+        let old = bits[i]
+        bits[i] = 0x7fc00000
+        assert !coverage(bits, 203, 7)
+        bits[i] = old
+    }
+    bits[1] = 31.5f32.to_bits()
+    bits[5] = bits[1]
+    bits[7] = bits[1]
+    assert !coverage(bits, 32, 16)
+}

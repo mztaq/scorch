@@ -29,6 +29,7 @@ priv fn scalar_output(name: str, field: str) -> bool {
 
 priv fn slice_export(name: str) -> bool {
     match name {
+        "ignite_png_probe" | "ignite_shell_length" | "ignite_launcher_folder" | "ignite_desktop_resize" | "ignite_desktop_clear" |
         "ignite_launcher_shell" | "ignite_launcher_save" | "ignite_launcher_dispatch" |
         "ignite_desktop_navigation" | "ignite_desktop_resource" |
         "ignite_launcher_desktop" | "ignite_launcher_open" | "ignite_launcher_close" |
@@ -54,7 +55,7 @@ priv fn slice_export(name: str) -> bool {
         "ignite_fill" | "ignite_flip_rows" | "ignite_half" | "ignite_opaque" |
         "ignite_pack_size" | "ignite_png_decode" | "ignite_png_indexed" | "ignite_png_restore" |
         "ignite_png_rows" | "ignite_png_spans" | "ignite_png_plan" | "ignite_rgb_buffer" | "ignite_png_size" | "ignite_rgb_in_place" | "ignite_scale_size" |
-        "ignite_svg_size" | "ignite_transform" => true
+        "ignite_svg_coverage" | "ignite_svg_size" | "ignite_transform" => true
         _ => false
     }
 }
@@ -119,7 +120,7 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
             if i + 1 == parameters.len() { fail std.Malformed { at: 0 } }
             slice_argument(text, parameters[i], parameters[i + 1], param, mut args, mut values)?
             skip = true
-        } else if ty == "u64" && name != "ignite_delay" && name != "ignite_shell_reply" && !policy_export(name) &&
+        } else if ty == "u64" && name != "ignite_desktop_resize" && name != "ignite_delay" && name != "ignite_shell_reply" && !policy_export(name) &&
                   !std.text.starts_with(name, "ignite_window_") &&
                   (!std.text.starts_with(name, "ignite_launcher_") ||
                    name == "ignite_launcher_snapshot" || name == "ignite_launcher_restore" ||
@@ -156,7 +157,7 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
         match name {
             "ignite_png_rows" | "ignite_png_spans" | "ignite_png_size" |
             "ignite_count" | "ignite_utf16" | "ignite_prefix" => "pub(crate)"
-            "ignite_shell_url" | "ignite_workers" | "ignite_delay" |
+            "ignite_svg_coverage" | "ignite_png_probe" | "ignite_desktop_clear" | "ignite_desktop_resize" | "ignite_shell_url" | "ignite_workers" | "ignite_delay" |
             "ignite_desktop_block" | "ignite_desktop_domain" | "ignite_desktop_resource" => "pub"
             _ => if std.text.starts_with(name, "ignite_launcher_") { "pub" } else { "pub(super)" }
         }
@@ -167,8 +168,14 @@ priv fn slice_wrapper(line: str, declaration: str) -> str fails { std.Malformed 
 // Keep the host's event discriminants and action bits in lockstep with
 // the Blood state machine. No hand-maintained second set of numeric tags.
 priv fn write_window_abi(mut out: std.bytes.Bytes) {
-    out.push_str("pub(super) const PACKET_PREFIX: &str = \"${ignite.packet.PREFIX}\";\n")
-    out.push_str("pub(super) const PACKET_LIMIT: usize = ${ignite.packet.LIMIT};\n")
+    out.push_str("pub(super) const FIRST_LAYOUT: u64 = ${ignite.packet.FIRST_LAYOUT};\n")
+    host_actions(mut out)
+    for item in [("FORMAT", ignite.png.FORMAT), ("LIMIT", ignite.png.LIMIT),
+                 ("INTERLACED", ignite.png.INTERLACED),
+                 ("RGB", ignite.png.RGB), ("INDEXED", ignite.png.INDEXED)] {
+        let (label, tag) = item
+        out.push_str("pub const PROBE_${label}: u64 = $tag;\n")
+    }
     out.push_str("pub(super) const HEADER: usize = ${ignite.packet.HEADER};\n")
     out.push_str("pub(super) const TAB: usize = ${ignite.packet.TAB};\n")
     out.push_str("pub(super) const COMMAND: usize = ${ignite.packet.COMMAND};\n")
@@ -203,4 +210,22 @@ priv fn write_window_abi(mut out: std.bytes.Bytes) {
     out.push_str("pub const POLICY: u8 = ${ignite.window.POLICY};\n")
     out.push_str("pub(super) const FRAME: usize = ${ignite.window.FRAME};\n")
     out.push_str("pub const RELOAD: u8 = ${ignite.window.RELOAD};\n")
+}
+
+priv fn host_actions(mut out: std.bytes.Bytes) {
+    out.push_str("pub enum HostAction { Launch(DesktopAction, bool), Page(DesktopAction),\n")
+    for item in ignite.commands.ACTIONS {
+        if ignite.commands.route(item.verb) == "Window" { out.push_str("${item.name},\n") }
+    }
+    out.push_str("}\nimpl DesktopAction { pub fn host(self) -> HostAction { match self {\n")
+    for item in ignite.commands.ACTIONS {
+        let target = match ignite.commands.route(item.verb) {
+            "Private" => "Launch(self, false)"
+            "Transfer" => "Launch(self, true)"
+            "Page" => "Page(self)"
+            _ => item.name.clone()
+        }
+        out.push_str("Self::${item.name} => HostAction::$target,\n")
+    }
+    out.push_str("} } }\n")
 }
